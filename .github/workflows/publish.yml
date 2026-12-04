@@ -1,0 +1,62 @@
+name: Publish
+
+# Manual only. Before the first run:
+# - Visual Studio Marketplace: create publisher, then add a Trusted Publishing
+#   policy for this repo and workflow file "publish.yml" (environment "release").
+# - Open VSX: create namespace and sign the Publisher Agreement. Open VSX only
+#   accepts a trusted publisher for an extension that already has a version, so
+#   publish 0.0.1 once by hand with a token (see README), then register this
+#   repo, workflow "publish.yml" and environment "release" as trusted publisher.
+# No long-lived tokens are stored in this repo.
+on:
+  workflow_dispatch:
+    inputs:
+      marketplace:
+        description: Publish to the Visual Studio Marketplace
+        type: boolean
+        default: true
+      openvsx:
+        description: Publish to Open VSX
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # short-lived OIDC token for Marketplace and Open VSX trusted publishing
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm package
+
+      - name: Publish to Visual Studio Marketplace
+        if: inputs.marketplace
+        working-directory: packages/extension
+        run: pnpm exec vsce publish --oidc --packagePath ../../agent-desk.vsix
+
+      - name: Publish to Open VSX
+        if: inputs.openvsx
+        env:
+          # Only while the repo is private: Open VSX shows a one-time registration
+          # code when the trusted publisher is created. Delete the secret after
+          # the first publish activates the registration.
+          OVSX_REGISTRATION_CODE: ${{ secrets.OVSX_REGISTRATION_CODE }}
+        run: |
+          args=(publish agent-desk.vsix --trusted-publishing)
+          if [ -n "$OVSX_REGISTRATION_CODE" ]; then
+            args+=(--registrationCode "$OVSX_REGISTRATION_CODE")
+          fi
+          npx --yes ovsx@1 "${args[@]}"

@@ -1,0 +1,68 @@
+{
+  "name": "agent-desk",
+  "displayName": "Agent Desk",
+  "description": "A project desk for your coding agents: shared memory, threads in their own worktrees, and a coordinator. Coming soon.",
+  "version": "0.0.1",
+  "publisher": "chiragvijay",
+  "license": "MIT",
+  "preview": true,
+  "private": true,
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1e1e2e",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chiragvijay/agent-desk"
+  },
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "agents",
+    "coding agent",
+    "worktree",
+    "coordinator",
+    "project memory"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentDesk",
+          "title": "Agent Desk",
+          "icon": "media/activitybar.svg"
+        }
+      ]
+    },
+    "views": {
+      "agentDesk": [
+        {
+          "type": "webview",
+          "id": "agentDesk.home",
+          "name": "Agent Desk"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs --production",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc -p .",
+    "package": "cp ../../LICENSE LICENSE && vsce package --no-dependencies --out ../../agent-desk.vsix"
+  },
+  "devDependencies": {
+    "@agent-desk/core": "workspace:*",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.100.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2"
+  }
+}
