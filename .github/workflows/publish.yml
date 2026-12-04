@@ -45,7 +45,7 @@ jobs:
       - name: Publish to Visual Studio Marketplace
         if: inputs.marketplace
         working-directory: packages/extension
-        run: pnpm exec vsce publish --oidc --packagePath ../../agent-desk.vsix
+        run: pnpm exec vsce publish --oidc --packagePath ../../agent-coordinator.vsix
 
       - name: Publish to Open VSX
         if: inputs.openvsx
@@ -55,7 +55,7 @@ jobs:
           # the first publish activates the registration.
           OVSX_REGISTRATION_CODE: ${{ secrets.OVSX_REGISTRATION_CODE }}
         run: |
-          args=(publish agent-desk.vsix --trusted-publishing)
+          args=(publish agent-coordinator.vsix --trusted-publishing)
           if [ -n "$OVSX_REGISTRATION_CODE" ]; then
             args+=(--registrationCode "$OVSX_REGISTRATION_CODE")
           fi

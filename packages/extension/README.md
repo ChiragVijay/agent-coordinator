@@ -1,8 +1,8 @@
-# Agent Desk
+# Agent Coordinator
 
-**Coming soon.** This early release reserves the name and adds an Agent Desk view to the activity bar. It has no features yet.
+**Coming soon.** This early release reserves the name and adds an Agent Coordinator view to the activity bar. It has no features yet.
 
-Agent Desk will give any repository a project desk for the coding agents you already use:
+Agent Coordinator will give any repository a project desk for the coding agents you already use:
 
 - **Project memory** kept as plain Markdown that every agent can read.
 - **Threads**, each running your own coding agent in its own git worktree, so parallel work never collides.

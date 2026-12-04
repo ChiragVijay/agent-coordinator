@@ -4,7 +4,7 @@ import { PRODUCT_NAME } from "@agent-desk/core";
 
 /** Sidebar view that hosts the React webview (currently a "coming soon" page). */
 export class HomeViewProvider implements vscode.WebviewViewProvider {
-  static readonly viewId = "agentDesk.home";
+  static readonly viewId = "agentCoordinator.home";
 
   constructor(private readonly extensionUri: vscode.Uri) {}
 
