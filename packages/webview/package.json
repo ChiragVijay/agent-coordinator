@@ -1,5 +1,5 @@
 {
-  "name": "@agent-desk/webview",
+  "name": "@agent-coordinator/webview",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -13,7 +13,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@agent-desk/core": "workspace:*",
+    "@agent-coordinator/core": "workspace:*",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.3.1",

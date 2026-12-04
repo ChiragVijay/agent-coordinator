@@ -1,4 +1,4 @@
-import { PRODUCT_NAME } from "@agent-desk/core";
+import { PRODUCT_NAME } from "@agent-coordinator/core";
 
 const PLANNED = [
   "Project memory that every agent can read",
@@ -12,7 +12,7 @@ export function App() {
     <main className="home">
       <h1>{PRODUCT_NAME}</h1>
       <p className="badge">Coming soon</p>
-      <p>A project desk for the coding agents you already use. Nothing to set up yet: this early build only reserves the name.</p>
+      <p>A project coordinator for the coding agents you already use. Nothing to set up yet: this early build only reserves the name.</p>
       <h2>What's planned</h2>
       <ul>
         {PLANNED.map((item) => (

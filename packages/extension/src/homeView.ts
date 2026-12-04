@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { PRODUCT_NAME } from "@agent-desk/core";
+import { PRODUCT_NAME } from "@agent-coordinator/core";
 
 /** Sidebar view that hosts the React webview (currently a "coming soon" page). */
 export class HomeViewProvider implements vscode.WebviewViewProvider {

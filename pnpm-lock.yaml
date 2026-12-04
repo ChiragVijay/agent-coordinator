@@ -19,7 +19,7 @@ importers:
 
   packages/extension:
     devDependencies:
-      '@agent-desk/core':
+      '@agent-coordinator/core':
         specifier: workspace:*
         version: link:../core
       '@types/node':
@@ -44,7 +44,7 @@ importers:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
     devDependencies:
-      '@agent-desk/core':
+      '@agent-coordinator/core':
         specifier: workspace:*
         version: link:../core
       '@types/react':

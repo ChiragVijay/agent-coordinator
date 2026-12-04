@@ -1,12 +1,12 @@
 {
-  "name": "agent-desk-monorepo",
+  "name": "agent-coordinator-monorepo",
   "private": true,
   "packageManager": "pnpm@10.28.0",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "build": "pnpm -r --filter @agent-desk/webview --filter agent-coordinator run build",
+    "build": "pnpm -r --filter @agent-coordinator/webview --filter agent-coordinator run build",
     "typecheck": "pnpm -r run typecheck",
     "lint": "oxlint packages",
     "package": "pnpm build && pnpm --filter agent-coordinator run package"

@@ -1,7 +1,7 @@
 {
   "name": "agent-coordinator",
   "displayName": "Agent Coordinator",
-  "description": "A project desk for your coding agents: shared memory, threads in their own worktrees, and a coordinator. Coming soon.",
+  "description": "A project coordinator for your coding agents: shared memory, threads in their own worktrees, and a coordinator. Coming soon.",
   "version": "0.0.1",
   "publisher": "chiragvijay",
   "license": "MIT",
@@ -14,7 +14,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/chiragvijay/agent-desk"
+    "url": "https://github.com/ChiragVijay/agent-coordinator"
   },
   "engines": {
     "vscode": "^1.100.0"
@@ -59,7 +59,7 @@
     "package": "cp ../../LICENSE LICENSE && vsce package --no-dependencies --out ../../agent-coordinator.vsix"
   },
   "devDependencies": {
-    "@agent-desk/core": "workspace:*",
+    "@agent-coordinator/core": "workspace:*",
     "@types/node": "^22.0.0",
     "@types/vscode": "~1.100.0",
     "@vscode/vsce": "^4.1.1",
