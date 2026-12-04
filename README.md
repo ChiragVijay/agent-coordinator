@@ -30,7 +30,9 @@ To try it, open the repo in VS Code and run the extension with **Run Extension**
 
 ## Release
 
-`.github/workflows/publish.yml` publishes to the Visual Studio Marketplace (Trusted Publishing via OIDC) and Open VSX. It only runs when started by hand from the Actions tab.
+`.github/workflows/publish.yml` publishes to the Visual Studio Marketplace and Open VSX with trusted publishing (short-lived OIDC tokens, no stored secrets). It only runs when started by hand from the Actions tab.
+
+Open VSX only accepts a trusted publisher for an extension that already exists, so the very first Open VSX release is a one-time manual step: download `agent-desk.vsix` from a green CI run, run `npx ovsx publish agent-desk.vsix -p <token>`, register the trusted publisher, then delete the token. Run the workflow with Open VSX unchecked until then.
 
 ## License
 

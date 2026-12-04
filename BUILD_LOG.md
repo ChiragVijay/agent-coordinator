@@ -11,4 +11,4 @@ One dated line per decision or surprise.
 - 2026-12-04: Publisher ID `chiragvijay` is a placeholder until the Marketplace publisher and Open VSX namespace exist; both must match `publisher` exactly, including case.
 - 2026-12-04: License MIT by default; MIT vs Apache-2.0 still open.
 - 2026-12-04: Marketplace icon is PNG (SVG icons are rejected); the activity bar icon is a monochrome SVG, which VS Code requires for theming.
-- 2026-12-04: Open VSX trusted publishing needs one version already published with a token, so the first publish uses the `OVSX_PAT` secret.
+- 2026-12-04: Open VSX publishes via trusted publishing only, no `OVSX_PAT` secret. Open VSX rejects a trusted-publisher registration for an extension with no version, so 0.0.1 goes up once by hand with a throwaway token.
