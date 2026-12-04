@@ -1,0 +1,49 @@
+/* Uses VS Code theme variables so the view matches any theme. */
+body {
+  margin: 0;
+  padding: 0;
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  background: transparent;
+}
+
+.home {
+  padding: 12px 16px;
+  line-height: 1.5;
+}
+
+h1 {
+  font-size: 1.4em;
+  font-weight: 600;
+  margin: 4px 0 6px;
+}
+
+h2 {
+  font-size: 1em;
+  font-weight: 600;
+  margin: 16px 0 4px;
+}
+
+.badge {
+  display: inline-block;
+  margin: 0 0 8px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  font-size: 0.85em;
+}
+
+p {
+  color: var(--vscode-descriptionForeground);
+}
+
+ul {
+  padding-left: 18px;
+  margin: 4px 0;
+}
+
+li {
+  margin: 2px 0;
+}

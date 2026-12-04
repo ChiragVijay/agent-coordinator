@@ -1,0 +1,9 @@
+node_modules/
+dist/
+out/
+*.vsix
+*.tsbuildinfo
+.DS_Store
+# copied into the extension package at package time
+packages/extension/LICENSE
+packages/extension/media/webview/

@@ -1,0 +1,57 @@
+name: Publish
+
+# Manual only. Before the first run:
+# - Visual Studio Marketplace: create publisher, then add a Trusted Publishing
+#   policy for this repo and workflow file "publish.yml" (environment "release").
+# - Open VSX: create namespace, sign the Publisher Agreement, and add an
+#   OVSX_PAT secret to the "release" environment for the first publish.
+on:
+  workflow_dispatch:
+    inputs:
+      marketplace:
+        description: Publish to the Visual Studio Marketplace
+        type: boolean
+        default: true
+      openvsx:
+        description: Publish to Open VSX
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # OIDC token for Marketplace (and Open VSX) trusted publishing
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm package
+
+      - name: Publish to Visual Studio Marketplace
+        if: inputs.marketplace
+        working-directory: packages/extension
+        run: pnpm exec vsce publish --oidc --packagePath ../../agent-desk.vsix
+
+      - name: Publish to Open VSX
+        if: inputs.openvsx
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -n "$OVSX_PAT" ]; then
+            npx --yes ovsx@1 publish agent-desk.vsix
+          else
+            unset OVSX_PAT
+            npx --yes ovsx@1 publish agent-desk.vsix --trusted-publishing
+          fi
