@@ -1,6 +1,6 @@
 # Agent Coordinator
 
-**Coming soon.** This early release reserves the name and adds an Agent Coordinator view to the activity bar. It has no features yet.
+**Coming soon.** This preview adds an Agent Coordinator view to the activity bar. It has no features yet.
 
 Agent Coordinator will give any repository a project coordinator for the coding agents you already use:
 

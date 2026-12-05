@@ -14,3 +14,4 @@ One dated line per decision or surprise.
 - 2026-12-04: Open VSX publishes via trusted publishing only, no `OVSX_PAT` secret. Open VSX rejects a trusted-publisher registration for an extension with no version, so 0.0.1 goes up once by hand with a throwaway token.
 - 2026-12-04: Renamed to Agent Coordinator (`chiragvijay.agent-coordinator`, repo ChiragVijay/agent-coordinator): `agent-desk` / "Agent Desk" was already taken on the VS Code Marketplace by another publisher.
 - 2026-12-04: New logo, "segmented ring" (one core, three arcs: the coordinator and its threads). Source SVG in `assets/logo/icon.svg`; `media/icon.png` is rendered from it at 256 px.
+- 2026-12-05: 0.0.2: dropped the "reserves the name" wording from the README and sidebar; republished to the Marketplace.

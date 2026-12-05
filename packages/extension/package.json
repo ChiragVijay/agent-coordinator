@@ -2,7 +2,7 @@
   "name": "agent-coordinator",
   "displayName": "Agent Coordinator",
   "description": "A project coordinator for your coding agents: shared memory, threads in their own worktrees, and a coordinator. Coming soon.",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "publisher": "chiragvijay",
   "license": "MIT",
   "preview": true,

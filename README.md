@@ -2,7 +2,7 @@
 
 A VS Code extension that gives any repository a project coordinator: persistent project memory, named threads that each run your own coding agent in its own git worktree, and a coordinator chat that summarizes threads, keeps memory current, and routes new asks.
 
-> **Status:** placeholder (`0.0.1`, "coming soon"). The extension currently contributes a sidebar view that explains what is planned.
+> **Status:** placeholder (`0.0.2`, "coming soon"). The extension currently contributes a sidebar view that explains what is planned.
 
 ## Layout
 

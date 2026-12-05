@@ -12,7 +12,7 @@ export function App() {
     <main className="home">
       <h1>{PRODUCT_NAME}</h1>
       <p className="badge">Coming soon</p>
-      <p>A project coordinator for the coding agents you already use. Nothing to set up yet: this early build only reserves the name.</p>
+      <p>A project coordinator for the coding agents you already use. Nothing to set up yet.</p>
       <h2>What's planned</h2>
       <ul>
         {PLANNED.map((item) => (
