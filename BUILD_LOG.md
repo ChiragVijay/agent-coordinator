@@ -15,3 +15,20 @@ One dated line per decision or surprise.
 - 2026-12-04: Renamed to Agent Coordinator (`chiragvijay.agent-coordinator`, repo ChiragVijay/agent-coordinator): `agent-desk` / "Agent Desk" was already taken on the VS Code Marketplace by another publisher.
 - 2026-12-04: New logo, "segmented ring" (one core, three arcs: the coordinator and its threads). Source SVG in `assets/logo/icon.svg`; `media/icon.png` is rendered from it at 256 px.
 - 2026-12-05: 0.0.2: dropped the "reserves the name" wording from the README and sidebar; republished to the Marketplace.
+- 2026-12-07: M1 started: memory + threads, no agent adapters yet.
+- 2026-12-07: Core split into a browser-safe entry (`@agent-coordinator/core`: Zod schemas, protocol, Markdown parsing, event reducer) and a Node entry (`@agent-coordinator/core/node`: files, git, services), via package `exports`, so the webview never pulls in `fs`.
+- 2026-12-07: "Two backends" turned out to be one `FileStore` with two roots: the layout is identical, so the only mode-specific code is the repo-mode `.gitignore` and where `wt/` lives.
+- 2026-12-07: The thread log is the source of truth; `threads/<id>.json` is a cache. On load every thread is rebuilt by replaying its log and the snapshot is repaired if it disagrees. Fine at M1 log sizes; revisit (snapshot + tail) once agent events make logs large in M2.
+- 2026-12-07: Durability: whole files are written temp + fsync + rename + dir fsync; JSONL appends fsync each line. A torn last line is skipped on replay, and the next append starts a fresh line first so one crash never corrupts two records.
+- 2026-12-07: Per-file promise queues serialize writers inside the extension host; no cross-process locking (one VS Code window per workspace is the assumption).
+- 2026-12-07: Memory attribution lives in `memory.meta.json` with a hash of each section body as we last wrote it. A hash mismatch means a hand edit, which counts as the user's, so the coordinator cannot overwrite edits made in any editor or by `git pull`.
+- 2026-12-07: Starter memory sections are owned by the coordinator, so its first draft (M3) can fill them; accepting a coordinator proposal keeps the section user-owned, since the user approved the text.
+- 2026-12-07: One open proposal per section; a newer one replaces the older.
+- 2026-12-07: Thread ids are slugs of the name (`ac/<slug>` branch, `wt/<slug>` worktree), de-duplicated against logs, branches and folders; validated against a strict pattern before touching the file system.
+- 2026-12-07: Archive never forces: a dirty worktree is kept and the thread records why. Branches are kept on archive (restore recreates the worktree from them). Only Discard, after a modal confirm in the extension host, force-removes the worktree and deletes the branch; the log stays.
+- 2026-12-07: Thread snapshots and logs are git-ignored in repo mode (they hold machine-local worktree paths); memory, meta, proposals, summaries and handoffs are committed.
+- 2026-12-07: Switching storage copies the store to the new root (worktrees stay put, threads keep absolute paths) and leaves the old copy in place.
+- 2026-12-07: Shared-folder mode is shown as "coming later" in the New thread form; still an open question.
+- 2026-12-07: Icons are the design's own 16px stroke SVGs inline, not codicons, to match the A2 sidebar design without loading a font.
+- 2026-12-07: Bundle sizes: extension.js 473 KB and webview index.js 336 KB minified, mostly React and Zod 4. Try `zod/mini` if size matters.
+- 2026-12-07: No @vscode/test-cli integration tests yet: the build sandbox could not download VS Code. Covered by 41 Vitest tests on core (real git in temp repos) plus a stubbed-`vscode` smoke run of the bundled extension.

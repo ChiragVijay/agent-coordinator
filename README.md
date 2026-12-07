@@ -2,7 +2,25 @@
 
 A VS Code extension that gives any repository a project coordinator: persistent project memory, named threads that each run your own coding agent in its own git worktree, and a coordinator chat that summarizes threads, keeps memory current, and routes new asks.
 
-> **Status:** placeholder (`0.0.2`, "coming soon"). The extension currently contributes a sidebar view that explains what is planned.
+> **Status:** `0.1.0` (milestone M1): project memory and threads in their own git worktrees. Agents start running in threads in M2; the coordinator arrives in M3.
+
+## How state is stored
+
+Everything is plain text, behind one `Store` interface (`packages/core/src/node/store.ts`). The setting `agentCoordinator.storage` picks the root: VS Code's per-workspace extension storage (default, private), or `.coordinator/` in the repo (memory travels with the code; logs and worktrees are git-ignored).
+
+```
+project.json             id, name, storage mode, schema version
+memory.md                the memory page, plain Markdown, editable anywhere
+memory.meta.json         who last edited each section (you or the coordinator)
+memory.proposals.json    coordinator changes waiting for you to accept or dismiss
+threads/<id>.jsonl       append-only event log, the source of truth for a thread
+threads/<id>.json        snapshot rebuilt from the log
+threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
+handoffs/<id>.json       notes from one thread to another
+wt/<id>/                 the thread's git worktree, on branch ac/<id>
+```
+
+Rules the code enforces: the coordinator never overwrites a section you last edited (it files a proposal instead, including for edits you made to `memory.md` by hand); worktrees are only removed with `git worktree remove`, never forced, except when you confirm Discard; nothing merges.
 
 ## Layout
 
@@ -10,7 +28,7 @@ A VS Code extension that gives any repository a project coordinator: persistent 
 packages/
   extension/   VS Code extension host code (bundled with esbuild); also the published package
   webview/     React + Vite UI rendered inside the sidebar webview
-  core/        Editor-agnostic logic (memory, threads, store); empty for now
+  core/        Editor-agnostic logic: schemas and protocol (browser-safe), store, memory and threads (core/node)
   adapters/    One package per agent adapter (Codex, ACP); none yet
 ```
 
@@ -23,8 +41,11 @@ pnpm install
 pnpm build        # webview (Vite) then extension (esbuild)
 pnpm typecheck
 pnpm lint
+pnpm test         # Vitest for core (uses real git in temp folders)
 pnpm package      # writes agent-coordinator.vsix at the repo root
 ```
+
+`pnpm --filter @agent-coordinator/webview dev` serves the sidebar in a browser with sample data (`?view=memory`, `?thread=event-log-store`, `?empty=1`).
 
 To try it, open the repo in VS Code and run the extension with **Run Extension** (F5), or install the `.vsix` with **Extensions: Install from VSIX...**.
 

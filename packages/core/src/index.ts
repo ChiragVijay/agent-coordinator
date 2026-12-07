@@ -1,7 +1,12 @@
 /**
- * Shared, editor-agnostic code for Agent Coordinator (memory, threads, store, protocol).
- * Empty for now: the placeholder release only needs the product identity.
+ * Shared, editor-agnostic code for Agent Coordinator. This entry point is browser-safe and is
+ * imported by the webview; Node-only code (files, git) lives in `@agent-coordinator/core/node`.
  */
 export const PRODUCT_NAME = "Agent Coordinator";
 
-export const STATUS = "coming-soon" as const;
+export * from "./schema";
+export * from "./reduce";
+export * from "./memory";
+export * from "./protocol";
+export * from "./agents";
+export * from "./ids";
