@@ -1,8 +1,8 @@
 {
   "name": "agent-coordinator",
   "displayName": "Agent Coordinator",
-  "description": "A project coordinator for your coding agents: shared memory, threads in their own worktrees, and a coordinator. Coming soon.",
-  "version": "0.0.2",
+  "description": "A project coordinator for your coding agents: shared project memory and named threads, each in its own git worktree.",
+  "version": "0.1.0",
   "publisher": "chiragvijay",
   "license": "MIT",
   "preview": true,
@@ -50,6 +50,84 @@
           "name": "Agent Coordinator"
         }
       ]
+    },
+    "commands": [
+      {
+        "command": "agentCoordinator.newThread",
+        "title": "New Thread",
+        "category": "Agent Coordinator",
+        "icon": "$(add)"
+      },
+      {
+        "command": "agentCoordinator.showThreads",
+        "title": "Show Threads",
+        "category": "Agent Coordinator"
+      },
+      {
+        "command": "agentCoordinator.showMemory",
+        "title": "Show Project Memory",
+        "category": "Agent Coordinator"
+      },
+      {
+        "command": "agentCoordinator.openMemoryFile",
+        "title": "Open memory.md in Editor",
+        "category": "Agent Coordinator",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "agentCoordinator.switchStorage",
+        "title": "Switch Memory Storage (Extension / Repo)",
+        "category": "Agent Coordinator"
+      },
+      {
+        "command": "agentCoordinator.refresh",
+        "title": "Refresh",
+        "category": "Agent Coordinator",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "agentCoordinator.newThread",
+          "when": "view == agentCoordinator.home",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentCoordinator.refresh",
+          "when": "view == agentCoordinator.home",
+          "group": "navigation@2"
+        },
+        {
+          "command": "agentCoordinator.openMemoryFile",
+          "when": "view == agentCoordinator.home",
+          "group": "1_memory@1"
+        },
+        {
+          "command": "agentCoordinator.switchStorage",
+          "when": "view == agentCoordinator.home",
+          "group": "1_memory@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Agent Coordinator",
+      "properties": {
+        "agentCoordinator.storage": {
+          "type": "string",
+          "enum": [
+            "extension",
+            "repo"
+          ],
+          "default": "extension",
+          "scope": "resource",
+          "enumDescriptions": [
+            "Private to this machine, in VS Code's storage for this workspace. Nothing shows in git status.",
+            "In .coordinator/ at the workspace root, so memory travels with the code. Event logs and worktrees are git-ignored."
+          ],
+          "markdownDescription": "Where project memory, threads and worktrees are kept. Use **Agent Coordinator: Switch Memory Storage** to move existing data."
+        }
+      }
     }
   },
   "scripts": {

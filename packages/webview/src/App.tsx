@@ -1,24 +1,75 @@
-import { PRODUCT_NAME } from "@agent-coordinator/core";
+import { Icon, type IconName } from "./components/Icon";
+import { useStore, type Tab } from "./store";
+import { ChatView } from "./views/ChatView";
+import { MemoryPage } from "./views/MemoryPage";
+import { NewThread } from "./views/NewThread";
+import { ThreadList } from "./views/ThreadList";
+import { ThreadView } from "./views/ThreadView";
 
-const PLANNED = [
-  "Project memory that every agent can read",
-  "Named threads, each running your own coding agent in its own git worktree",
-  "A coordinator that summarizes threads and routes new asks",
-  "Works with Codex and Copilot CLI, plus an MCP bridge for other agents",
+const TABS: { id: Tab; label: string; icon: IconName }[] = [
+  { id: "chat", label: "Chat", icon: "chat" },
+  { id: "threads", label: "Threads", icon: "list" },
+  { id: "memory", label: "Memory", icon: "book" },
 ];
 
 export function App() {
+  const app = useStore((s) => s.app);
+  const route = useStore((s) => s.route);
+  const busy = useStore((s) => s.busy);
+  const error = useStore((s) => s.error);
+  const go = useStore((s) => s.go);
+  const dismissError = useStore((s) => s.dismissError);
+
+  const inThread = route.tab === "threads" && route.threadId !== null;
+
   return (
-    <main className="home">
-      <h1>{PRODUCT_NAME}</h1>
-      <p className="badge">Coming soon</p>
-      <p>A project coordinator for the coding agents you already use. Nothing to set up yet.</p>
-      <h2>What's planned</h2>
-      <ul>
-        {PLANNED.map((item) => (
-          <li key={item}>{item}</li>
-        ))}
-      </ul>
-    </main>
+    <div className="ac">
+      {busy && (
+        <div className="busy" role="status">
+          <span className="busy-bar" />
+          <span className="sr-only">{busy}</span>
+        </div>
+      )}
+      {!inThread && (
+        <nav className="tabs" aria-label="Sections">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className="tab"
+              aria-current={route.tab === t.id ? "page" : undefined}
+              onClick={() => go({ tab: t.id })}
+            >
+              <Icon name={t.icon} />
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      )}
+      <main className="page">
+        {!app ? (
+          <p className="muted pad">Loading…</p>
+        ) : route.tab === "chat" ? (
+          <ChatView />
+        ) : route.tab === "memory" ? (
+          <MemoryPage />
+        ) : route.newThread ? (
+          <NewThread />
+        ) : route.threadId ? (
+          <ThreadView id={route.threadId} />
+        ) : (
+          <ThreadList />
+        )}
+      </main>
+      {busy && <div className="toast">{busy}</div>}
+      {error && (
+        <div className="toast toast-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="icon-btn" aria-label="Dismiss" onClick={dismissError}>
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

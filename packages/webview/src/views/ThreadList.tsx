@@ -1,0 +1,136 @@
+import { agentLabel, type Thread } from "@agent-coordinator/core";
+import { Icon } from "../components/Icon";
+import { Ring } from "../components/Ring";
+import { ago } from "../components/time";
+import { useStore } from "../store";
+
+export function ThreadList() {
+  const app = useStore((s) => s.app)!;
+  const filter = useStore((s) => s.filter);
+  const setFilter = useStore((s) => s.setFilter);
+  const showArchived = useStore((s) => s.showArchived);
+  const toggleArchived = useStore((s) => s.toggleArchived);
+  const go = useStore((s) => s.go);
+
+  if (!app.repo.ok) {
+    return (
+      <section className="empty pad">
+        <h2>Threads need a git repository</h2>
+        <p className="muted">{app.repo.reason}</p>
+      </section>
+    );
+  }
+
+  const q = filter.trim().toLowerCase();
+  const match = (t: Thread) => !q || t.name.toLowerCase().includes(q) || (t.branch ?? "").includes(q);
+  const visible = app.threads.filter(match);
+  const active = visible.filter((t) => t.status === "running" || t.status === "awaiting-approval");
+  const idle = visible.filter((t) => t.status === "idle" || t.status === "paused");
+  const archived = visible.filter((t) => t.status === "archived");
+
+  if (app.threads.length === 0) {
+    return (
+      <section className="empty pad">
+        <h2>No threads yet</h2>
+        <p className="muted">
+          A thread runs one agent in its own git worktree, on its own branch, so several can work on this repo at
+          once without stepping on each other.
+        </p>
+        <div className="row">
+          <button type="button" className="btn" onClick={() => go({ newThread: true })}>
+            <Icon name="plus" />
+            New thread
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <div className="list-page">
+      <div className="toolbar">
+        <label className="input-wrap">
+          <Icon name="search" />
+          <input
+            placeholder="Filter threads"
+            aria-label="Filter threads"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+        </label>
+        <button type="button" className="btn" onClick={() => go({ newThread: true })}>
+          <Icon name="plus" />
+          New
+        </button>
+      </div>
+      <div className="groups">
+        {active.length > 0 && <Group label="ACTIVE" threads={active} />}
+        {idle.length > 0 && <Group label="IDLE" threads={idle} />}
+        {active.length + idle.length === 0 && q && <p className="muted pad">No threads match “{filter}”.</p>}
+        {archived.length > 0 && (
+          <>
+            <button type="button" className="disclosure" aria-expanded={showArchived} onClick={toggleArchived}>
+              <span className={showArchived ? "chev open" : "chev"}>
+                <Icon name="chevron" size={12} />
+              </span>
+              <span className="grow">Archived</span>
+              <span className="mono muted">{archived.length}</span>
+            </button>
+            {showArchived && archived.map((t) => <Row key={t.id} thread={t} />)}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Group({ label, threads }: { label: string; threads: Thread[] }) {
+  return (
+    <>
+      <div className="group-label">
+        {label} · {threads.length}
+      </div>
+      {threads.map((t) => (
+        <Row key={t.id} thread={t} />
+      ))}
+    </>
+  );
+}
+
+function Row({ thread: t }: { thread: Thread }) {
+  const openThread = useStore((s) => s.openThread);
+  return (
+    <button type="button" className="thread-row" onClick={() => openThread(t.id)}>
+      <span className="ring-slot">
+        <Ring status={t.status} />
+      </span>
+      <span className="grow col">
+        <span className="row-top">
+          <span className="name">{t.name}</span>
+          {t.status === "awaiting-approval" && <span className="pill pill-wait">Approve</span>}
+          <span className="mono muted small">{ago(t.updatedAt)}</span>
+        </span>
+        <span className="sub">
+          {agentLabel(t.agent)} · {subtitle(t)}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function subtitle(t: Thread): string {
+  if (t.discarded) return "Discarded";
+  if (t.keptReason) return "Archived, worktree kept";
+  switch (t.status) {
+    case "paused":
+      return "Paused";
+    case "archived":
+      return t.branch ? `Archived · ${t.branch}` : "Archived";
+    case "running":
+      return "Running";
+    case "awaiting-approval":
+      return "Needs your approval";
+    default:
+      return t.branch ?? "Idle";
+  }
+}

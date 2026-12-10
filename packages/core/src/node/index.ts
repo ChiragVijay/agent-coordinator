@@ -1,0 +1,7 @@
+/** Node-only parts of the core: files, git and the services built on them. */
+export * from "./fsutil";
+export * from "./git";
+export * from "./store";
+export * from "./memoryService";
+export * from "./threadService";
+export * from "./workspace";

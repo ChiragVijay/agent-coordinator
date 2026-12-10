@@ -1,12 +1,16 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { PRODUCT_NAME } from "@agent-coordinator/core";
+import type { Controller } from "./controller";
 
-/** Sidebar view that hosts the React webview (currently a "coming soon" page). */
+/** Sidebar view that hosts the React webview. All state lives in the Controller. */
 export class HomeViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = "agentCoordinator.home";
 
-  constructor(private readonly extensionUri: vscode.Uri) {}
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly controller: Controller,
+  ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
     const webviewRoot = vscode.Uri.joinPath(this.extensionUri, "media", "webview");
@@ -14,6 +18,8 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
       enableScripts: true,
       localResourceRoots: [webviewRoot],
     };
+    const attachment = this.controller.attach(view.webview);
+    view.onDidDispose(() => attachment.dispose());
     view.webview.html = this.html(view.webview, webviewRoot);
   }
 

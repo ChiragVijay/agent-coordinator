@@ -1,0 +1,143 @@
+import { randomBytes } from "node:crypto";
+import { DEFAULT_MEMORY, hashBody, parseMemory, serializeMemory, type ParsedMemory } from "../memory";
+import type { Editor, MemoryMeta, MemoryProposal, MemorySectionView, MemoryView } from "../schema";
+import { KeyedQueue } from "./fsutil";
+import type { Store } from "./store";
+
+export type WriteResult = { applied: true } | { applied: false; proposal: MemoryProposal };
+
+/**
+ * Reads and writes memory.md section by section and enforces the one memory rule: the
+ * coordinator never overwrites a section the user last edited. Such a change becomes a
+ * proposal that the user accepts or dismisses.
+ *
+ * Who last edited a section is tracked in memory.meta.json together with the hash of the body
+ * we last wrote. If memory.md was changed outside the extension (any editor, git pull), the
+ * hash no longer matches and that section counts as edited by the user.
+ */
+export class MemoryService {
+  private readonly lock = new KeyedQueue();
+
+  constructor(
+    private readonly store: Store,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  /** Creates memory.md with empty default sections (coordinator-owned, so a first draft can fill them). */
+  async ensure(): Promise<void> {
+    await this.serial(async () => {
+      if (await this.store.readMemory()) return;
+      await this.store.writeMemory(DEFAULT_MEMORY);
+      await this.store.writeMemoryMeta(this.metaFor(parseMemory(DEFAULT_MEMORY), "coordinator"));
+    });
+  }
+
+  async view(): Promise<MemoryView> {
+    const file = await this.store.readMemory();
+    const parsed = parseMemory(file?.text ?? "");
+    const meta = await this.store.readMemoryMeta();
+    const externalTime = file ? file.mtime.toISOString() : null;
+    const sections: MemorySectionView[] = parsed.sections.map((s) => {
+      const m = meta.sections[s.heading];
+      if (m && m.hash === hashBody(s.body)) {
+        return { heading: s.heading, body: s.body, updatedBy: m.updatedBy, updatedAt: m.updatedAt };
+      }
+      return { heading: s.heading, body: s.body, updatedBy: "user", updatedAt: externalTime };
+    });
+    const { proposals } = await this.store.readProposals();
+    return { preamble: parsed.preamble, sections, proposals };
+  }
+
+  /**
+   * Sets a section's body (creating the section if needed). A coordinator write to a section
+   * the user last edited is turned into a proposal instead of being applied.
+   */
+  writeSection(heading: string, body: string, by: Editor, reason?: string): Promise<WriteResult> {
+    return this.serial(async () => {
+      const current = await this.view();
+      const existing = current.sections.find((s) => s.heading === heading);
+      if (by === "coordinator" && existing?.updatedBy === "user") {
+        if (existing.body.trim() === body.trim()) return { applied: true };
+        const proposal: MemoryProposal = {
+          id: `p-${randomBytes(6).toString("hex")}`,
+          heading,
+          before: existing.body,
+          after: body,
+          by,
+          createdAt: this.now().toISOString(),
+          ...(reason ? { reason } : {}),
+        };
+        const stored = await this.store.readProposals();
+        // One open proposal per section: a newer one replaces the older.
+        const others = stored.proposals.filter((p) => p.heading !== heading);
+        await this.store.writeProposals({ v: 1, proposals: [...others, proposal] });
+        return { applied: false, proposal };
+      }
+      await this.apply(heading, body, by);
+      return { applied: true };
+    });
+  }
+
+  addSection(heading: string): Promise<void> {
+    return this.serial(async () => {
+      const view = await this.view();
+      if (view.sections.some((s) => s.heading === heading)) return;
+      await this.apply(heading, "", "user");
+    });
+  }
+
+  /** Applies a proposal. The user approved the text, so the section stays user-owned. */
+  acceptProposal(id: string): Promise<void> {
+    return this.serial(async () => {
+      const stored = await this.store.readProposals();
+      const proposal = stored.proposals.find((p) => p.id === id);
+      if (!proposal) throw new Error("That suggestion is no longer there.");
+      await this.apply(proposal.heading, proposal.after, "user");
+      await this.store.writeProposals({ v: 1, proposals: stored.proposals.filter((p) => p.id !== id) });
+    });
+  }
+
+  dismissProposal(id: string): Promise<void> {
+    return this.serial(async () => {
+      const stored = await this.store.readProposals();
+      await this.store.writeProposals({ v: 1, proposals: stored.proposals.filter((p) => p.id !== id) });
+    });
+  }
+
+  private async apply(heading: string, body: string, by: Editor): Promise<void> {
+    const file = await this.store.readMemory();
+    const parsed = parseMemory(file?.text ?? DEFAULT_MEMORY);
+    const meta = await this.store.readMemoryMeta();
+    const cleanBody = body.replace(/\r\n?/g, "\n").trim();
+
+    // Sections edited outside the extension keep their attribution to the user.
+    const nextMeta: MemoryMeta = { v: 1, sections: {} };
+    const at = this.now().toISOString();
+    for (const s of parsed.sections) {
+      const m = meta.sections[s.heading];
+      nextMeta.sections[s.heading] =
+        m && m.hash === hashBody(s.body)
+          ? m
+          : { updatedBy: "user", updatedAt: file?.mtime.toISOString() ?? at, hash: hashBody(s.body) };
+    }
+
+    const target = parsed.sections.find((s) => s.heading === heading);
+    if (target) target.body = cleanBody;
+    else parsed.sections.push({ heading, body: cleanBody });
+    nextMeta.sections[heading] = { updatedBy: by, updatedAt: at, hash: hashBody(cleanBody) };
+
+    await this.store.writeMemory(serializeMemory(parsed));
+    await this.store.writeMemoryMeta(nextMeta);
+  }
+
+  private metaFor(parsed: ParsedMemory, by: Editor): MemoryMeta {
+    const at = this.now().toISOString();
+    const meta: MemoryMeta = { v: 1, sections: {} };
+    for (const s of parsed.sections) meta.sections[s.heading] = { updatedBy: by, updatedAt: at, hash: hashBody(s.body) };
+    return meta;
+  }
+
+  private serial<T>(task: () => Promise<T>): Promise<T> {
+    return this.lock.run("memory", task);
+  }
+}
