@@ -2,13 +2,14 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { slugify } from "../src/ids";
+import { Git } from "../src/node/git";
 import { openWorkspace } from "../src/node/workspace";
 import { git, tempDir, tempRepo } from "./helpers";
 
-async function setup(mode: "extension" | "repo" = "extension") {
+async function setup(mode: "extension" | "repo" = "extension", gitClient?: Git) {
   const repo = tempRepo();
   const root = mode === "repo" ? path.join(repo, ".coordinator") : tempDir("ac-store-");
-  const ws = await openWorkspace({ root, mode, name: "demo", repoRoot: repo });
+  const ws = await openWorkspace({ root, mode, name: "demo", repoRoot: repo, ...(gitClient ? { git: gitClient } : {}) });
   if (!ws.threads) throw new Error("expected threads");
   return { repo, root, ws, threads: ws.threads };
 }
@@ -84,6 +85,32 @@ describe("ThreadService", () => {
     expect(existsSync(t.worktreePath!)).toBe(false);
     expect(branches(repo)).not.toContain("ac/throwaway");
     await expect(threads.restore(t.id)).rejects.toThrow(/discarded/);
+  });
+
+  it("records the removed worktree even when git will not delete the branch", async () => {
+    class StubbornGit extends Git {
+      override async deleteBranch(): Promise<void> {
+        throw new Error("branch is protected");
+      }
+    }
+    const { repo, threads } = await setup("extension", new StubbornGit());
+    const t = await threads.create({ name: "Half gone", agent: "codex" });
+    await expect(threads.discard(t.id)).rejects.toThrow(/worktree was removed, but git would not delete branch ac\/half-gone/);
+
+    expect(existsSync(t.worktreePath!)).toBe(false);
+    expect(branches(repo)).toContain("ac/half-gone");
+    expect(threads.get(t.id)).toMatchObject({ status: "archived", discarded: true, worktreePath: null, branch: "ac/half-gone" });
+    const { records } = await threads.events(t.id);
+    expect(records.at(-1)).toMatchObject({ type: "worktree-removed", payload: { branchDeleted: false, discarded: true } });
+  });
+
+  it("treats a second discard as a no-op", async () => {
+    const { threads } = await setup();
+    const t = await threads.create({ name: "Twice", agent: "codex" });
+    await threads.discard(t.id);
+    await threads.discard(t.id);
+    const { records } = await threads.events(t.id);
+    expect(records.filter((e) => e.type === "worktree-removed")).toHaveLength(1);
   });
 
   it("only pauses an idle thread and resumes a paused one", async () => {

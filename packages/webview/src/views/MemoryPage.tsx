@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { diffLines, type MemoryProposal, type MemorySectionView } from "@agent-coordinator/core";
 import { Icon } from "../components/Icon";
-import { ago } from "../components/time";
+import { ago, agoPhrase } from "../components/time";
 import { send } from "../host";
 import { useStore } from "../store";
 
@@ -35,7 +35,7 @@ export function MemoryPage() {
           <h1>Project memory</h1>
           <span className="mono muted small">
             {app.project.storageMode === "repo" ? ".coordinator/ in the repo" : "extension storage"}
-            {latest && ` · ${who(latest)}, ${ago(latest.updatedAt)} ago`.replace(" now ago", " just now")}
+            {latest?.updatedAt && ` · ${who(latest)}, ${agoPhrase(latest.updatedAt)}`}
           </span>
         </div>
         <button type="button" className="btn btn-ghost" onClick={() => send({ type: "openMemoryFile" })}>
@@ -45,7 +45,11 @@ export function MemoryPage() {
       </header>
 
       {memory.proposals.map((p) => (
-        <Proposal key={p.id} proposal={p} />
+        <Proposal
+          key={p.id}
+          proposal={p}
+          current={memory.sections.find((s) => s.heading === p.heading)?.body ?? ""}
+        />
       ))}
 
       {memory.sections.map((s) => (
@@ -161,8 +165,13 @@ function Section({ section: s }: { section: MemorySectionView }) {
   );
 }
 
-function Proposal({ proposal: p }: { proposal: MemoryProposal }) {
-  const lines = diffLines(p.before, p.after).filter((l) => l.kind !== "same");
+/**
+ * Accepting replaces the section with the proposal's text, so the diff is taken from what the
+ * section says now, not from when the proposal was made: a later edit of yours shows up as a
+ * removed line instead of disappearing silently.
+ */
+function Proposal({ proposal: p, current }: { proposal: MemoryProposal; current: string }) {
+  const lines = diffLines(current, p.after).filter((l) => l.kind !== "same");
   return (
     <section className="proposal" aria-label={`Suggested change to ${p.heading}`}>
       <div className="card-title">

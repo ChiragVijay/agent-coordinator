@@ -9,9 +9,24 @@ import {
   type Thread,
   WebviewMessage,
 } from "@agent-coordinator/core";
-import { copyStore, Git, openWorkspace, type Workspace } from "@agent-coordinator/core/node";
+import { copyStore, Git, openWorkspace, type ThreadService, type Workspace } from "@agent-coordinator/core/node";
 
 const EMPTY_MEMORY: MemoryView = { preamble: "", sections: [], proposals: [] };
+
+/** Webview messages that change one thread (and may touch git). */
+type ThreadAction = Extract<
+  WebviewMessage,
+  {
+    type:
+      | "createThread"
+      | "renameThread"
+      | "pauseThread"
+      | "resumeThread"
+      | "archiveThread"
+      | "restoreThread"
+      | "discardThread";
+  }
+>;
 
 /**
  * Owns all state for the open workspace and answers the webview. The webview only renders
@@ -36,12 +51,19 @@ export class Controller implements vscode.Disposable {
     );
   }
 
-  /** Loads (or reloads) the project for the first workspace folder. */
+  /**
+   * Loads (or reloads) the project for the first workspace folder. Reloads run one after
+   * another: two overlapping loads would each start a file watcher and could finish out of
+   * order, leaving the older project open.
+   */
   reload(): Promise<void> {
-    this.loading = this.load().catch((err: unknown) => {
-      this.ws = null;
-      this.notifyError(err);
-    });
+    const previous = this.loading ?? Promise.resolve();
+    this.loading = previous
+      .then(() => this.load())
+      .catch((err: unknown) => {
+        this.ws = null;
+        this.notifyError(err);
+      });
     return this.loading.then(() => this.pushState());
   }
 
@@ -68,6 +90,13 @@ export class Controller implements vscode.Disposable {
     }
     this.ws = await openWorkspace({ root, mode, name: folder.name, repoRoot, git: this.git });
     this.watchMemory(this.ws.store.memoryFile);
+  }
+
+  /** The open workspace, once any load in progress has finished. */
+  private async workspace(): Promise<Workspace> {
+    await this.loading;
+    if (!this.ws) throw new Error("No project is open.");
+    return this.ws;
   }
 
   private storageRoot(mode: StorageMode, folder: string): string | null {
@@ -141,9 +170,8 @@ export class Controller implements vscode.Disposable {
       this.post({ type: "error", message: "The view sent a message this version does not understand." });
       return;
     }
-    const msg = parsed.data;
     try {
-      await this.handle(msg);
+      await this.handle(parsed.data);
     } catch (err) {
       this.notifyError(err);
     } finally {
@@ -154,92 +182,74 @@ export class Controller implements vscode.Disposable {
   private async handle(msg: WebviewMessage): Promise<void> {
     switch (msg.type) {
       case "ready":
+        return this.pushState();
       case "refresh":
-        if (msg.type === "refresh") await this.reload();
-        else await this.pushState();
-        return;
+        return this.reload();
       case "openMemoryFile":
         return this.openMemoryFile();
       case "switchStorage":
         return this.switchStorage();
     }
 
-    await this.loading;
-    const ws = this.ws;
-    if (!ws) throw new Error("No project is open.");
-
+    const ws = await this.workspace();
     switch (msg.type) {
       case "saveSection":
         await ws.memory.writeSection(msg.heading, msg.body, "user");
-        break;
+        return this.pushState();
       case "addSection":
         await ws.memory.addSection(msg.heading);
-        break;
+        return this.pushState();
       case "acceptProposal":
         await ws.memory.acceptProposal(msg.id);
-        break;
+        return this.pushState();
       case "dismissProposal":
         await ws.memory.dismissProposal(msg.id);
-        break;
-      case "loadEvents": {
-        const threads = requireThreads(ws);
-        const { records, skipped } = await threads.events(msg.id);
-        this.post({ type: "events", threadId: msg.id, events: records, skipped });
-        return;
-      }
+        return this.pushState();
+      case "loadEvents":
+        return this.postEvents(requireThreads(ws), msg.id);
       case "openWorktree":
-        return this.openWorktree(ws, msg.id, msg.newWindow);
-      default: {
-        const threads = requireThreads(ws);
-        if (msg.type === "discardThread" && !(await confirmDiscard(threads.get(msg.id)))) return;
-        this.post({ type: "busy", busy: true, label: busyLabel(msg.type) });
-        let threadId: string;
-        switch (msg.type) {
-          case "createThread":
-            threadId = (await threads.create({ name: msg.name, agent: msg.agent })).id;
-            this.post({ type: "openThread", id: threadId });
-            break;
-          case "renameThread":
-            threadId = (await threads.rename(msg.id, msg.name)).id;
-            break;
-          case "pauseThread":
-            threadId = (await threads.pause(msg.id)).id;
-            break;
-          case "resumeThread":
-            threadId = (await threads.resume(msg.id)).id;
-            break;
-          case "archiveThread":
-            threadId = (await threads.archive(msg.id)).id;
-            break;
-          case "restoreThread":
-            threadId = (await threads.restore(msg.id)).id;
-            break;
-          case "discardThread":
-            threadId = (await threads.discard(msg.id)).id;
-            break;
-        }
-        await this.pushState();
-        const { records, skipped } = await threads.events(threadId);
-        this.post({ type: "events", threadId, events: records, skipped });
-        return;
-      }
+        return this.openWorktree(requireThreads(ws).get(msg.id), msg.newWindow);
+      default:
+        return this.runThreadAction(requireThreads(ws), msg);
     }
-    await this.pushState();
+  }
+
+  /**
+   * Runs one thread action, then sends the new state and the thread's history. Both are sent
+   * even when the action fails, because a failed action can still have changed something
+   * (a discard that removed the worktree but could not delete the branch).
+   */
+  private async runThreadAction(threads: ThreadService, msg: ThreadAction): Promise<void> {
+    if (msg.type === "discardThread" && !(await confirmDiscard(threads.get(msg.id)))) return;
+    this.post({ type: "busy", busy: true, label: busyLabel(msg.type) });
+    let threadId = msg.type === "createThread" ? null : msg.id;
+    try {
+      const thread = await applyThreadAction(threads, msg);
+      threadId = thread.id;
+      if (msg.type === "createThread") this.post({ type: "openThread", id: thread.id });
+    } finally {
+      await this.pushState();
+      if (threadId && threads.has(threadId)) await this.postEvents(threads, threadId);
+    }
+  }
+
+  private async postEvents(threads: ThreadService, threadId: string): Promise<void> {
+    const { records, skipped } = await threads.events(threadId);
+    this.post({ type: "events", threadId, events: records, skipped });
   }
 
   async openMemoryFile(): Promise<void> {
-    await this.loading;
-    if (!this.ws) throw new Error("No project is open.");
-    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(this.ws.store.memoryFile));
+    const ws = await this.workspace();
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(ws.store.memoryFile));
     await vscode.window.showTextDocument(doc, { preview: false });
   }
 
-  private async openWorktree(ws: Workspace, id: string, newWindow: boolean): Promise<void> {
-    const t = requireThreads(ws).get(id);
+  private async openWorktree(t: Thread, newWindow: boolean): Promise<void> {
     if (!t.worktreePath) throw new Error("This thread has no worktree. Restore it first.");
-    const uri = vscode.Uri.file(t.worktreePath);
     if (newWindow) {
-      await vscode.commands.executeCommand("vscode.openFolder", uri, { forceNewWindow: true });
+      await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(t.worktreePath), {
+        forceNewWindow: true,
+      });
     } else {
       // Opens a shell in the worktree; it runs nothing by itself.
       vscode.window.createTerminal({ name: `Thread: ${t.name}`, cwd: t.worktreePath }).show();
@@ -248,11 +258,10 @@ export class Controller implements vscode.Disposable {
 
   /** Moves memory and threads to the other storage mode after the user confirms. */
   async switchStorage(): Promise<void> {
-    await this.loading;
+    const ws = await this.workspace();
     const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder || !this.ws) throw new Error("No project is open.");
-    const current = this.ws.store.mode;
-    const target: StorageMode = current === "extension" ? "repo" : "extension";
+    if (!folder) throw new Error("No project is open.");
+    const target: StorageMode = ws.store.mode === "extension" ? "repo" : "extension";
     const targetRoot = this.storageRoot(target, folder.uri.fsPath);
     if (!targetRoot) throw new Error("VS Code gave this workspace no storage folder.");
     const label = target === "repo" ? "the repo (.coordinator/)" : "extension storage (outside the repo)";
@@ -268,7 +277,7 @@ export class Controller implements vscode.Disposable {
       "Move",
     );
     if (choice !== "Move") return;
-    await copyStore(this.ws.store.root, targetRoot);
+    await copyStore(ws.store.root, targetRoot);
     await vscode.workspace
       .getConfiguration("agentCoordinator")
       .update("storage", target, vscode.ConfigurationTarget.Workspace);
@@ -294,9 +303,28 @@ function storageMode(): StorageMode {
     : "extension";
 }
 
-function requireThreads(ws: Workspace) {
+function requireThreads(ws: Workspace): ThreadService {
   if (!ws.threads) throw new Error("Threads need a git repository for their worktrees.");
   return ws.threads;
+}
+
+function applyThreadAction(threads: ThreadService, msg: ThreadAction): Promise<Thread> {
+  switch (msg.type) {
+    case "createThread":
+      return threads.create({ name: msg.name, agent: msg.agent });
+    case "renameThread":
+      return threads.rename(msg.id, msg.name);
+    case "pauseThread":
+      return threads.pause(msg.id);
+    case "resumeThread":
+      return threads.resume(msg.id);
+    case "archiveThread":
+      return threads.archive(msg.id);
+    case "restoreThread":
+      return threads.restore(msg.id);
+    case "discardThread":
+      return threads.discard(msg.id);
+  }
 }
 
 /** Discard is the one destructive action, so it always asks in a modal first. */
@@ -313,7 +341,7 @@ async function confirmDiscard(t: Thread): Promise<boolean> {
   return choice === "Discard";
 }
 
-function busyLabel(type: WebviewMessage["type"]): string {
+function busyLabel(type: ThreadAction["type"]): string {
   switch (type) {
     case "createThread":
       return "Creating worktree…";

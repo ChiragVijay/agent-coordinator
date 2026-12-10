@@ -32,3 +32,4 @@ One dated line per decision or surprise.
 - 2026-12-07: Icons are the design's own 16px stroke SVGs inline, not codicons, to match the A2 sidebar design without loading a font.
 - 2026-12-07: Bundle sizes: extension.js 473 KB and webview index.js 336 KB minified, mostly React and Zod 4. Try `zod/mini` if size matters.
 - 2026-12-07: No @vscode/test-cli integration tests yet: the build sandbox could not download VS Code. Covered by 41 Vitest tests on core (real git in temp repos) plus a stubbed-`vscode` smoke run of the bundled extension.
+- 2026-12-10: Review pass on M1. Controller reloads now run one at a time (overlapping reloads leaked a file watcher each). Discard records a removed worktree even when git refuses to delete the branch, and a second discard is a no-op. Memory suggestions diff against the section as it is now, since Accept replaces whatever is there.
