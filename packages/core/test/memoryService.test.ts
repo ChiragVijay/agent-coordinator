@@ -92,6 +92,26 @@ describe("MemoryService", () => {
     });
   });
 
+  it("refuses to write to a heading two sections share, and leaves the file as it was", async () => {
+    const { memory, store } = await setup();
+    await memory.writeSection("Goals", "- mine", "user");
+    const r = await memory.writeSection("Goals", "- mine, extended", "coordinator");
+    if (r.applied) throw new Error("expected a proposal");
+
+    const text = readFileSync(store.memoryFile, "utf8") + "\n## Goals\n\n- second copy, typed by hand\n";
+    writeFileSync(store.memoryFile, text);
+
+    await expect(memory.writeSection("Goals", "- edited", "user")).rejects.toThrow(/more than one section called "Goals"/);
+    await expect(memory.writeSection("Goals", "- drafted", "coordinator")).rejects.toThrow(/more than one section/);
+    await expect(memory.acceptProposal(r.proposal.id)).rejects.toThrow(/more than one section/);
+    expect(readFileSync(store.memoryFile, "utf8")).toBe(text);
+
+    // Other sections still save normally.
+    await memory.writeSection("Decisions", "- d", "user");
+    const goals = (await memory.view()).sections.filter((s) => s.heading === "Goals");
+    expect(goals.map((s) => s.body)).toEqual(["- mine", "- second copy, typed by hand"]);
+  });
+
   it("adds a new section once", async () => {
     const { memory } = await setup();
     await memory.addSection("Risks");

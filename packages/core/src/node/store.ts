@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
+import type { z } from "zod";
 import {
   Handoff,
   MemoryMeta,
@@ -172,11 +173,11 @@ export class FileStore implements Store {
   }
 
   /** Sidecar files are rebuildable, so a corrupt one is treated as missing rather than fatal. */
-  private async readJsonLenient<T>(file: string, schema: { safeParse(v: unknown): { success: boolean; data?: T } }) {
+  private async readJsonLenient<T>(file: string, schema: z.ZodType<T>): Promise<T | null> {
     try {
       return await this.readJson(file, (raw) => {
         const r = schema.safeParse(raw);
-        return r.success ? (r.data as T) : null;
+        return r.success ? r.data : null;
       });
     } catch (err) {
       if (err instanceof SyntaxError) return null;
@@ -185,15 +186,8 @@ export class FileStore implements Store {
   }
 
   async listThreadIds(): Promise<string[]> {
-    let names: string[];
-    try {
-      names = await fs.readdir(this.p("threads"));
-    } catch (err) {
-      if (isNotFound(err)) return [];
-      throw err;
-    }
     const ids = new Set<string>();
-    for (const n of names) {
+    for (const n of await listDir(this.p("threads"))) {
       const m = /^([a-z0-9][a-z0-9-]*)\.(json|jsonl)$/.exec(n);
       if (m?.[1]) ids.add(m[1]);
     }
@@ -233,13 +227,7 @@ export class FileStore implements Store {
   }
 
   async listHandoffs(): Promise<Handoff[]> {
-    let names: string[];
-    try {
-      names = await fs.readdir(this.p("handoffs"));
-    } catch (err) {
-      if (isNotFound(err)) return [];
-      throw err;
-    }
+    const names = await listDir(this.p("handoffs"));
     const out: Handoff[] = [];
     for (const n of names.filter((n) => n.endsWith(".json")).sort()) {
       const h = await this.readJsonLenient(this.p("handoffs", n), Handoff);
@@ -250,6 +238,16 @@ export class FileStore implements Store {
 
   saveHandoff(handoff: Handoff): Promise<void> {
     return this.writeJson(this.p("handoffs", `${assertId(handoff.id)}.json`), handoff);
+  }
+}
+
+/** File names in a folder, or none when the folder does not exist yet. */
+async function listDir(dir: string): Promise<string[]> {
+  try {
+    return await fs.readdir(dir);
+  } catch (err) {
+    if (isNotFound(err)) return [];
+    throw err;
   }
 }
 

@@ -6,8 +6,14 @@ import { exists, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
 import type { Store } from "./store";
 
-/** Event without the fields the service fills in. */
-type NewEvent = ThreadEvent extends infer E ? (E extends ThreadEvent ? Omit<E, "v" | "ts" | "threadId"> : never) : never;
+/** `Omit` applied to each member of a union, so the result stays a discriminated union. */
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** An event as the service builds it, before it stamps the version, time and thread id. */
+type NewEvent = DistributiveOmit<ThreadEvent, "v" | "ts" | "threadId">;
+
+/** Lock key for thread creation. Contains a colon, so it can never collide with a thread id. */
+const CREATE_LOCK = ":create";
 
 export class ThreadError extends Error {}
 
@@ -30,9 +36,8 @@ export class ThreadService {
   ) {}
 
   /**
-   * Rebuilds every thread by replaying its log. The snapshot file is only used when there is no
-   * log (for example a repo-mode checkout, where logs are git-ignored), and is repaired when it
-   * disagrees with the replay.
+   * Rebuilds every thread by replaying its log. The snapshot file is only used when the log is
+   * missing or unreadable, and is repaired when it disagrees with the replay.
    */
   async load(): Promise<Thread[]> {
     const next = new Map<string, Thread>();
@@ -53,6 +58,10 @@ export class ThreadService {
     return [...this.threads.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
+  has(id: string): boolean {
+    return this.threads.has(id);
+  }
+
   get(id: string): Thread {
     const t = this.threads.get(id);
     if (!t) throw new ThreadError("That thread no longer exists.");
@@ -62,7 +71,7 @@ export class ThreadService {
   async create(input: { name: string; agent: AgentId }): Promise<Thread> {
     const name = input.name.trim();
     if (!name) throw new ThreadError("Give the thread a name.");
-    return this.lock.run("create", async () => {
+    return this.lock.run(CREATE_LOCK, async () => {
       if (!(await this.git.hasCommits(this.repoRoot))) {
         throw new ThreadError("This repository has no commits yet. Make a first commit, then create a thread.");
       }
@@ -73,7 +82,7 @@ export class ThreadService {
       try {
         await this.git.addWorktree(this.repoRoot, worktreePath, branch, baseBranch);
       } catch (err) {
-        throw new ThreadError(`Could not create the worktree: ${err instanceof GitError ? err.stderr.trim() : String(err)}`);
+        throw new ThreadError(`Could not create the worktree: ${gitMessage(err)}`);
       }
       const at = this.now().toISOString();
       const thread: Thread = {
@@ -128,9 +137,7 @@ export class ThreadService {
     return this.serial(id, async () => {
       const t = this.get(id);
       if (t.status === "archived") return t;
-      if (t.status === "running" || t.status === "awaiting-approval") {
-        throw new ThreadError("Stop the thread's turn before archiving it.");
-      }
+      if (hasTurnInProgress(t)) throw new ThreadError("Stop the thread's turn before archiving it.");
       const events: NewEvent[] = [{ type: "status-changed", payload: { status: "archived" } }];
       if (t.worktreePath && (await exists(t.worktreePath))) {
         let keep: string | null = null;
@@ -138,7 +145,7 @@ export class ThreadService {
           if (await this.git.isDirty(t.worktreePath)) keep = "The worktree has uncommitted changes, so it was kept.";
           else await this.git.removeWorktree(this.repoRoot, t.worktreePath);
         } catch (err) {
-          keep = `git would not remove the worktree, so it was kept: ${err instanceof GitError ? err.stderr.trim() : String(err)}`;
+          keep = `git would not remove the worktree, so it was kept: ${gitMessage(err)}`;
         }
         events.push(
           keep
@@ -169,7 +176,7 @@ export class ThreadService {
         try {
           await this.git.addWorktreeForBranch(this.repoRoot, dir, t.branch);
         } catch (err) {
-          throw new ThreadError(`Could not recreate the worktree: ${err instanceof GitError ? err.stderr.trim() : String(err)}`);
+          throw new ThreadError(`Could not recreate the worktree: ${gitMessage(err)}`);
         }
         events.push({ type: "worktree-restored", payload: { worktreePath: dir } });
       }
@@ -181,27 +188,38 @@ export class ThreadService {
   /**
    * Throws the thread's work away: force-removes the worktree and deletes its branch. The UI
    * only calls this after the user confirms; the log and summary are kept for history.
+   *
+   * Whatever git actually did is recorded before any error is reported, so the log never
+   * claims a worktree that is gone, or loses track of a branch that is still there.
    */
   discard(id: string): Promise<Thread> {
     return this.serial(id, async () => {
       const t = this.get(id);
-      if (t.status === "running" || t.status === "awaiting-approval") {
-        throw new ThreadError("Stop the thread's turn before discarding it.");
-      }
+      if (t.discarded) return t;
+      if (hasTurnInProgress(t)) throw new ThreadError("Stop the thread's turn before discarding it.");
       if (t.worktreePath && (await exists(t.worktreePath))) {
         await this.git.removeWorktree(this.repoRoot, t.worktreePath, true);
       }
       await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
-      let branchDeleted = t.branch === null;
+
+      let branchError: unknown = null;
       if (t.branch && (await this.git.branchExists(this.repoRoot, t.branch))) {
-        await this.git.deleteBranch(this.repoRoot, t.branch, true);
-        branchDeleted = true;
-      } else if (t.branch) {
-        branchDeleted = true;
+        await this.git.deleteBranch(this.repoRoot, t.branch, true).catch((err: unknown) => {
+          branchError = err;
+        });
       }
-      const events: NewEvent[] = [{ type: "worktree-removed", payload: { branchDeleted, discarded: true } }];
+      const events: NewEvent[] = [
+        { type: "worktree-removed", payload: { branchDeleted: branchError === null, discarded: true } },
+      ];
       if (t.status !== "archived") events.unshift({ type: "status-changed", payload: { status: "archived" } });
-      return this.commit(id, events);
+      const discarded = await this.commit(id, events);
+
+      if (branchError !== null) {
+        throw new ThreadError(
+          `The worktree was removed, but git would not delete branch ${t.branch}: ${gitMessage(branchError)}`,
+        );
+      }
+      return discarded;
     });
   }
 
@@ -223,14 +241,16 @@ export class ThreadService {
     return thread;
   }
 
+  /** Runs one change to a thread at a time, so its log and snapshot never interleave. */
   private serial<T>(id: string, task: () => Promise<T>): Promise<T> {
     return this.lock.run(id, task);
   }
 
+  /** `base`, or `base-2`, `base-3`… when a log, branch or folder already uses the name. */
   private async uniqueId(base: string): Promise<string> {
     const taken = new Set(await this.store.listThreadIds());
     for (let n = 1; ; n++) {
-      const id = n === 1 ? base : `${base.slice(0, 40)}-${n}`;
+      const id = n === 1 ? base : `${base}-${n}`;
       if (taken.has(id)) continue;
       if (await this.git.branchExists(this.repoRoot, `ac/${id}`)) continue;
       if (await exists(path.join(this.store.worktreeRoot, id))) continue;
@@ -239,3 +259,13 @@ export class ThreadService {
   }
 }
 
+/** A thread whose agent is mid-turn cannot be archived or discarded. */
+function hasTurnInProgress(t: Thread): boolean {
+  return t.status === "running" || t.status === "awaiting-approval";
+}
+
+/** git's own explanation of a failure, which is what the user needs to see. */
+function gitMessage(err: unknown): string {
+  if (err instanceof GitError) return err.stderr.trim();
+  return err instanceof Error ? err.message : String(err);
+}

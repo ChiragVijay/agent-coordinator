@@ -147,10 +147,15 @@ export function ThreadView({ id }: { id: string }) {
 function RenameField({ thread, onDone }: { thread: Thread; onDone: () => void }) {
   const [value, setValue] = useState(thread.name);
   const ref = useRef<HTMLInputElement>(null);
+  // Enter, Escape and blur can each end the edit, and removing the field can fire a blur of
+  // its own. Only the first one counts, so Escape never turns into a rename.
+  const finished = useRef(false);
   useEffect(() => ref.current?.select(), []);
-  const commit = () => {
+  const finish = (save: boolean) => {
+    if (finished.current) return;
+    finished.current = true;
     const name = value.trim();
-    if (name && name !== thread.name) send({ type: "renameThread", id: thread.id, name });
+    if (save && name && name !== thread.name) send({ type: "renameThread", id: thread.id, name });
     onDone();
   };
   return (
@@ -161,10 +166,10 @@ function RenameField({ thread, onDone }: { thread: Thread; onDone: () => void })
       value={value}
       maxLength={80}
       onChange={(e) => setValue(e.target.value)}
-      onBlur={commit}
+      onBlur={() => finish(true)}
       onKeyDown={(e) => {
-        if (e.key === "Enter") commit();
-        if (e.key === "Escape") onDone();
+        if (e.key === "Enter") finish(true);
+        if (e.key === "Escape") finish(false);
       }}
     />
   );

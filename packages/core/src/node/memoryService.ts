@@ -1,10 +1,20 @@
 import { randomBytes } from "node:crypto";
-import { DEFAULT_MEMORY, hashBody, parseMemory, serializeMemory, type ParsedMemory } from "../memory";
-import type { Editor, MemoryMeta, MemoryProposal, MemorySectionView, MemoryView } from "../schema";
+import {
+  DEFAULT_MEMORY,
+  duplicateHeadings,
+  hashBody,
+  parseMemory,
+  serializeMemory,
+  type ParsedMemory,
+  type ParsedSection,
+} from "../memory";
+import type { Editor, MemoryMeta, MemoryProposal, MemorySectionView, MemoryView, SectionMeta } from "../schema";
 import { KeyedQueue } from "./fsutil";
 import type { Store } from "./store";
 
 export type WriteResult = { applied: true } | { applied: false; proposal: MemoryProposal };
+
+export class MemoryError extends Error {}
 
 /**
  * Reads and writes memory.md section by section and enforces the one memory rule: the
@@ -38,11 +48,10 @@ export class MemoryService {
     const meta = await this.store.readMemoryMeta();
     const externalTime = file ? file.mtime.toISOString() : null;
     const sections: MemorySectionView[] = parsed.sections.map((s) => {
-      const m = meta.sections[s.heading];
-      if (m && m.hash === hashBody(s.body)) {
-        return { heading: s.heading, body: s.body, updatedBy: m.updatedBy, updatedAt: m.updatedAt };
-      }
-      return { heading: s.heading, body: s.body, updatedBy: "user", updatedAt: externalTime };
+      const record = recordFor(meta, s);
+      return record
+        ? { heading: s.heading, body: s.body, updatedBy: record.updatedBy, updatedAt: record.updatedAt }
+        : { heading: s.heading, body: s.body, updatedBy: "user", updatedAt: externalTime };
     });
     const { proposals } = await this.store.readProposals();
     return { preamble: parsed.preamble, sections, proposals };
@@ -55,6 +64,7 @@ export class MemoryService {
   writeSection(heading: string, body: string, by: Editor, reason?: string): Promise<WriteResult> {
     return this.serial(async () => {
       const current = await this.view();
+      assertUniqueHeading(current.sections, heading);
       const existing = current.sections.find((s) => s.heading === heading);
       if (by === "coordinator" && existing?.updatedBy === "user") {
         if (existing.body.trim() === body.trim()) return { applied: true };
@@ -91,7 +101,8 @@ export class MemoryService {
     return this.serial(async () => {
       const stored = await this.store.readProposals();
       const proposal = stored.proposals.find((p) => p.id === id);
-      if (!proposal) throw new Error("That suggestion is no longer there.");
+      if (!proposal) throw new MemoryError("That suggestion is no longer there.");
+      assertUniqueHeading((await this.view()).sections, proposal.heading);
       await this.apply(proposal.heading, proposal.after, "user");
       await this.store.writeProposals({ v: 1, proposals: stored.proposals.filter((p) => p.id !== id) });
     });
@@ -114,11 +125,11 @@ export class MemoryService {
     const nextMeta: MemoryMeta = { v: 1, sections: {} };
     const at = this.now().toISOString();
     for (const s of parsed.sections) {
-      const m = meta.sections[s.heading];
-      nextMeta.sections[s.heading] =
-        m && m.hash === hashBody(s.body)
-          ? m
-          : { updatedBy: "user", updatedAt: file?.mtime.toISOString() ?? at, hash: hashBody(s.body) };
+      nextMeta.sections[s.heading] = recordFor(meta, s) ?? {
+        updatedBy: "user",
+        updatedAt: file?.mtime.toISOString() ?? at,
+        hash: hashBody(s.body),
+      };
     }
 
     const target = parsed.sections.find((s) => s.heading === heading);
@@ -139,5 +150,23 @@ export class MemoryService {
 
   private serial<T>(task: () => Promise<T>): Promise<T> {
     return this.lock.run("memory", task);
+  }
+}
+
+/**
+ * Our record of who last wrote a section, or null when the body no longer matches what we
+ * wrote: then someone changed memory.md outside the extension, and the edit is the user's.
+ */
+function recordFor(meta: MemoryMeta, section: ParsedSection): SectionMeta | null {
+  const record = meta.sections[section.heading];
+  return record && record.hash === hashBody(section.body) ? record : null;
+}
+
+/** Refuses to write to a heading that more than one section uses, since either could be meant. */
+function assertUniqueHeading(sections: readonly { heading: string }[], heading: string): void {
+  if (duplicateHeadings(sections).has(heading)) {
+    throw new MemoryError(
+      `memory.md has more than one section called "${heading}". Rename or merge them in the file, then try again.`,
+    );
   }
 }

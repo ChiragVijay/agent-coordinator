@@ -34,7 +34,7 @@ export function parseMemory(text: string): ParsedMemory {
     if (h) {
       sections.push({ heading: (h[1] ?? "").trim(), lines: [] });
     } else if (sections.length > 0) {
-      sections[sections.length - 1]!.lines.push(line);
+      sections.at(-1)!.lines.push(line);
     } else {
       preamble.push(line);
     }
@@ -53,6 +53,21 @@ export function serializeMemory(memory: ParsedMemory): string {
     parts.push(s.body ? `## ${s.heading}\n\n${s.body}` : `## ${s.heading}`);
   }
   return parts.join("\n\n") + "\n";
+}
+
+/**
+ * Headings used by more than one section. The sidebar never creates these, but a hand edit or
+ * a git merge can. A duplicated heading does not say which section is meant, so nothing
+ * writes to it until the user renames one in memory.md.
+ */
+export function duplicateHeadings(sections: readonly { heading: string }[]): Set<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { heading } of sections) {
+    if (seen.has(heading)) duplicates.add(heading);
+    seen.add(heading);
+  }
+  return duplicates;
 }
 
 /** Removes leading and trailing blank lines but keeps indentation of the first real line. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MEMORY, diffLines, hashBody, parseMemory, serializeMemory } from "../src/memory";
+import { DEFAULT_MEMORY, diffLines, duplicateHeadings, hashBody, parseMemory, serializeMemory } from "../src/memory";
 
 describe("parseMemory", () => {
   it("splits preamble and level-2 sections", () => {
@@ -27,6 +27,14 @@ describe("parseMemory", () => {
     expect(serializeMemory(parsed)).toBe(DEFAULT_MEMORY);
     const text = "# T\n\n## Goals\n\n- x\n\n## Empty\n";
     expect(serializeMemory(parseMemory(text))).toBe(text);
+  });
+});
+
+describe("duplicateHeadings", () => {
+  it("lists headings that more than one section uses", () => {
+    const m = parseMemory("## A\n## B\n## A\n## C\n## A\n");
+    expect([...duplicateHeadings(m.sections)]).toEqual(["A"]);
+    expect(duplicateHeadings(parseMemory(DEFAULT_MEMORY).sections).size).toBe(0);
   });
 });
 
