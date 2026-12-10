@@ -34,7 +34,7 @@ export function parseMemory(text: string): ParsedMemory {
     if (h) {
       sections.push({ heading: (h[1] ?? "").trim(), lines: [] });
     } else if (sections.length > 0) {
-      sections[sections.length - 1]!.lines.push(line);
+      sections.at(-1)!.lines.push(line);
     } else {
       preamble.push(line);
     }

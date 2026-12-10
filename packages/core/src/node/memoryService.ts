@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { DEFAULT_MEMORY, hashBody, parseMemory, serializeMemory, type ParsedMemory } from "../memory";
-import type { Editor, MemoryMeta, MemoryProposal, MemorySectionView, MemoryView } from "../schema";
+import { DEFAULT_MEMORY, hashBody, parseMemory, serializeMemory, type ParsedMemory, type ParsedSection } from "../memory";
+import type { Editor, MemoryMeta, MemoryProposal, MemorySectionView, MemoryView, SectionMeta } from "../schema";
 import { KeyedQueue } from "./fsutil";
 import type { Store } from "./store";
 
@@ -38,11 +38,10 @@ export class MemoryService {
     const meta = await this.store.readMemoryMeta();
     const externalTime = file ? file.mtime.toISOString() : null;
     const sections: MemorySectionView[] = parsed.sections.map((s) => {
-      const m = meta.sections[s.heading];
-      if (m && m.hash === hashBody(s.body)) {
-        return { heading: s.heading, body: s.body, updatedBy: m.updatedBy, updatedAt: m.updatedAt };
-      }
-      return { heading: s.heading, body: s.body, updatedBy: "user", updatedAt: externalTime };
+      const record = recordFor(meta, s);
+      return record
+        ? { heading: s.heading, body: s.body, updatedBy: record.updatedBy, updatedAt: record.updatedAt }
+        : { heading: s.heading, body: s.body, updatedBy: "user", updatedAt: externalTime };
     });
     const { proposals } = await this.store.readProposals();
     return { preamble: parsed.preamble, sections, proposals };
@@ -114,11 +113,11 @@ export class MemoryService {
     const nextMeta: MemoryMeta = { v: 1, sections: {} };
     const at = this.now().toISOString();
     for (const s of parsed.sections) {
-      const m = meta.sections[s.heading];
-      nextMeta.sections[s.heading] =
-        m && m.hash === hashBody(s.body)
-          ? m
-          : { updatedBy: "user", updatedAt: file?.mtime.toISOString() ?? at, hash: hashBody(s.body) };
+      nextMeta.sections[s.heading] = recordFor(meta, s) ?? {
+        updatedBy: "user",
+        updatedAt: file?.mtime.toISOString() ?? at,
+        hash: hashBody(s.body),
+      };
     }
 
     const target = parsed.sections.find((s) => s.heading === heading);
@@ -140,4 +139,13 @@ export class MemoryService {
   private serial<T>(task: () => Promise<T>): Promise<T> {
     return this.lock.run("memory", task);
   }
+}
+
+/**
+ * Our record of who last wrote a section, or null when the body no longer matches what we
+ * wrote: then someone changed memory.md outside the extension, and the edit is the user's.
+ */
+function recordFor(meta: MemoryMeta, section: ParsedSection): SectionMeta | null {
+  const record = meta.sections[section.heading];
+  return record && record.hash === hashBody(section.body) ? record : null;
 }
