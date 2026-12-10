@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { diffLines, type MemoryProposal, type MemorySectionView } from "@agent-coordinator/core";
+import { diffLines, duplicateHeadings, type MemoryProposal, type MemorySectionView } from "@agent-coordinator/core";
 import { Icon } from "../components/Icon";
 import { ago, agoPhrase } from "../components/time";
 import { send } from "../host";
@@ -27,6 +27,7 @@ export function MemoryPage() {
     .filter((s) => s.updatedAt)
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
   const live = app.threads.filter((t) => t.status !== "archived");
+  const duplicated = duplicateHeadings(memory.sections);
 
   return (
     <div className="memory pad">
@@ -52,8 +53,8 @@ export function MemoryPage() {
         />
       ))}
 
-      {memory.sections.map((s) => (
-        <Section key={s.heading} section={s} />
+      {memory.sections.map((s, i) => (
+        <Section key={`${i}:${s.heading}`} section={s} duplicated={duplicated.has(s.heading)} />
       ))}
 
       <section className="mem-section">
@@ -109,7 +110,8 @@ function firstLine(text: string | undefined): string | null {
   return line ? line.replace(/^[-*]\s*/, "") : null;
 }
 
-function Section({ section: s }: { section: MemorySectionView }) {
+/** A section whose heading another section shares is read-only here: a save could not say which one it meant. */
+function Section({ section: s, duplicated }: { section: MemorySectionView; duplicated: boolean }) {
   const [draft, setDraft] = useState<string | null>(null);
   const editing = draft !== null;
   const save = () => {
@@ -124,7 +126,7 @@ function Section({ section: s }: { section: MemorySectionView }) {
           {who(s)}
           {s.updatedAt ? ` · ${ago(s.updatedAt)}` : ""}
         </span>
-        {!editing && (
+        {!editing && !duplicated && (
           <button type="button" className="icon-btn reveal" aria-label={`Edit ${s.heading}`} onClick={() => setDraft(s.body)}>
             <Icon name="edit" size={12} />
           </button>
@@ -154,12 +156,17 @@ function Section({ section: s }: { section: MemorySectionView }) {
             <span className="muted small">Markdown. Ctrl+Enter to save.</span>
           </div>
         </div>
-      ) : s.body ? (
+      ) : s.body || duplicated ? (
         <Markdownish text={s.body} />
       ) : (
         <button type="button" className="placeholder" onClick={() => setDraft("")}>
           Nothing here yet. Click to write.
         </button>
+      )}
+      {duplicated && (
+        <p className="muted small">
+          Another section is also called “{s.heading}”. Rename one in memory.md to edit it here.
+        </p>
       )}
     </section>
   );

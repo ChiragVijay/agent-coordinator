@@ -55,6 +55,21 @@ export function serializeMemory(memory: ParsedMemory): string {
   return parts.join("\n\n") + "\n";
 }
 
+/**
+ * Headings used by more than one section. The sidebar never creates these, but a hand edit or
+ * a git merge can. A duplicated heading does not say which section is meant, so nothing
+ * writes to it until the user renames one in memory.md.
+ */
+export function duplicateHeadings(sections: readonly { heading: string }[]): Set<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { heading } of sections) {
+    if (seen.has(heading)) duplicates.add(heading);
+    seen.add(heading);
+  }
+  return duplicates;
+}
+
 /** Removes leading and trailing blank lines but keeps indentation of the first real line. */
 function trimBlankLines(text: string): string {
   return text.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
