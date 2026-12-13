@@ -43,6 +43,9 @@ importers:
 
   packages/extension:
     devDependencies:
+      '@agent-coordinator/adapter-codex':
+        specifier: workspace:*
+        version: link:../adapters/codex
       '@agent-coordinator/core':
         specifier: workspace:*
         version: link:../core

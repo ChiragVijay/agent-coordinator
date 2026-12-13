@@ -30,7 +30,7 @@ async function setup() {
     {
       changed: (id, events) => {
         stored.push(...events);
-        for (const w of [...waiters]) if (w.test(threads.get(id))) w.resolve();
+        for (const w of waiters.slice()) if (w.test(threads.get(id))) w.resolve();
       },
       delta: () => undefined,
       activity: () => undefined,

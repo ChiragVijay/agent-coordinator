@@ -45,7 +45,7 @@ export function recorder() {
   const listener: SessionListener = {
     event(e) {
       events.push(e);
-      for (const w of [...waiters]) {
+      for (const w of waiters.slice()) {
         if (w.test(e)) {
           waiters.splice(waiters.indexOf(w), 1);
           w.resolve(e);

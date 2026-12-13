@@ -91,6 +91,21 @@
         "title": "Refresh",
         "category": "Agent Coordinator",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "agentCoordinator.rescanAgents",
+        "title": "Rescan Agents",
+        "category": "Agent Coordinator"
+      },
+      {
+        "command": "agentCoordinator.cleanUpWorktrees",
+        "title": "Clean Up Worktrees…",
+        "category": "Agent Coordinator"
+      },
+      {
+        "command": "agentCoordinator.showLogs",
+        "title": "Show Agent Logs",
+        "category": "Agent Coordinator"
       }
     ],
     "menus": {
@@ -114,6 +129,16 @@
           "command": "agentCoordinator.switchStorage",
           "when": "view == agentCoordinator.home",
           "group": "1_memory@2"
+        },
+        {
+          "command": "agentCoordinator.cleanUpWorktrees",
+          "when": "view == agentCoordinator.home",
+          "group": "2_threads@1"
+        },
+        {
+          "command": "agentCoordinator.rescanAgents",
+          "when": "view == agentCoordinator.home",
+          "group": "2_threads@2"
         }
       ]
     },
@@ -139,6 +164,55 @@
           "default": "",
           "scope": "resource",
           "markdownDescription": "Folder where each new thread gets its worktree. Leave empty for a folder next to the repository named after it, such as `../my-app.worktrees`. A relative path starts from the repository, and `~` is your home folder. Existing threads keep their worktrees where they are."
+        },
+        "agentCoordinator.codex.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Full path to the `codex` executable. Leave empty to find it on your PATH. Run **Agent Coordinator: Rescan Agents** after changing it."
+        },
+        "agentCoordinator.worktrees.cleanup": {
+          "type": "string",
+          "enum": [
+            "onMerge",
+            "idle",
+            "never"
+          ],
+          "default": "onMerge",
+          "scope": "resource",
+          "enumDescriptions": [
+            "Remove a thread's worktree when you merge it (you can untick this in the merge sheet).",
+            "Also remove worktrees of threads idle for the number of days in `#agentCoordinator.worktrees.idleDays#`. The thread and its branch stay, and the worktree comes back when you use the thread again.",
+            "Never remove worktrees on its own. Use **Clean Up Worktrees…** when you want space back."
+          ],
+          "markdownDescription": "When thread worktrees are removed. A worktree with uncommitted changes is always kept, and a running thread's worktree is never touched."
+        },
+        "agentCoordinator.worktrees.idleDays": {
+          "type": "integer",
+          "default": 7,
+          "minimum": 1,
+          "scope": "resource",
+          "markdownDescription": "Days without activity before a thread's worktree counts as idle, for cleanup."
+        },
+        "agentCoordinator.worktrees.deleteMergedBranches": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "Delete a thread's branch along with its worktree once the thread is merged. Unmerged branches are only deleted when you discard the thread."
+        },
+        "agentCoordinator.worktrees.maxCount": {
+          "type": "integer",
+          "default": 8,
+          "minimum": 1,
+          "scope": "resource",
+          "markdownDescription": "Most thread worktrees this project keeps at once. New threads wait at the limit until you clean up or raise it; running threads are never stopped."
+        },
+        "agentCoordinator.worktrees.maxSizeGB": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0.5,
+          "scope": "resource",
+          "markdownDescription": "Most disk space, in GB, that this project's thread worktrees may use. The thread list warns at 80%."
         }
       }
     }
@@ -151,6 +225,7 @@
     "package": "node -e \"require('node:fs').copyFileSync('../../LICENSE', 'LICENSE')\" && vsce package --no-dependencies --out ../../agent-coordinator.vsix"
   },
   "devDependencies": {
+    "@agent-coordinator/adapter-codex": "workspace:*",
     "@agent-coordinator/core": "workspace:*",
     "@types/mocha": "^10.0.10",
     "@types/node": "^22.0.0",
