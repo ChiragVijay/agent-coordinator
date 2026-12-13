@@ -11,7 +11,8 @@ export function NewThread() {
   const [name, setName] = useState("");
   const [agent, setAgent] = useState<AgentId>("codex");
 
-  if (!app.repo.ok || !app.project) {
+  const folder = app.project?.worktrees;
+  if (!app.repo.ok || !folder) {
     return (
       <section className="empty pad">
         <h2>Threads need a git repository</h2>
@@ -21,8 +22,7 @@ export function NewThread() {
   }
 
   const slug = slugify(name || "new-thread");
-  const sep = app.project.worktreeRoot.includes("\\") ? "\\" : "/";
-  const where = app.project.storageMode === "repo" ? `.coordinator${sep}wt${sep}${slug}` : `${app.project.worktreeRoot}${sep}${slug}`;
+  const sep = folder.path.includes("\\") ? "\\" : "/";
   const valid = name.trim().length > 0;
 
   const create = () => {
@@ -80,8 +80,13 @@ export function NewThread() {
             <Icon name="branch" size={12} />
             New worktree
           </span>
-          <span className="choice-sub mono">
-            {where}, on ac/{slug}, branched from {app.repo.branch}
+          <span className="choice-sub mono" title={`${folder.path}${sep}${slug}`}>
+            {folder.label}
+            {sep}
+            <span className="path-leaf">{slug}</span>
+          </span>
+          <span className="choice-sub">
+            Branch <span className="mono">ac/{slug}</span> from <span className="mono">{app.repo.branch}</span>
           </span>
         </label>
         <label className="choice wide" data-disabled="true">
@@ -92,6 +97,9 @@ export function NewThread() {
           </span>
           <span className="choice-sub">Edits the open workspace directly. Coming later.</span>
         </label>
+        <button type="button" className="link" onClick={() => send({ type: "openWorktreeSettings" })}>
+          Change where worktrees go
+        </button>
       </fieldset>
 
       <div className="row">

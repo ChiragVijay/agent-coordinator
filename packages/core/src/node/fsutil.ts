@@ -17,12 +17,31 @@ export async function writeFileAtomic(file: string, data: string): Promise<void>
     await handle.close();
   }
   try {
-    await fs.rename(tmp, file);
+    await renameWithRetry(tmp, file);
   } catch (err) {
     await fs.rm(tmp, { force: true });
     throw err;
   }
   await syncDir(path.dirname(file));
+}
+
+/** Windows errors that mean another program (an editor, a virus scanner) briefly has the file open. */
+const BUSY = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/**
+ * On Windows a rename over a file fails while another program has it open, which usually
+ * lasts milliseconds, so it is retried for about a second. Elsewhere a rename is not blocked.
+ */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fs.rename(from, to);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || !code || !BUSY.has(code) || attempt >= 10) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
+    }
+  }
 }
 
 /** fsync a directory so a rename or a new file survives power loss. Not supported on Windows. */

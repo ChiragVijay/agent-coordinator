@@ -1,3 +1,4 @@
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {
@@ -9,7 +10,15 @@ import {
   type Thread,
   WebviewMessage,
 } from "@agent-coordinator/core";
-import { copyStore, Git, openWorkspace, type ThreadService, type Workspace } from "@agent-coordinator/core/node";
+import {
+  copyStore,
+  displayPath,
+  Git,
+  openWorkspace,
+  worktreeRoot,
+  type ThreadService,
+  type Workspace,
+} from "@agent-coordinator/core/node";
 
 const EMPTY_MEMORY: MemoryView = { preamble: "", sections: [], proposals: [] };
 
@@ -40,12 +49,14 @@ export class Controller implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private pushTimer: NodeJS.Timeout | undefined;
   private loading: Promise<void> | null = null;
-  private readonly git = new Git();
+  private git: Git | null = null;
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration("agentCoordinator.storage")) void this.reload();
+        if (e.affectsConfiguration("agentCoordinator.storage") || e.affectsConfiguration("agentCoordinator.worktreesFolder")) {
+          void this.reload();
+        }
       }),
       vscode.workspace.onDidChangeWorkspaceFolders(() => void this.reload()),
     );
@@ -77,18 +88,23 @@ export class Controller implements vscode.Disposable {
       return;
     }
     const dir = folder.uri.fsPath;
-    const repoRoot = await this.git.repoRoot(dir);
+    const git = (this.git ??= new Git(await gitPath()));
+    const repoRoot = await git.repoRoot(dir);
     this.repo = repoRoot
-      ? { ok: true, root: repoRoot, branch: await this.git.currentBranch(repoRoot).catch(() => "(no commits)") }
+      ? { ok: true, root: repoRoot, branch: await git.currentBranch(repoRoot).catch(() => "(no commits)") }
       : { ok: false, reason: "This folder is not a git repository. Memory works; threads need git for their worktrees." };
 
-    const mode = storageMode();
+    const config = settings(folder);
+    const mode: StorageMode = config.get<string>("storage") === "repo" ? "repo" : "extension";
     const root = this.storageRoot(mode, dir);
     if (!root) {
       this.repo = { ok: false, reason: "VS Code gave this workspace no storage folder." };
       return;
     }
-    this.ws = await openWorkspace({ root, mode, name: folder.name, repoRoot, git: this.git });
+    const worktrees = repoRoot
+      ? worktreeRoot(await git.mainRoot(repoRoot), config.get<string>("worktreesFolder") ?? "", os.homedir())
+      : undefined;
+    this.ws = await openWorkspace({ root, mode, name: folder.name, repoRoot, worktreeRoot: worktrees, git });
     this.watchMemory(this.ws.store.memoryFile);
   }
 
@@ -116,7 +132,7 @@ export class Controller implements vscode.Disposable {
 
   attach(webview: vscode.Webview): vscode.Disposable {
     this.views.add(webview);
-    const sub = webview.onDidReceiveMessage((raw: unknown) => void this.onMessage(raw));
+    const sub = webview.onDidReceiveMessage((raw: unknown) => void this.receive(raw));
     return new vscode.Disposable(() => {
       sub.dispose();
       this.views.delete(webview);
@@ -130,6 +146,12 @@ export class Controller implements vscode.Disposable {
   private schedulePush(): void {
     clearTimeout(this.pushTimer);
     this.pushTimer = setTimeout(() => void this.pushState(), 150);
+  }
+
+  /** The state a view would be sent now, once any load in progress has finished. */
+  async snapshot(): Promise<AppState> {
+    await this.loading;
+    return this.buildState();
   }
 
   async pushState(): Promise<void> {
@@ -155,7 +177,13 @@ export class Controller implements vscode.Disposable {
         name: ws.project.name,
         storageMode: ws.store.mode,
         root: ws.store.root,
-        worktreeRoot: ws.store.worktreeRoot,
+        worktrees:
+          ws.threads && this.repo.ok
+            ? {
+                path: ws.threads.worktreeRoot,
+                label: displayPath(ws.threads.worktreeRoot, { repoRoot: this.repo.root, home: os.homedir() }),
+              }
+            : null,
       },
       repo: this.repo,
       threads,
@@ -164,7 +192,8 @@ export class Controller implements vscode.Disposable {
     });
   }
 
-  private async onMessage(raw: unknown): Promise<void> {
+  /** Handles one message from a view; resolves once it has been dealt with. */
+  async receive(raw: unknown): Promise<void> {
     const parsed = WebviewMessage.safeParse(raw);
     if (!parsed.success) {
       this.post({ type: "error", message: "The view sent a message this version does not understand." });
@@ -189,6 +218,8 @@ export class Controller implements vscode.Disposable {
         return this.openMemoryFile();
       case "switchStorage":
         return this.switchStorage();
+      case "openWorktreeSettings":
+        return openSetting("agentCoordinator.worktreesFolder");
     }
 
     const ws = await this.workspace();
@@ -271,16 +302,14 @@ export class Controller implements vscode.Disposable {
         modal: true,
         detail:
           target === "repo"
-            ? "Memory, summaries and handoffs will sit in .coordinator/ and can be committed. Event logs and worktrees stay git-ignored. Existing worktrees stay where they are. The old copy is kept."
-            : "Memory will be private to this machine. Existing worktrees stay where they are. The .coordinator/ folder is kept; delete it yourself if you no longer want it.",
+            ? "Memory, summaries and handoffs will sit in .coordinator/ and can be committed. Event logs stay git-ignored. Worktrees don't move. The old copy is kept."
+            : "Memory will be private to this machine. Worktrees don't move. The .coordinator/ folder is kept; delete it yourself if you no longer want it.",
       },
       "Move",
     );
     if (choice !== "Move") return;
     await copyStore(ws.store.root, targetRoot);
-    await vscode.workspace
-      .getConfiguration("agentCoordinator")
-      .update("storage", target, vscode.ConfigurationTarget.Workspace);
+    await settings(folder).update("storage", target, vscode.ConfigurationTarget.WorkspaceFolder);
     // The configuration listener reloads from the new root.
   }
 
@@ -297,10 +326,33 @@ export class Controller implements vscode.Disposable {
   }
 }
 
-function storageMode(): StorageMode {
-  return vscode.workspace.getConfiguration("agentCoordinator").get<StorageMode>("storage") === "repo"
-    ? "repo"
-    : "extension";
+/** This folder's settings. Both settings are per folder, so they are always read for one. */
+function settings(folder: vscode.WorkspaceFolder): vscode.WorkspaceConfiguration {
+  return vscode.workspace.getConfiguration("agentCoordinator", folder.uri);
+}
+
+/** The part of VS Code's built-in Git extension API used here. */
+interface GitExtension {
+  getAPI(version: 1): { git: { path: string } };
+}
+
+/**
+ * The git executable VS Code itself uses. It honours the `git.path` setting and finds git where
+ * it is not on PATH (common on Windows with GitHub Desktop or a portable install). Falls back
+ * to `git` on PATH when the Git extension is disabled.
+ */
+async function gitPath(): Promise<string> {
+  try {
+    const ext = vscode.extensions.getExtension<GitExtension>("vscode.git");
+    const api = (ext?.isActive ? ext.exports : await ext?.activate())?.getAPI(1);
+    return api?.git.path || "git";
+  } catch {
+    return "git";
+  }
+}
+
+async function openSetting(id: string): Promise<void> {
+  await vscode.commands.executeCommand("workbench.action.openSettings", id);
 }
 
 function requireThreads(ws: Workspace): ThreadService {

@@ -14,14 +14,17 @@ async function setup(mode: "extension" | "repo" = "extension", gitClient?: Git) 
   return { repo, root, ws, threads: ws.threads };
 }
 
+/** The default worktree folder: next to the repository, named after it. */
+const besideRepo = (repo: string, id: string) => path.join(`${repo}.worktrees`, id);
+
 const branches = (repo: string) => git(repo, "branch", "--format=%(refname:short)").trim().split("\n");
 
 describe("ThreadService", () => {
   it("creates a thread in its own worktree on a new branch", async () => {
-    const { repo, root, threads } = await setup();
+    const { repo, threads } = await setup();
     const t = await threads.create({ name: "Event log store", agent: "codex" });
     expect(t).toMatchObject({ id: "event-log-store", branch: "ac/event-log-store", baseBranch: "main", status: "idle" });
-    expect(t.worktreePath).toBe(path.join(root, "wt", "event-log-store"));
+    expect(t.worktreePath).toBe(besideRepo(repo, "event-log-store"));
     expect(existsSync(path.join(t.worktreePath!, "README.md"))).toBe(true);
     expect(branches(repo)).toContain("ac/event-log-store");
   });
@@ -122,13 +125,29 @@ describe("ThreadService", () => {
     await expect(threads.pause(t.id)).rejects.toThrow(/Only an idle thread/);
   });
 
-  it("puts worktrees under .coordinator/wt in repo mode, ignored by git", async () => {
+  it("keeps worktrees out of the repository in repo mode too", async () => {
     const { repo, threads } = await setup("repo");
     const t = await threads.create({ name: "In repo", agent: "codex" });
-    expect(t.worktreePath).toBe(path.join(repo, ".coordinator", "wt", "in-repo"));
+    expect(t.worktreePath).toBe(besideRepo(repo, "in-repo"));
     const status = git(repo, "status", "--porcelain", "--untracked-files=all");
-    expect(status).not.toMatch(/wt\/|\.jsonl|threads\/in-repo\.json/);
+    expect(status).not.toMatch(/\.jsonl|threads\/in-repo\.json/);
     expect(status).toMatch(/\.coordinator\/memory\.md/);
+  });
+
+  it("uses the chosen worktree folder, and restores old threads there", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const first = tempDir("ac-wt-");
+    const ws = await openWorkspace({ root, mode: "extension", name: "demo", repoRoot: repo, worktreeRoot: first });
+    const t = await ws.threads!.create({ name: "Moved", agent: "codex" });
+    expect(t.worktreePath).toBe(path.join(first, "moved"));
+    await ws.threads!.archive(t.id);
+
+    const second = tempDir("ac-wt-");
+    const reopened = await openWorkspace({ root, mode: "extension", name: "demo", repoRoot: repo, worktreeRoot: second });
+    const restored = await reopened.threads!.restore(t.id);
+    expect(restored.worktreePath).toBe(path.join(second, "moved"));
+    expect(existsSync(path.join(second, "moved", "README.md"))).toBe(true);
   });
 
   it("explains that a repository without commits cannot have threads yet", async () => {
@@ -146,5 +165,8 @@ describe("slugify", () => {
     expect(slugify("../../etc")).toBe("etc");
     expect(slugify("???")).toBe("thread");
     expect(slugify("x".repeat(80))).toHaveLength(40);
+    expect(slugify("CON")).toBe("con-thread");
+    expect(slugify("lpt1")).toBe("lpt1-thread");
+    expect(slugify("console")).toBe("console");
   });
 });

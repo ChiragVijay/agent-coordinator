@@ -6,9 +6,9 @@
 
 - **Project memory** as plain Markdown: goals, decisions, conventions and open questions. Edit sections in the sidebar or open `memory.md` in the editor. Each section shows who last edited it.
 - **Your edits are safe.** When the coordinator wants to change a section you edited, it suggests the change as a diff for you to accept or dismiss. It never overwrites it.
-- **Threads**, each in its own git worktree on its own branch (`ac/<name>`), so parallel work never collides. Create, rename, pause, archive, restore or discard them, and open a thread's worktree in a new window or a terminal.
+- **Threads**, each in its own git worktree on its own branch (`ac/<name>`), so parallel work never collides. Worktrees go in a folder next to the repository (`../my-app.worktrees`), or wherever `agentCoordinator.worktreesFolder` says. Create, rename, pause, archive, restore or discard them, and open a thread's worktree in a new window or a terminal.
 - **Safe cleanup.** Archiving removes a worktree only when it has no uncommitted changes; otherwise it is kept and the thread says why. Only Discard, after you confirm, deletes a worktree and its branch.
-- **Two storage modes.** Private extension storage by default, or `.coordinator/` in the repo so memory travels with the code (event logs and worktrees stay git-ignored). Switch with **Agent Coordinator: Switch Memory Storage**.
+- **Two storage modes.** Private extension storage by default, or `.coordinator/` in the repo so memory travels with the code (event logs stay git-ignored). Switch with **Agent Coordinator: Switch Memory Storage**.
 
 ## Coming next
 

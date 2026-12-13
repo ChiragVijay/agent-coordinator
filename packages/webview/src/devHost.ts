@@ -13,7 +13,7 @@ function thread(id: string, name: string, extra: Partial<Thread>): Thread {
     name,
     agent: "codex",
     status: "idle",
-    worktreePath: `/home/dev/.vscode/ws/wt/${id}`,
+    worktreePath: `/home/dev/code/agent-coordinator.worktrees/${id}`,
     branch: `ac/${id}`,
     baseBranch: "main",
     agentSessionId: null,
@@ -26,7 +26,12 @@ function thread(id: string, name: string, extra: Partial<Thread>): Thread {
 }
 
 const state: AppState = {
-  project: { name: "agent-coordinator", storageMode: "extension", root: "/home/dev/.vscode/ws", worktreeRoot: "/home/dev/.vscode/ws/wt" },
+  project: {
+    name: "agent-coordinator",
+    storageMode: "extension",
+    root: "/home/dev/.vscode/ws",
+    worktrees: { path: "/home/dev/code/agent-coordinator.worktrees", label: "../agent-coordinator.worktrees" },
+  },
   repo: { ok: true, root: "/home/dev/agent-coordinator", branch: "main" },
   threads: [
     thread("worktree-manager", "Worktree manager", { agent: "acp:copilot", status: "awaiting-approval", updatedAt: min(0) }),
@@ -49,7 +54,7 @@ const state: AppState = {
         id: "p-1",
         heading: "Decisions",
         before: "- JSONL event logs and Markdown memory, no database\n- One git worktree per thread",
-        after: "- JSONL event logs and Markdown memory, no database\n- One git worktree per thread, under wt/ in the store",
+        after: "- JSONL event logs and Markdown memory, no database\n- One git worktree per thread, in a folder next to the repo",
         by: "coordinator",
         createdAt: min(4),
       },

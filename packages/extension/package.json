@@ -32,6 +32,13 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Agent Coordinator runs git in this folder to manage thread worktrees, and git can run code from a repository's own settings, so it only runs in trusted folders."
+    },
+    "virtualWorkspaces": false
+  },
   "contributes": {
     "viewsContainers": {
       "activitybar": [
@@ -123,9 +130,15 @@
           "scope": "resource",
           "enumDescriptions": [
             "Private to this machine, in VS Code's storage for this workspace. Nothing shows in git status.",
-            "In .coordinator/ at the workspace root, so memory travels with the code. Event logs and worktrees are git-ignored."
+            "In .coordinator/ at the workspace root, so memory travels with the code. Event logs are git-ignored."
           ],
-          "markdownDescription": "Where project memory, threads and worktrees are kept. Use **Agent Coordinator: Switch Memory Storage** to move existing data."
+          "markdownDescription": "Where project memory and threads are kept. Use **Agent Coordinator: Switch Memory Storage** to move existing data. Worktrees have their own setting, `#agentCoordinator.worktreesFolder#`."
+        },
+        "agentCoordinator.worktreesFolder": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "Folder where each new thread gets its worktree. Leave empty for a folder next to the repository named after it, such as `../my-app.worktrees`. A relative path starts from the repository, and `~` is your home folder. Existing threads keep their worktrees where they are."
         }
       }
     }
@@ -134,12 +147,16 @@
     "build": "node esbuild.mjs --production",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc -p .",
-    "package": "cp ../../LICENSE LICENSE && vsce package --no-dependencies --out ../../agent-coordinator.vsix"
+    "test:vscode": "node esbuild.mjs && node esbuild.mjs --tests && vscode-test",
+    "package": "node -e \"require('node:fs').copyFileSync('../../LICENSE', 'LICENSE')\" && vsce package --no-dependencies --out ../../agent-coordinator.vsix"
   },
   "devDependencies": {
     "@agent-coordinator/core": "workspace:*",
+    "@types/mocha": "^10.0.10",
     "@types/node": "^22.0.0",
     "@types/vscode": "~1.100.0",
+    "@vscode/test-cli": "^0.0.16",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2"
   }
