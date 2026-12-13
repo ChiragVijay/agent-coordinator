@@ -89,9 +89,9 @@ export function parseUnifiedDiff(text: string, maxLines = MAX_LINES_PER_FILE): D
         file.oldPath = unquote(line.slice("rename from ".length));
       } else if (line.startsWith("rename to ")) file.path = unquote(line.slice("rename to ".length));
       else if (line.startsWith("Binary files ") || line === "GIT binary patch") file.binary = true;
-      else if (line.startsWith("+++ ") && line !== "+++ /dev/null") file.path = stripPrefix(unquote(line.slice(4)));
+      else if (line.startsWith("+++ ") && line !== "+++ /dev/null") file.path = stripPrefix(unquote(headerPath(line)));
       else if (line.startsWith("--- ") && line !== "--- /dev/null" && !file.oldPath) {
-        const old = stripPrefix(unquote(line.slice(4)));
+        const old = stripPrefix(unquote(headerPath(line)));
         if (file.path && old !== file.path) file.oldPath = old;
       }
     }
@@ -166,6 +166,12 @@ function closingQuote(s: string, start: number): number {
     else if (s[i] === '"') return i;
   }
   return -1;
+}
+
+/** The path on a `---` or `+++` line. git ends it with a tab when the path holds a space. */
+function headerPath(line: string): string {
+  const p = line.slice(4);
+  return p.endsWith("\t") ? p.slice(0, -1) : p;
 }
 
 function stripPrefix(p: string): string {

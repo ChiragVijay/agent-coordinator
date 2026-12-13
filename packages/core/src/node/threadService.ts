@@ -126,6 +126,7 @@ export class ThreadService {
         keptReason: null,
         discarded: false,
         usage: null,
+        pendingApprovals: [],
         note: null,
         merged: null,
         createdAt: at,

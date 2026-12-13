@@ -71,6 +71,8 @@ export const Thread = z.object({
   usage: ThreadUsage.nullable().default(null),
   /** One line on where the thread stands, for the thread list ("Wants to run pnpm test"). */
   note: z.string().nullable().default(null),
+  /** Approval requests in the current turn that have no answer yet. */
+  pendingApprovals: z.array(z.string()).default([]),
   /** Set once the thread's branch has been merged. */
   merged: z
     .object({ commit: z.string(), into: z.string(), at: z.string(), tip: z.string() })

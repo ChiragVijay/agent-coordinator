@@ -151,14 +151,27 @@ export function ThreadView({ id }: { id: string }) {
 
 function Composer({ thread: t, agent }: { thread: Thread; agent: AgentStatus | undefined }) {
   const [text, setText] = useState("");
+  // The message stays in the box until the thread's log shows it, so a refused send loses nothing.
+  const [sending, setSending] = useState(false);
+  const asked = useStore((s) => s.events[t.id]?.events.filter((e) => e.type === "user-message").length ?? 0);
+  const errorSeq = useStore((s) => s.errorSeq);
+  const sentAt = useRef({ asked: 0, errorSeq: 0 });
+  useEffect(() => {
+    if (!sending) return;
+    if (asked > sentAt.current.asked) {
+      setText("");
+      setSending(false);
+    } else if (errorSeq > sentAt.current.errorSeq) setSending(false);
+  }, [asked, errorSeq, sending]);
   const working = t.status === "running" || t.status === "awaiting-approval";
   const ready = agent?.state === "ready";
   const label = agentLabel(t.agent);
-  const canSend = ready && t.status === "idle" && text.trim().length > 0;
+  const canSend = ready && t.status === "idle" && !sending && text.trim().length > 0;
   const submit = () => {
     if (!canSend) return;
+    sentAt.current = { asked, errorSeq };
+    setSending(true);
     send({ type: "sendMessage", id: t.id, text: text.trim() });
-    setText("");
   };
   if (!agent) return null;
   if (!ready) {

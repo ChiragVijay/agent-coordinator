@@ -34,21 +34,28 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
     case "session-started":
       return { ...t, agentSessionId: event.payload.sessionId };
     case "turn-started":
-      return { ...t, status: live(t, "running"), note: null };
+      return { ...t, status: live(t, "running"), note: null, pendingApprovals: [] };
     case "approval-request":
       return {
         ...t,
         status: live(t, "awaiting-approval"),
         note: event.payload.kind === "command" ? `Wants to run ${event.payload.title}` : event.payload.title,
+        pendingApprovals: [...t.pendingApprovals.filter((id) => id !== event.payload.requestId), event.payload.requestId],
       };
-    case "approval-decision":
-      return { ...t, status: live(t, "running"), note: null };
+    case "approval-decision": {
+      // The agent can ask several things at once; the thread waits until every one is answered.
+      const pendingApprovals = t.pendingApprovals.filter((id) => id !== event.payload.requestId);
+      return pendingApprovals.length
+        ? { ...t, pendingApprovals }
+        : { ...t, status: live(t, "running"), note: null, pendingApprovals };
+    }
     case "usage":
       return { ...t, usage: event.payload.usage };
     case "turn-complete":
       return {
         ...t,
         status: live(t, "idle"),
+        pendingApprovals: [],
         note: event.payload.status === "failed" ? (event.payload.error ?? "The turn failed") : null,
       };
     case "error":

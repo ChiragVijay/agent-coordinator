@@ -7,6 +7,8 @@
 //   "outside" asks to edit a file outside the worktree
 //   "wait"    keeps the turn open until it is interrupted
 //   "crash"   prints to stderr and exits with code 3
+//   "move A to B" moves file A to B (asking about the edit first)
+//   "fail fast" reports the turn finished, as failed, before answering turn/start
 // Anything else gets a short streamed reply.
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -100,6 +102,19 @@ async function runTurn(turnId, text) {
     await message(turnId, ok ? "The command ran." : "You declined the command.");
     return finish(turnId, "completed");
   }
+  const move = text.match(/move (\S+) to (\S+)/);
+  if (move) {
+    const from = path.join(cwd, move[1]);
+    const to = path.resolve(cwd, move[2]);
+    const it = item("fileChange", { status: "inProgress", changes: [{ path: from, kind: { type: "update", move_path: to }, diff: "" }] });
+    notify("item/started", { threadId, turnId, item: it });
+    const answer = await ask("item/fileChange/requestApproval", { threadId, turnId, itemId: it.id, reason: null, grantRoot: null });
+    const ok = answer.decision === "accept" || answer.decision === "acceptForSession";
+    if (ok) writeFileSync(to, "moved\n");
+    notify("item/completed", { threadId, turnId, item: { ...it, status: ok ? "completed" : "declined" } });
+    await message(turnId, ok ? "Moved it." : "The move was declined.");
+    return finish(turnId, "completed");
+  }
   const write = text.match(/write (\S+)/);
   if (write || text.includes("outside")) {
     const target = write ? path.join(cwd, write[1]) : path.join(cwd, "..", "outside.txt");
@@ -142,8 +157,14 @@ rl.on("line", (line) => {
     case "turn/start": {
       const turnId = `turn_${++turnSeq}`;
       current = turnId;
-      send({ id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
       const text = (p.input ?? []).map((i) => i.text ?? "").join(" ");
+      if (text.includes("fail fast")) {
+        notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
+        notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: "fast failure" }, items: [] } });
+        current = null;
+        return send({ id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+      }
+      send({ id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
       void runTurn(turnId, text);
       return;
     }

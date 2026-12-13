@@ -177,5 +177,35 @@ describe("Agent Coordinator in VS Code", () => {
         sub.dispose();
       }
     });
+
+    it("keeps a working agent through a refresh, and refuses to archive it mid-turn", async () => {
+      const ac = await api();
+      const name = "Codex takes its time";
+      await ac.receive({ type: "createThread", name, agent: "codex" });
+      const id = thread(await ac.snapshot(), name)!.id;
+      await ac.receive({ type: "sendMessage", id, text: "please wait" });
+      await waitFor(ac, (s) => thread(s, name)?.status === "running", (s) => thread(s, name));
+
+      await ac.receive({ type: "refresh" });
+      assert.equal(thread(await ac.snapshot(), name)?.status, "running", "a refresh should not stop the agent");
+
+      const errors: string[] = [];
+      const sub = ac.onDidPost((m) => {
+        if (m.type === "error") errors.push(m.message);
+      });
+      try {
+        await ac.receive({ type: "archiveThread", id });
+      } finally {
+        sub.dispose();
+      }
+      assert.match(errors.join(" "), /is working/);
+      assert.equal(thread(await ac.snapshot(), name)?.status, "running", "a refused archive should leave the turn alone");
+
+      await ac.receive({ type: "interruptTurn", id });
+      const state = await waitFor(ac, (s) => thread(s, name)?.status === "idle", (s) => thread(s, name));
+      assert.equal(thread(state, name)?.note, null);
+      await ac.receive({ type: "archiveThread", id });
+      assert.equal(thread(await ac.snapshot(), name)?.status, "archived");
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { CodexAdapter } from "../src/index";
@@ -100,6 +100,64 @@ describe("Codex session", () => {
       const change = await rec.next("file-change");
       expect(change.payload.status).toBe("declined");
       expect(existsSync(path.join(cwd, "..", "outside.txt"))).toBe(false);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("asks about a move whose destination is outside the worktree", async () => {
+    const { cwd, rec, session } = await start();
+    try {
+      writeFileSync(path.join(cwd, "a.txt"), "a\n");
+      const target = `moved-${path.basename(cwd)}.txt`;
+      await session.send(`move a.txt to ../${target}`);
+      const ask = await rec.next("approval-request");
+      expect(ask.payload.kind).toBe("file-change");
+      session.respond(ask.payload.requestId, "deny");
+      expect((await rec.next("file-change")).payload.status).toBe("declined");
+      expect(existsSync(path.join(cwd, "..", target))).toBe(false);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("asks about an edit through a link that leads out of the worktree", async () => {
+    const { cwd, rec, session } = await start();
+    const elsewhere = tempDir("ac-elsewhere-");
+    // A junction on Windows, which needs no special rights; a symbolic link elsewhere.
+    symlinkSync(elsewhere, path.join(cwd, "linked"), process.platform === "win32" ? "junction" : "dir");
+    try {
+      await session.send("write linked/notes.txt");
+      const ask = await rec.next("approval-request");
+      expect(ask.payload.kind).toBe("file-change");
+      session.respond(ask.payload.requestId, "deny");
+      await rec.next("turn-complete");
+      expect(existsSync(path.join(elsewhere, "notes.txt"))).toBe(false);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("still lets edits in a new folder inside the worktree through", async () => {
+    const { cwd, rec, session } = await start();
+    mkdirSync(path.join(cwd, "src"));
+    try {
+      await session.send("write src/new.txt");
+      expect((await rec.next("file-change")).payload.status).toBe("completed");
+      expect(rec.events.some((e) => e.type === "approval-request")).toBe(false);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("takes another message after a turn that ended before Codex answered", async () => {
+    const { rec, session } = await start();
+    try {
+      await session.send("fail fast");
+      const done = await rec.next("turn-complete");
+      expect(done.payload).toMatchObject({ status: "failed", error: "fast failure" });
+      await session.send("hello again");
+      await rec.next("agent-message");
     } finally {
       await session.dispose();
     }

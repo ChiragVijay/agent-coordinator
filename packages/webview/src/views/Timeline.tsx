@@ -27,19 +27,8 @@ function group(events: readonly ThreadEvent[]): Item[] {
 }
 
 /** Approval requests that are still waiting: no decision yet and the turn has not ended since. */
-export function pendingApprovals(thread: Thread, events: readonly ThreadEvent[]): Set<string> {
-  const open = new Set<string>();
-  if (thread.status !== "awaiting-approval") return open;
-  for (const e of events) {
-    if (e.type === "approval-request") open.add(e.payload.requestId);
-    else if (e.type === "approval-decision") open.delete(e.payload.requestId);
-    else if (e.type === "turn-complete") open.clear();
-  }
-  return open;
-}
-
 export function Timeline({ thread, events, live }: { thread: Thread; events: readonly ThreadEvent[]; live: Live | undefined }) {
-  const pending = pendingApprovals(thread, events);
+  const pending = new Set(thread.pendingApprovals);
   const decisions = new Map<string, Ev<"approval-decision">>();
   for (const e of events) if (e.type === "approval-decision") decisions.set(e.payload.requestId, e);
   const lastError = lastIndex(events, (e) => e.type === "error");

@@ -42,6 +42,8 @@ import { openFileDiff } from "./diffView";
 const EMPTY_MEMORY: MemoryView = { preamble: "", sections: [], proposals: [] };
 const GB = 1024 ** 3;
 const HOUR = 60 * 60 * 1000;
+/** The note on a turn whose agent was stopped because the project was opened again. */
+const RELOAD_REASON = "The agent was stopped when the project was reloaded.";
 
 /** Copilot CLI runs through ACP, which arrives in M4. */
 const COPILOT_STATUS: AgentStatus = {
@@ -75,6 +77,8 @@ type ThreadAction = Extract<
  */
 export class Controller implements vscode.Disposable {
   private ws: Workspace | null = null;
+  /** What the open project was opened from, to tell a refresh from a different project. */
+  private wsKey: string | null = null;
   private repo: RepoState = { ok: false, reason: "Open a folder to start." };
   private views = new Set<vscode.Webview>();
   private watcher: vscode.FileSystemWatcher | undefined;
@@ -88,6 +92,7 @@ export class Controller implements vscode.Disposable {
   private agents: AgentStatus[] = [];
   private agentsScannedAt: string | null = null;
   private scanning: Promise<void> | null = null;
+  private rescanQueued: Promise<void> | null = null;
   /** Changes on each thread's branch, computed in the background after turns and merges. */
   private stats = new Map<string, DiffStats>();
   private sizes = new Map<string, number>();
@@ -140,12 +145,27 @@ export class Controller implements vscode.Disposable {
   private async load(): Promise<void> {
     this.watcher?.dispose();
     this.watcher = undefined;
-    await this.runner?.dispose();
+    const previous = this.ws;
+    const previousKey = this.wsKey;
+    const runner = this.runner;
     this.runner = null;
-    this.stats.clear();
-    this.sizes.clear();
-    this.sizesAt = null;
     this.ws = null;
+    this.wsKey = null;
+    // Every way out below either hands the running agents to the new project or stops them.
+    let keepRunner = false;
+    try {
+      await this.loadInto(previous, previousKey, runner, () => (keepRunner = true));
+    } finally {
+      if (!keepRunner) await runner?.dispose(RELOAD_REASON);
+    }
+  }
+
+  private async loadInto(
+    previous: Workspace | null,
+    previousKey: string | null,
+    runner: AgentRunner | null,
+    keep: () => void,
+  ): Promise<void> {
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder || folder.uri.scheme !== "file") {
       this.repo = { ok: false, reason: "Open a local folder to use Agent Coordinator." };
@@ -168,7 +188,25 @@ export class Controller implements vscode.Disposable {
     const worktrees = repoRoot
       ? worktreeRoot(await git.mainRoot(repoRoot), config.get<string>("worktreesFolder") ?? "", os.homedir())
       : undefined;
+    const key = JSON.stringify([root, mode, repoRoot, worktrees]);
+    if (runner?.hasSessions() && previous?.threads && key === previousKey) {
+      // Same project and agents at work (a refresh): keep the threads and their agents running,
+      // and read everything else again.
+      const opened = await openWorkspace({ root, mode, name: folder.name, repoRoot: null, git });
+      this.ws = { ...opened, threads: previous.threads };
+      this.wsKey = key;
+      this.runner = runner;
+      keep();
+      this.watchMemory(this.ws.store.memoryFile);
+      return;
+    }
+    // Agents run inside the old project's worktrees; they stop (and say why) before it closes.
+    await runner?.dispose(RELOAD_REASON);
+    this.stats.clear();
+    this.sizes.clear();
+    this.sizesAt = null;
     this.ws = await openWorkspace({ root, mode, name: folder.name, repoRoot, worktreeRoot: worktrees, git });
+    this.wsKey = key;
     this.watchMemory(this.ws.store.memoryFile);
     if (this.ws.threads) {
       const threads = this.ws.threads;
@@ -196,6 +234,14 @@ export class Controller implements vscode.Disposable {
 
   /** Looks for the agents again (on start, from the command, or when the path setting changes). */
   rescanAgents(): Promise<void> {
+    // A scan already under way may have read the old settings: look again once it is done.
+    if (this.scanning) {
+      this.rescanQueued ??= this.scanning.then(() => {
+        this.rescanQueued = null;
+        return this.rescanAgents();
+      });
+      return this.rescanQueued;
+    }
     this.scanning ??= (async () => {
       try {
         const codex = await this.codex.detect();
@@ -546,8 +592,12 @@ export class Controller implements vscode.Disposable {
   private async merge(threads: ThreadService, msg: Extract<WebviewMessage, { type: "mergeThread" }>): Promise<void> {
     this.post({ type: "busy", busy: true, label: "Merging…" });
     try {
-      // The agent's process runs inside the worktree; it has to go before the worktree can.
-      if (msg.removeWorktree) await this.runner?.stop(msg.id);
+      // The agent's process runs inside the worktree; it has to go before the worktree can,
+      // and an archived thread has no use for it. A turn under way stops the merge instead.
+      if (msg.removeWorktree || msg.archive) {
+        this.assertNotWorking(threads, msg.id, "merging it");
+        await this.runner?.stop(msg.id);
+      }
       const { result, events } = await threads.merge(msg.id, msg);
       if (events.length) this.post({ type: "appendEvents", threadId: msg.id, events });
       this.post({ type: "mergeResult", threadId: msg.id, result });
@@ -579,6 +629,7 @@ export class Controller implements vscode.Disposable {
     const problems: string[] = [];
     for (const id of ids) {
       try {
+        this.assertNotWorking(threads, id, "removing its worktree");
         await this.runner?.stop(id);
         await threads.removeWorktree(id, { reason: "cleanup", deleteMergedBranch: s.deleteMergedBranches });
       } catch (err) {
@@ -601,7 +652,10 @@ export class Controller implements vscode.Disposable {
     if (msg.type === "createThread") await this.checkLimits(threads);
     this.post({ type: "busy", busy: true, label: busyLabel(msg.type) });
     // The agent's process runs inside the worktree, which archive and discard may remove.
-    if (msg.type === "archiveThread" || msg.type === "discardThread") await this.runner?.stop(msg.id);
+    if (msg.type === "archiveThread" || msg.type === "discardThread") {
+      this.assertNotWorking(threads, msg.id, msg.type === "archiveThread" ? "archiving it" : "discarding it");
+      await this.runner?.stop(msg.id);
+    }
     let threadId = msg.type === "createThread" ? null : msg.id;
     try {
       const thread = await applyThreadAction(threads, msg);
@@ -611,6 +665,14 @@ export class Controller implements vscode.Disposable {
       if (msg.type !== "renameThread" && msg.type !== "pauseThread" && msg.type !== "resumeThread") this.scheduleMeasure(0);
       await this.pushState();
       if (threadId && threads.has(threadId)) await this.postEvents(threads, threadId);
+    }
+  }
+
+  /** Refuses before anything is stopped, so a refused action never cuts a turn short. */
+  private assertNotWorking(threads: ThreadService, id: string, action: string): void {
+    const t = threads.get(id);
+    if (t.status === "running" || t.status === "awaiting-approval" || this.runner?.isBusy(id)) {
+      throw new Error(`${t.name} is working. Stop its turn before ${action}.`);
     }
   }
 
@@ -682,7 +744,7 @@ export class Controller implements vscode.Disposable {
 
   /** Ends every agent process; called when the extension deactivates. */
   async shutdown(): Promise<void> {
-    await this.runner?.dispose();
+    await this.runner?.dispose("VS Code closed while this turn was running.");
     this.runner = null;
   }
 

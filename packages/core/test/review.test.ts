@@ -39,6 +39,19 @@ describe("threadDiff", () => {
     ]);
   });
 
+  it("reads edits to a file whose name has a space as an update, not a rename", async () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "my notes.md"), "one\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "notes");
+    const ws = await openWorkspace({ root: tempDir("ac-store-"), mode: "extension", name: "demo", repoRoot: repo });
+    const t = await ws.threads!.create({ name: "Notes", agent: "codex" });
+    writeFileSync(path.join(t.worktreePath!, "my notes.md"), "one\ntwo\n");
+
+    const diff = await threadDiff(new Git(), repo, ws.threads!.get(t.id));
+    expect(diff?.files.map((f) => [f.path, f.oldPath, f.kind, f.added])).toEqual([["my notes.md", null, "update", 1]]);
+  });
+
   it("still reads the branch once the worktree is gone", async () => {
     const { repo, threads, t, wt, gitc } = await setup();
     writeFileSync(path.join(wt, "a.txt"), "a\n");

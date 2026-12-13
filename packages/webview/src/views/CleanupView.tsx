@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { formatBytes, plural } from "../components/format";
 import { Icon } from "../components/Icon";
 import { send } from "../host";
@@ -17,6 +17,10 @@ export function CleanupView() {
   const busy = useStore((s) => s.busy);
   const go = useStore((s) => s.go);
   const [unticked, setUnticked] = useState<Set<string>>(new Set());
+  // The sidebar can reopen straight onto this page (VS Code rebuilds hidden views).
+  useEffect(() => {
+    if (!useStore.getState().cleanup) send({ type: "listCleanup" });
+  }, []);
   const u = app.worktreeUsage;
   const s = app.worktreeSettings;
 

@@ -23,7 +23,8 @@ interface Live {
  */
 export class AgentRunner {
   private readonly live = new Map<string, Live>();
-  private readonly sending = new Set<string>();
+  /** Threads with a message on its way or a turn under way, from send until the turn ends. */
+  private readonly busy = new Set<string>();
 
   constructor(
     private readonly threads: ThreadService,
@@ -33,16 +34,20 @@ export class AgentRunner {
 
   /** Sends the user's message and starts a turn. Resolves once the agent has accepted it. */
   async send(threadId: string, text: string): Promise<void> {
-    if (this.sending.has(threadId)) throw new ThreadError("The agent is still working on the last message.");
-    this.sending.add(threadId);
+    // The turn's own events reach the log a moment after the agent accepts the message, so the
+    // thread's status alone cannot tell that a turn is under way.
+    if (this.busy.has(threadId)) throw new ThreadError("The agent is still working on the last message.");
+    this.busy.add(threadId);
+    let started = false;
     try {
-      await this.sendNow(threadId, text);
+      started = await this.sendNow(threadId, text);
     } finally {
-      this.sending.delete(threadId);
+      if (!started) this.busy.delete(threadId);
     }
   }
 
-  private async sendNow(threadId: string, text: string): Promise<void> {
+  /** True once the agent has accepted the message and a turn is under way. */
+  private async sendNow(threadId: string, text: string): Promise<boolean> {
     const t = this.threads.get(threadId);
     if (t.status === "archived") throw new ThreadError("Restore the thread before sending it a message.");
     if (t.status === "paused") throw new ThreadError("Resume the thread before sending it a message.");
@@ -56,15 +61,27 @@ export class AgentRunner {
       session = await this.session(ensured.thread);
     } catch (err) {
       await this.store(threadId, [{ type: "error", payload: { message: messageOf(err), detail: null } }]);
-      return;
+      return false;
     }
     try {
       await session.send(text);
+      return true;
     } catch (err) {
       await this.store(threadId, [
         { type: "turn-complete", payload: { turnId: null, status: "failed", error: messageOf(err) } },
       ]);
+      return false;
     }
+  }
+
+  /** True while a message is on its way to the agent or its turn is under way. */
+  isBusy(threadId: string): boolean {
+    return this.busy.has(threadId);
+  }
+
+  /** True while any thread has an agent process. */
+  hasSessions(): boolean {
+    return this.live.size > 0;
   }
 
   /** Passes the user's answer to the waiting agent and records it. */
@@ -80,6 +97,7 @@ export class AgentRunner {
     const session = this.live.get(threadId)?.session;
     if (!session) {
       // Nothing is running, but the thread thinks so (the agent process died quietly): settle it.
+      this.busy.delete(threadId);
       const t = this.threads.get(threadId);
       if (t.status === "running" || t.status === "awaiting-approval") {
         await this.store(threadId, [
@@ -93,13 +111,7 @@ export class AgentRunner {
 
   /** Starts a fresh agent process for the thread, carrying on the agent's own session. */
   async restart(threadId: string): Promise<void> {
-    await this.stop(threadId);
-    const t = this.threads.get(threadId);
-    if (t.status === "running" || t.status === "awaiting-approval") {
-      await this.store(threadId, [
-        { type: "turn-complete", payload: { turnId: null, status: "interrupted", error: null } },
-      ]);
-    }
+    await this.stop(threadId, null);
     const ensured = await this.threads.ensureWorktree(threadId);
     if (ensured.events.length) this.hooks.changed(threadId, ensured.events);
     try {
@@ -109,18 +121,27 @@ export class AgentRunner {
     }
   }
 
-  /** Ends the thread's agent process (archive, discard, or the extension shutting down). */
-  async stop(threadId: string): Promise<void> {
+  /**
+   * Ends the thread's agent process. A turn it was in the middle of is recorded as interrupted,
+   * with `reason` as the note, so the thread never shows as working with no agent behind it.
+   */
+  async stop(threadId: string, reason: string | null = null): Promise<void> {
     const live = this.live.get(threadId);
     this.live.delete(threadId);
-    if (!live) return;
-    const session = live.session ?? (await live.starting?.catch(() => null));
-    await session?.dispose().catch(() => undefined);
-    this.hooks.activity(threadId, null);
+    this.busy.delete(threadId);
+    if (live) {
+      const session = live.session ?? (await live.starting?.catch(() => null));
+      await session?.dispose().catch(() => undefined);
+      this.hooks.activity(threadId, null);
+    }
+    const t = this.threads.has(threadId) ? this.threads.get(threadId) : null;
+    if (t && (t.status === "running" || t.status === "awaiting-approval")) {
+      await this.store(threadId, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
+    }
   }
 
-  async dispose(): Promise<void> {
-    await Promise.all([...this.live.keys()].map((id) => this.stop(id)));
+  async dispose(reason: string | null = null): Promise<void> {
+    await Promise.all([...this.live.keys()].map((id) => this.stop(id, reason)));
   }
 
   private session(thread: Thread): Promise<AgentSession> {
@@ -141,7 +162,8 @@ export class AgentRunner {
         instructions: null,
         listener: {
           event: (e: AgentEvent) => {
-            if (current()) void this.store(id, [e as NewEvent]);
+            if (!current()) return;
+            void this.store(id, [e as NewEvent]);
           },
           delta: (itemId, text) => {
             if (current()) this.hooks.delta(id, itemId, text);
@@ -152,6 +174,7 @@ export class AgentRunner {
           closed: () => {
             if (!current()) return;
             this.live.delete(id);
+            this.busy.delete(id);
             this.hooks.activity(id, null);
           },
         },
@@ -180,6 +203,8 @@ export class AgentRunner {
   private async store(threadId: string, events: NewEvent[]): Promise<void> {
     try {
       const done = await this.threads.record(threadId, events);
+      // Free the thread before anyone hears the turn is over, so a reply to that news goes through.
+      if (events.some((e) => e.type === "turn-complete")) this.busy.delete(threadId);
       this.hooks.changed(threadId, done.events);
     } catch (err) {
       this.hooks.failed(threadId, err);

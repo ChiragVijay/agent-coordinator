@@ -23,6 +23,8 @@ interface UiStore {
   app: AppState | null;
   route: Route;
   events: Record<string, { events: ThreadEvent[]; skipped: number }>;
+  /** Events sent for a thread whose log was still loading. */
+  early: Record<string, ThreadEvent[]>;
   live: Record<string, Live>;
   diffs: Record<string, { diff: ThreadDiff | null; error: string | null }>;
   preflight: Record<string, { checks: MergeCheck[]; message: string }>;
@@ -30,12 +32,16 @@ interface UiStore {
   cleanup: CleanupCandidate[] | null;
   busy: string | null;
   error: string | null;
+  /** Counts errors, so the same message twice still reads as a new error. */
+  errorSeq: number;
   filter: string;
   showArchived: boolean;
   go(route: Partial<Route>): void;
   openThread(id: string): void;
   openReview(id: string): void;
   openCleanup(): void;
+  /** Forgets the last merge checks, so the merge sheet waits for fresh ones. */
+  clearPreflight(id: string): void;
   setFilter(f: string): void;
   toggleArchived(): void;
   dismissError(): void;
@@ -49,6 +55,7 @@ export const useStore = create<UiStore>((set, get) => ({
   app: null,
   route: initialRoute,
   events: {},
+  early: {},
   live: {},
   diffs: {},
   preflight: {},
@@ -56,6 +63,7 @@ export const useStore = create<UiStore>((set, get) => ({
   cleanup: null,
   busy: null,
   error: null,
+  errorSeq: 0,
   filter: "",
   showArchived: false,
   go(route) {
@@ -81,6 +89,10 @@ export const useStore = create<UiStore>((set, get) => ({
     get().go({ tab: "threads", threadId: null, newThread: false, cleanup: true });
     send({ type: "listCleanup" });
   },
+  clearPreflight(id) {
+    const { [id]: _old, ...preflight } = get().preflight;
+    set({ preflight });
+  },
   setFilter: (filter) => set({ filter }),
   toggleArchived: () => set({ showArchived: !get().showArchived }),
   dismissError: () => set({ error: null }),
@@ -95,14 +107,19 @@ export const useStore = create<UiStore>((set, get) => ({
         set({ app: msg.state });
         return;
       }
-      case "events":
-        set({ events: { ...get().events, [msg.threadId]: { events: msg.events, skipped: msg.skipped } } });
+      case "events": {
+        // Events that arrived while this read was on its way may or may not be in it.
+        const { [msg.threadId]: early = [], ...rest } = get().early;
+        const events = withNew(msg.events, early);
+        set({ events: { ...get().events, [msg.threadId]: { events, skipped: msg.skipped } }, early: rest });
         return;
+      }
       case "appendEvents": {
         const log = get().events[msg.threadId];
         const live = get().live[msg.threadId];
         const patch: Partial<UiStore> = {};
-        if (log) patch.events = { ...get().events, [msg.threadId]: { ...log, events: [...log.events, ...msg.events] } };
+        if (log) patch.events = { ...get().events, [msg.threadId]: { ...log, events: withNew(log.events, msg.events) } };
+        else patch.early = { ...get().early, [msg.threadId]: [...(get().early[msg.threadId] ?? []), ...msg.events] };
         if (live) {
           // Streamed text gives way to the stored message once it arrives.
           const text = { ...live.text };
@@ -146,7 +163,7 @@ export const useStore = create<UiStore>((set, get) => ({
         set({ busy: msg.busy ? (msg.label ?? "Working…") : null });
         return;
       case "error":
-        set({ error: msg.message, busy: null });
+        set({ error: msg.message, errorSeq: get().errorSeq + 1, busy: null });
         return;
       case "openThread":
         get().openThread(msg.id);
@@ -158,3 +175,12 @@ export const useStore = create<UiStore>((set, get) => ({
     }
   },
 }));
+
+/**
+ * Adds the events from `more` that `log` does not end with already. The host can send an event
+ * both in a thread's history and on its own, when the two cross; it is only ever at the end.
+ */
+export function withNew(log: readonly ThreadEvent[], more: readonly ThreadEvent[]): ThreadEvent[] {
+  const tail = new Set(log.slice(-Math.max(more.length, 1) * 2).map((e) => JSON.stringify(e)));
+  return [...log, ...more.filter((e) => !tail.has(JSON.stringify(e)))];
+}

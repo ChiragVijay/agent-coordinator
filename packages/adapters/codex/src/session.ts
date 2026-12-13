@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import type { AgentEvent, ApprovalDecision } from "@agent-coordinator/core";
 import type { AgentSession, StartOptions } from "@agent-coordinator/core/node";
 import { type CommandSpec, killTree, spawnCommand } from "./command";
-import { type CodexItem, type CodexTokens, type CodexTokenUsage, inside, itemActivity, itemEvent, usage } from "./map";
+import { before, type CodexItem, type CodexTokens, type CodexTokenUsage, insideOnDisk, itemActivity, itemEvent, usage } from "./map";
 import { JsonRpcConnection, type RpcId } from "./rpc";
 
 /** Sent as `clientInfo.name`, so Codex can tell which client a session came from. */
@@ -41,6 +41,9 @@ export class CodexSession implements AgentSession {
   private readonly approvals = new Map<string, PendingApproval>();
   private readonly fileChanges = new Map<string, string[]>();
   private readonly startedTurns = new Set<string>();
+  private readonly finishedTurns = new Set<string>();
+  /** Set when a turn starts with no usage seen yet (a new or resumed process): see the usage handler. */
+  private baselinePending = false;
   private turnId: string | null = null;
   private usage: CodexTokenUsage | null = null;
   private usageAtTurnStart: CodexTokens | null = null;
@@ -125,6 +128,7 @@ export class CodexSession implements AgentSession {
   async send(text: string): Promise<void> {
     if (this.turnId) throw new Error("Codex is still working on the last message.");
     this.usageAtTurnStart = this.usage?.total ?? null;
+    this.baselinePending = this.usage === null;
     const r = await this.rpc.request<{ turn: { id: string } }>(
       "turn/start",
       {
@@ -135,7 +139,8 @@ export class CodexSession implements AgentSession {
       },
       START_TIMEOUT,
     );
-    this.turnStarted(r.turn.id);
+    // A turn that fails at once can report turn/completed before this reply arrives.
+    if (!this.finishedTurns.has(r.turn.id)) this.turnStarted(r.turn.id);
   }
 
   respond(requestId: string, decision: ApprovalDecision): boolean {
@@ -188,7 +193,11 @@ export class CodexSession implements AgentSession {
       case "item/started": {
         const item = p.item as CodexItem | undefined;
         if (!item) return;
-        if (item.type === "fileChange") this.fileChanges.set(item.id, (item.changes ?? []).map((c) => c.path));
+        if (item.type === "fileChange") {
+          // A move writes to its destination too, so both ends have to be in the worktree.
+          const paths = (item.changes ?? []).flatMap((c) => (c.kind.move_path ? [c.path, c.kind.move_path] : [c.path]));
+          this.fileChanges.set(item.id, paths);
+        }
         const activity = itemActivity(item);
         if (activity && !this.disposing) listener.activity(activity);
         return;
@@ -205,9 +214,18 @@ export class CodexSession implements AgentSession {
         if (!this.disposing) listener.activity(null);
         return;
       }
-      case "thread/tokenUsage/updated":
-        this.usage = (p.tokenUsage as CodexTokenUsage | undefined) ?? this.usage;
+      case "thread/tokenUsage/updated": {
+        const u = p.tokenUsage as CodexTokenUsage | undefined;
+        if (!u) return;
+        // After a restart the totals include earlier turns: what came before this turn's first
+        // request is the total less that request.
+        if (this.baselinePending) {
+          this.usageAtTurnStart = before(u);
+          this.baselinePending = false;
+        }
+        this.usage = u;
         return;
+      }
       case "turn/completed": {
         const turn = (p.turn ?? {}) as { id?: string; status?: string; error?: { message?: string } | null };
         if (this.usage) {
@@ -218,7 +236,9 @@ export class CodexSession implements AgentSession {
           type: "turn-complete",
           payload: { turnId: turn.id ?? this.turnId, status, error: turn.error?.message ?? null },
         });
+        if (turn.id) this.finishedTurns.add(turn.id);
         this.turnId = null;
+        this.baselinePending = false;
         this.approvals.clear();
         if (!this.disposing) listener.activity(null);
         return;
@@ -254,7 +274,7 @@ export class CodexSession implements AgentSession {
         const paths = typeof p.itemId === "string" ? this.fileChanges.get(p.itemId) : undefined;
         const grantRoot = typeof p.grantRoot === "string" && p.grantRoot ? p.grantRoot : null;
         // Edits inside the worktree apply directly; anything else is the user's call.
-        if (!grantRoot && paths?.length && paths.every((f) => inside(this.opts.cwd, f))) {
+        if (!grantRoot && paths?.length && paths.every((f) => insideOnDisk(this.opts.cwd, f))) {
           this.rpc.respond(id, { decision: "accept" });
           return;
         }

@@ -14,6 +14,7 @@ const thread: Thread = {
   keptReason: null,
   discarded: false,
   usage: null,
+  pendingApprovals: [],
   note: null,
   merged: null,
   createdAt: "0",
@@ -26,6 +27,23 @@ const ev = (e: Omit<ThreadEvent, "v" | "ts" | "threadId">) => ({ ...e, v: 1, ts:
 const tokens = { input: 10, cachedInput: 2, output: 5, reasoningOutput: 1, total: 15 };
 
 describe("agent events in the snapshot", () => {
+  it("keeps waiting until every open approval is answered", () => {
+    const ask = (requestId: string) =>
+      ev({ type: "approval-request", payload: { requestId, kind: "command", title: requestId, cwd: null, reason: null } });
+    const events = [
+      ev({ type: "thread-created", payload: thread }),
+      ev({ type: "turn-started", payload: { turnId: "u1" } }),
+      ask("pnpm test"),
+      ask("pnpm lint"),
+      ev({ type: "approval-decision", payload: { requestId: "pnpm test", decision: "allow" } }),
+    ];
+    expect(replay(events)).toMatchObject({ status: "awaiting-approval", pendingApprovals: ["pnpm lint"] });
+    events.push(ev({ type: "approval-decision", payload: { requestId: "pnpm lint", decision: "deny" } }));
+    expect(replay(events)).toMatchObject({ status: "running", pendingApprovals: [], note: null });
+    events.push(ask("rm -rf build"), ev({ type: "turn-complete", payload: { turnId: "u1", status: "interrupted", error: null } }));
+    expect(replay(events)).toMatchObject({ status: "idle", pendingApprovals: [] });
+  });
+
   it("moves the thread through a turn with an approval", () => {
     const events = [
       ev({ type: "thread-created", payload: thread }),

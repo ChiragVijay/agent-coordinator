@@ -20,6 +20,7 @@ function thread(id: string, name: string, extra: Partial<Thread>): Thread {
     keptReason: null,
     discarded: false,
     usage: null,
+    pendingApprovals: [],
     note: null,
     merged: null,
     createdAt: min(600),

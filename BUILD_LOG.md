@@ -47,3 +47,14 @@ One dated line per decision or surprise.
 - 2026-12-13: Worktree housekeeping: settings `worktrees.cleanup` (onMerge default, idle, never), `idleDays` 7, `deleteMergedBranches` true, `maxCount` 8, `maxSizeGB` 5. New threads are refused at a limit; running ones are never touched. Sizes are measured in the background (symlinks not followed). Auto-cleanup never removes a worktree with uncommitted changes.
 - 2026-12-13: Token use comes from Codex's running totals; a turn's share is the total now minus the total when it started, so the first turn after a resumed session may include earlier use. Cost is not shown: Codex reports none, and ChatGPT sign-ins are on a plan.
 - 2026-12-13: Left for later: undo merge, asking the agent to resolve conflicts, deny with a note, shared-folder mode, Copilot (M4).
+- 2026-12-13: Review pass on M2. Fixed:
+  - Diff paths with a space. git ends those header lines with a tab, so they showed as renamed and wouldn't open.
+  - Archive, Discard, Clean up and Merge stopped the agent before they were refused, which left the thread stuck on "working". They now refuse first.
+  - A refresh killed every agent. Now the agents keep running when the project is the same, and a stopped turn says why.
+  - Answering one of two open approvals hid the other. The thread now keeps a list of unanswered requests.
+  - A turn that failed before Codex answered turn/start blocked the thread for good.
+  - A second message sent quickly marked the running turn as failed.
+  - The Review and Clean up pages hung after VS Code rebuilt the hidden view.
+  - Events that arrived while a thread's history was loading were lost.
+  - Moves to outside the worktree, and edits through a link inside it, were accepted without asking.
+  - Smaller fixes: new-file line counts, "this turn" tokens after a restart, old merge checks shown on reopening, the composer clearing text that was refused, archive-on-merge leaving Codex running, and a codex.path change during a scan being ignored.

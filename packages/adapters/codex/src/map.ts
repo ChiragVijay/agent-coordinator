@@ -3,6 +3,7 @@
  * are typed; everything else in Codex's messages is ignored, so newer Codex versions that add
  * fields keep working.
  */
+import { realpathSync } from "node:fs";
 import * as path from "node:path";
 import type { AgentEvent, FileStat, StepStatus, Tokens, ThreadUsage } from "@agent-coordinator/core";
 
@@ -135,8 +136,11 @@ function fileStat(change: NonNullable<CodexItem["changes"]>[number], cwd: string
     else if (line.startsWith("-")) removed++;
   }
   const kind = change.kind.type === "add" || change.kind.type === "delete" ? change.kind.type : "update";
-  // A new file's diff is often just its contents.
-  if (kind === "add" && added === 0 && removed === 0 && change.diff) added = change.diff.split("\n").filter(Boolean).length;
+  // A new file's diff is often just its contents, where a line can start with "-" or "+".
+  if (kind === "add" && !/^@@/m.test(change.diff)) {
+    added = change.diff.split("\n").filter((l) => l !== "").length;
+    removed = 0;
+  }
   return { path: relative(cwd, change.kind.move_path ?? change.path), kind, added, removed };
 }
 
@@ -154,6 +158,31 @@ export function inside(cwd: string, file: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+/**
+ * Like `inside`, but follows symbolic links (and Windows junctions) on the way, so a link in the
+ * worktree that points elsewhere does not count as inside. The file itself may not exist yet.
+ */
+export function insideOnDisk(cwd: string, file: string): boolean {
+  if (!inside(cwd, file)) return false;
+  return inside(realExisting(path.resolve(cwd)), realExisting(path.resolve(cwd, file)));
+}
+
+/** The real path of the nearest part of `p` that exists, with the rest of `p` added back. */
+function realExisting(p: string): string {
+  const rest: string[] = [];
+  let cur = p;
+  for (;;) {
+    try {
+      return path.join(realpathSync.native(cur), ...rest.reverse());
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return p;
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 function tokens(t: CodexTokens): Tokens {
   return {
     input: t.inputTokens,
@@ -168,6 +197,18 @@ function tokens(t: CodexTokens): Tokens {
  * The thread's usage after a turn. Codex reports running totals and the last model call;
  * the turn's own share is the total now minus the total when the turn began.
  */
+/** The running totals as they stood before the latest request. */
+export function before(u: CodexTokenUsage): CodexTokens {
+  const minus = (a: number, b: number) => Math.max(0, a - b);
+  return {
+    totalTokens: minus(u.total.totalTokens, u.last.totalTokens),
+    inputTokens: minus(u.total.inputTokens, u.last.inputTokens),
+    cachedInputTokens: minus(u.total.cachedInputTokens, u.last.cachedInputTokens),
+    outputTokens: minus(u.total.outputTokens, u.last.outputTokens),
+    reasoningOutputTokens: minus(u.total.reasoningOutputTokens, u.last.reasoningOutputTokens),
+  };
+}
+
 export function usage(u: CodexTokenUsage, before: CodexTokens | null): ThreadUsage {
   const b = before ?? { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
   const turn: CodexTokens = {

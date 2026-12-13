@@ -9,6 +9,11 @@ import { useStore } from "../store";
 export function ReviewView({ id }: { id: string }) {
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
   const entry = useStore((s) => s.diffs[id]);
+  const clearPreflight = useStore((s) => s.clearPreflight);
+  // The sidebar can reopen straight onto this page (VS Code rebuilds hidden views).
+  useEffect(() => {
+    if (!useStore.getState().diffs[id]) send({ type: "loadDiff", id });
+  }, [id]);
   const result = useStore((s) => s.mergeResults[id]);
   const go = useStore((s) => s.go);
   const [merging, setMerging] = useState(false);
@@ -59,6 +64,7 @@ export function ReviewView({ id }: { id: string }) {
               type="button"
               className="btn"
               onClick={() => {
+                clearPreflight(id);
                 send({ type: "mergePreflight", id });
                 setMerging(true);
               }}

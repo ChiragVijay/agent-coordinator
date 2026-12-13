@@ -95,6 +95,41 @@ describe("a Codex thread end to end", () => {
     }
   });
 
+  it("refuses a second message while the first turn is under way", async () => {
+    const { threads, runner, until } = await setup();
+    try {
+      const t = await threads.create({ name: "Busy", agent: "codex" });
+      await runner.send(t.id, "please wait");
+      // Straight after the agent accepted the first message, before its turn reaches the log.
+      await expect(runner.send(t.id, "and another thing")).rejects.toThrow(/still working/);
+      await until(t.id, (x) => x.status === "running");
+      await runner.interrupt(t.id);
+      await until(t.id, (x) => x.status === "idle");
+      await runner.send(t.id, "hello");
+      await until(t.id, (x) => x.status === "idle" && x.note === null);
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it("settles a turn when its agent is stopped in the middle of it", async () => {
+    const { threads, runner, stored, until } = await setup();
+    try {
+      const t = await threads.create({ name: "Stopped", agent: "codex" });
+      await runner.send(t.id, "please wait");
+      await until(t.id, (x) => x.status === "running");
+      await runner.stop(t.id, "The project was reloaded.");
+      expect(threads.get(t.id)).toMatchObject({ status: "idle" });
+      expect(stored.at(-1)).toMatchObject({
+        type: "turn-complete",
+        payload: { status: "interrupted", error: "The project was reloaded." },
+      });
+      expect(runner.isBusy(t.id)).toBe(false);
+    } finally {
+      await runner.dispose();
+    }
+  });
+
   it("picks the agent's session back up after it stops", async () => {
     const { threads, runner, stored, until } = await setup();
     try {
