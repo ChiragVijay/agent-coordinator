@@ -1,17 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { agentLabel, type Thread, type ThreadEvent } from "@agent-coordinator/core";
+import { agentLabel, type AgentStatus, type DiffStats, type Thread } from "@agent-coordinator/core";
+import { formatBytes, formatTokens, plural } from "../components/format";
 import { Icon } from "../components/Icon";
 import { LABELS, Ring } from "../components/Ring";
-import { ago } from "../components/time";
 import { send } from "../host";
 import { useStore } from "../store";
+import { Timeline } from "./Timeline";
 
 export function ThreadView({ id }: { id: string }) {
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
   const log = useStore((s) => s.events[id]);
+  const live = useStore((s) => s.live[id]);
+  const stats = useStore((s) => s.app?.stats[id]);
+  const agentStatus = useStore((s) => s.app?.agents.find((a) => a.agent === thread?.agent));
+  const bytes = useStore((s) => s.app?.worktreeUsage?.perThread[id]);
   const busy = useStore((s) => s.busy);
   const go = useStore((s) => s.go);
+  const openReview = useStore((s) => s.openReview);
   const [renaming, setRenaming] = useState(false);
+  const bottom = useRef<HTMLDivElement>(null);
+  const count = (log?.events.length ?? 0) + Object.values(live?.text ?? {}).join("").length;
+  // Follow the conversation as it grows.
+  useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [count]);
 
   if (!thread) return null;
   const t = thread;
@@ -46,6 +56,7 @@ export function ThreadView({ id }: { id: string }) {
           </span>
         )}
         <span className="chip">{LABELS[t.status]}</span>
+        {t.usage && <UsageChip thread={t} account={agentStatus?.account ?? null} bytes={bytes} />}
       </div>
 
       {t.keptReason && (
@@ -60,27 +71,20 @@ export function ThreadView({ id }: { id: string }) {
           <p className="muted">Loading history…</p>
         ) : (
           <>
-            {log.events.map((e, i) => (
-              <EventRow key={i} event={e} />
-            ))}
             {log.skipped > 0 && (
               <p className="muted small">
                 {log.skipped} damaged {log.skipped === 1 ? "line was" : "lines were"} skipped in this thread's log.
               </p>
             )}
-            {!archived && (
-              <div className="empty-inline">
-                <p className="muted">
-                  Agents start running in threads in the next update. This thread already has its own worktree and
-                  branch; open it to look around or work there yourself.
-                </p>
-              </div>
-            )}
+            <Timeline thread={t} events={log.events} live={live} />
           </>
         )}
+        <div ref={bottom} />
       </section>
 
       <footer className="thread-foot">
+        {stats && !t.discarded && <DiffBar thread={t} stats={stats} onReview={() => openReview(t.id)} />}
+        {!archived && <Composer thread={t} agent={agentStatus} />}
         <div className="actions">
           {t.worktreePath && (
             <>
@@ -145,6 +149,154 @@ export function ThreadView({ id }: { id: string }) {
   );
 }
 
+function Composer({ thread: t, agent }: { thread: Thread; agent: AgentStatus | undefined }) {
+  const [text, setText] = useState("");
+  const working = t.status === "running" || t.status === "awaiting-approval";
+  const ready = agent?.state === "ready";
+  const label = agentLabel(t.agent);
+  const canSend = ready && t.status === "idle" && text.trim().length > 0;
+  const submit = () => {
+    if (!canSend) return;
+    send({ type: "sendMessage", id: t.id, text: text.trim() });
+    setText("");
+  };
+  if (!agent) return null;
+  if (!ready) {
+    return (
+      <div className="notice">
+        <Icon name="info" />
+        <span className="grow">
+          {agent.message ?? `${label} is not ready.`}
+          {agent.fix && (
+            <>
+              {" "}
+              Run <code>{agent.fix}</code>, then rescan.
+            </>
+          )}
+        </span>
+        {agent.state !== "coming-later" && (
+          <button type="button" className="link" onClick={() => send({ type: "rescanAgents" })}>
+            Rescan
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="composer">
+      <textarea
+        aria-label={`Message ${label}`}
+        placeholder={t.status === "paused" ? "Resume the thread to send a message" : `Ask ${label} to…`}
+        rows={Math.min(8, Math.max(2, text.split("\n").length))}
+        value={text}
+        disabled={t.status === "paused"}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            submit();
+          }
+        }}
+      />
+      {working ? (
+        <button type="button" className="btn btn-secondary" onClick={() => send({ type: "interruptTurn", id: t.id })}>
+          <Icon name="pause" />
+          Stop
+        </button>
+      ) : (
+        <button type="button" className="btn" disabled={!canSend} onClick={submit}>
+          Send
+        </button>
+      )}
+    </div>
+  );
+}
+
+function DiffBar({ thread: t, stats, onReview }: { thread: Thread; stats: DiffStats; onReview: () => void }) {
+  return (
+    <div className="diff-bar">
+      <Icon name="branch" size={12} />
+      <span className="grow">
+        {plural(stats.files, "file")}{" "}
+        <span className="mono small">
+          <span className="add">+{stats.added}</span> <span className="del">−{stats.removed}</span>
+        </span>
+        {t.merged && <span className="muted small"> · merged into {t.merged.into}</span>}
+      </span>
+      <button type="button" className="link" onClick={onReview}>
+        {t.merged ? "Changes" : "Review"}
+      </button>
+      {!t.merged && t.status !== "archived" && (
+        <button type="button" className="btn btn-secondary" onClick={onReview}>
+          Merge…
+        </button>
+      )}
+    </div>
+  );
+}
+
+function UsageChip({ thread: t, account, bytes }: { thread: Thread; account: string | null; bytes: number | undefined }) {
+  const [open, setOpen] = useState(false);
+  const u = t.usage;
+  if (!u) return null;
+  const pct = u.contextWindow ? Math.round((u.contextTokens / u.contextWindow) * 100) : null;
+  return (
+    <span className="usage">
+      <button type="button" className="chip chip-btn mono" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {formatTokens(u.contextTokens)}
+        {pct !== null && ` · ${pct}%`}
+      </button>
+      {open && (
+        <div className="popover" role="dialog" aria-label="Token use">
+          <div className="pop-row">
+            <span className="grow">Context</span>
+            <span className="mono">
+              {formatTokens(u.contextTokens)}
+              {u.contextWindow ? ` of ${formatTokens(u.contextWindow)}` : ""}
+            </span>
+          </div>
+          <table className="pop-table">
+            <thead>
+              <tr>
+                <th />
+                <th>This turn</th>
+                <th>Thread</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Input</td>
+                <td className="mono">{formatTokens(u.lastTurn.input)}</td>
+                <td className="mono">{formatTokens(u.total.input)}</td>
+              </tr>
+              <tr>
+                <td>Cached</td>
+                <td className="mono">{formatTokens(u.lastTurn.cachedInput)}</td>
+                <td className="mono">{formatTokens(u.total.cachedInput)}</td>
+              </tr>
+              <tr>
+                <td>Output</td>
+                <td className="mono">{formatTokens(u.lastTurn.output)}</td>
+                <td className="mono">{formatTokens(u.total.output)}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div className="pop-row">
+            <span className="grow">Cost</span>
+            <span>{account === "ChatGPT" ? "On your ChatGPT plan" : "Not reported by the agent"}</span>
+          </div>
+          {bytes !== undefined && (
+            <div className="pop-row">
+              <span className="grow">Worktree on disk</span>
+              <span className="mono">{formatBytes(bytes)}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
+
 function RenameField({ thread, onDone }: { thread: Thread; onDone: () => void }) {
   const [value, setValue] = useState(thread.name);
   const ref = useRef<HTMLInputElement>(null);
@@ -174,46 +326,4 @@ function RenameField({ thread, onDone }: { thread: Thread; onDone: () => void })
       }}
     />
   );
-}
-
-function EventRow({ event: e }: { event: ThreadEvent }) {
-  const text = describe(e);
-  if (!text) return null;
-  return (
-    <div className="event">
-      <span className="event-dot" />
-      <span className="grow">{text}</span>
-      <time className="mono muted small" dateTime={e.ts} title={new Date(e.ts).toLocaleString()}>
-        {ago(e.ts)}
-      </time>
-    </div>
-  );
-}
-
-function describe(e: ThreadEvent): string | null {
-  switch (e.type) {
-    case "thread-created":
-      return `Created on ${e.payload.branch ?? "a new branch"} from ${e.payload.baseBranch}, in its own worktree.`;
-    case "thread-renamed":
-      return `Renamed to “${e.payload.name}”.`;
-    case "status-changed":
-      return { idle: "Back to idle.", paused: "Paused.", archived: "Archived.", running: "Started a turn.", "awaiting-approval": "Waiting for approval." }[
-        e.payload.status
-      ];
-    case "worktree-removed":
-      return e.payload.discarded
-        ? `Discarded: worktree removed${e.payload.branchDeleted ? " and branch deleted" : ""}.`
-        : "Worktree removed; the branch is kept.";
-    case "worktree-kept":
-      return e.payload.reason;
-    case "worktree-restored":
-      return "Worktree recreated from the branch.";
-    case "user-message":
-    case "agent-message": {
-      const text = e.payload["text"];
-      return typeof text === "string" ? text : null;
-    }
-    default:
-      return null;
-  }
 }

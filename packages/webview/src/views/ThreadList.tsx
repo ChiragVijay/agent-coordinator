@@ -1,4 +1,5 @@
-import { agentLabel, type Thread } from "@agent-coordinator/core";
+import { agentLabel, type DiffStats, type Thread } from "@agent-coordinator/core";
+import { formatBytes, plural } from "../components/format";
 import { Icon } from "../components/Icon";
 import { Ring } from "../components/Ring";
 import { ago } from "../components/time";
@@ -24,8 +25,12 @@ export function ThreadList() {
   const q = filter.trim().toLowerCase();
   const match = (t: Thread) => !q || t.name.toLowerCase().includes(q) || (t.branch ?? "").includes(q);
   const visible = app.threads.filter(match);
-  const active = visible.filter((t) => t.status === "running" || t.status === "awaiting-approval");
-  const idle = visible.filter((t) => t.status === "idle" || t.status === "paused");
+  const open = visible.filter((t) => t.status !== "archived");
+  const review = (t: Thread) => !t.merged && !!app.stats[t.id] && (t.status === "idle" || t.status === "paused");
+  const needsYou = open.filter((t) => t.status === "awaiting-approval");
+  const working = open.filter((t) => t.status === "running");
+  const ready = open.filter(review);
+  const idle = open.filter((t) => (t.status === "idle" || t.status === "paused") && !review(t));
   const archived = visible.filter((t) => t.status === "archived");
 
   if (app.threads.length === 0) {
@@ -64,9 +69,11 @@ export function ThreadList() {
         </button>
       </div>
       <div className="groups">
-        {active.length > 0 && <Group label="ACTIVE" threads={active} />}
+        {needsYou.length > 0 && <Group label="NEEDS YOU" threads={needsYou} />}
+        {working.length > 0 && <Group label="WORKING" threads={working} />}
+        {ready.length > 0 && <Group label="READY FOR REVIEW" threads={ready} />}
         {idle.length > 0 && <Group label="IDLE" threads={idle} />}
-        {active.length + idle.length === 0 && q && <p className="muted pad">No threads match “{filter}”.</p>}
+        {open.length === 0 && q && <p className="muted pad">No threads match “{filter}”.</p>}
         {archived.length > 0 && (
           <>
             <button type="button" className="disclosure" aria-expanded={showArchived} onClick={toggleArchived}>
@@ -80,7 +87,27 @@ export function ThreadList() {
           </>
         )}
       </div>
+      <UsageFooter />
     </div>
+  );
+}
+
+/** Worktree count and size; turns amber at 80% of either limit. */
+function UsageFooter() {
+  const u = useStore((s) => s.app?.worktreeUsage);
+  const openCleanup = useStore((s) => s.openCleanup);
+  if (!u) return null;
+  const warn = u.count >= u.maxCount * 0.8 || (u.bytes ?? 0) >= u.maxBytes * 0.8;
+  return (
+    <footer className="list-foot" data-warn={warn}>
+      <Icon name="folder" size={12} />
+      <span className="grow">
+        {u.count} of {plural(u.maxCount, "worktree")} · {formatBytes(u.bytes)} of {formatBytes(u.maxBytes)}
+      </span>
+      <button type="button" className="link" onClick={openCleanup}>
+        Clean up…
+      </button>
+    </footer>
   );
 }
 
@@ -99,6 +126,7 @@ function Group({ label, threads }: { label: string; threads: Thread[] }) {
 
 function Row({ thread: t }: { thread: Thread }) {
   const openThread = useStore((s) => s.openThread);
+  const stats = useStore((s) => s.app?.stats[t.id]);
   return (
     <button type="button" className="thread-row" onClick={() => openThread(t.id)}>
       <span className="ring-slot">
@@ -111,26 +139,30 @@ function Row({ thread: t }: { thread: Thread }) {
           <span className="mono muted small">{ago(t.updatedAt)}</span>
         </span>
         <span className="sub">
-          {agentLabel(t.agent)} · {subtitle(t)}
+          {agentLabel(t.agent)} · {subtitle(t, stats)}
         </span>
       </span>
     </button>
   );
 }
 
-function subtitle(t: Thread): string {
+function subtitle(t: Thread, stats: DiffStats | undefined): string {
   if (t.discarded) return "Discarded";
   if (t.keptReason) return "Archived, worktree kept";
+  if (t.note && t.status !== "archived") return t.note;
+  const changes = stats ? `${plural(stats.files, "file")} · +${stats.added} −${stats.removed}` : null;
   switch (t.status) {
     case "paused":
-      return "Paused";
+      return changes ? `Paused · ${changes}` : "Paused";
     case "archived":
+      if (t.merged) return `Merged into ${t.merged.into}`;
       return t.branch ? `Archived · ${t.branch}` : "Archived";
     case "running":
-      return "Running";
+      return "Working";
     case "awaiting-approval":
       return "Needs your approval";
     default:
-      return t.branch ?? "Idle";
+      if (t.merged) return `Merged into ${t.merged.into}`;
+      return changes ?? t.branch ?? "Idle";
   }
 }

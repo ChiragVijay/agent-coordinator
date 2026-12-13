@@ -2,7 +2,7 @@
  * Browser-only stand-in for the extension host, so `pnpm --filter @agent-coordinator/webview dev`
  * shows the sidebar with sample data. Never included in the production bundle.
  */
-import type { AppState, HostMessage, Thread, ThreadEvent, WebviewMessage } from "@agent-coordinator/core";
+import type { AppState, HostMessage, Thread, ThreadEvent, ThreadUsage, WebviewMessage } from "@agent-coordinator/core";
 import { receive, setDevHost } from "./host";
 
 const min = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
@@ -19,11 +19,21 @@ function thread(id: string, name: string, extra: Partial<Thread>): Thread {
     agentSessionId: null,
     keptReason: null,
     discarded: false,
+    usage: null,
+    note: null,
+    merged: null,
     createdAt: min(600),
     updatedAt: min(2),
     ...extra,
   };
 }
+
+const usage: ThreadUsage = {
+  lastTurn: { input: 18_400, cachedInput: 12_100, output: 1_350, reasoningOutput: 420, total: 19_750 },
+  total: { input: 96_200, cachedInput: 70_400, output: 7_800, reasoningOutput: 2_100, total: 104_000 },
+  contextTokens: 19_750,
+  contextWindow: 258_000,
+};
 
 const state: AppState = {
   project: {
@@ -34,12 +44,43 @@ const state: AppState = {
   },
   repo: { ok: true, root: "/home/dev/agent-coordinator", branch: "main" },
   threads: [
-    thread("worktree-manager", "Worktree manager", { agent: "acp:copilot", status: "awaiting-approval", updatedAt: min(0) }),
-    thread("event-log-store", "Event log store", { status: "running", updatedAt: min(2) }),
-    thread("memory-page-ui", "Memory page UI", { updatedAt: min(18) }),
+    thread("worktree-manager", "Worktree manager", {
+      status: "awaiting-approval",
+      note: "Wants to run pnpm test",
+      usage,
+      updatedAt: min(0),
+    }),
+    thread("event-log-store", "Event log store", { status: "running", usage, updatedAt: min(2) }),
+    thread("memory-page-ui", "Memory page UI", { usage, updatedAt: min(18) }),
     thread("routing-evals", "Routing evals", { status: "paused", updatedAt: min(120) }),
     thread("mcp-spike", "MCP server spike", { agent: "acp:copilot", status: "archived", worktreePath: null, updatedAt: min(1500) }),
   ],
+  agents: [
+    { agent: "codex", state: "ready", path: "/usr/local/bin/codex", version: "0.74.0", account: "ChatGPT", fix: null, message: "Ready" },
+    {
+      agent: "acp:copilot",
+      state: "coming-later",
+      path: null,
+      version: null,
+      account: null,
+      fix: null,
+      message: "GitHub Copilot arrives in a later update.",
+    },
+  ],
+  agentsScannedAt: min(3),
+  stats: {
+    "worktree-manager": { files: 3, added: 48, removed: 6 },
+    "memory-page-ui": { files: 5, added: 212, removed: 40 },
+  },
+  worktreeUsage: {
+    count: 4,
+    bytes: 1_900_000_000,
+    perThread: { "worktree-manager": 480_000_000, "event-log-store": 470_000_000, "memory-page-ui": 490_000_000, "routing-evals": 460_000_000 },
+    maxCount: 8,
+    maxBytes: 5_000_000_000,
+    measuredAt: min(5),
+  },
+  worktreeSettings: { cleanup: "onMerge", idleDays: 7, deleteMergedBranches: true },
   summaries: { "event-log-store": "- Append and fsync done; restart test next" },
   memory: {
     preamble: "# Project memory",
@@ -63,10 +104,48 @@ const state: AppState = {
 };
 
 function events(t: Thread): ThreadEvent[] {
-  return [
-    { v: 1, ts: t.createdAt, threadId: t.id, type: "thread-created", payload: t },
-    { v: 1, ts: min(30), threadId: t.id, type: "thread-renamed", payload: { name: t.name } },
+  const e = (ts: string, type: ThreadEvent["type"], payload: unknown) =>
+    ({ v: 1, ts, threadId: t.id, type, payload }) as ThreadEvent;
+  const list: ThreadEvent[] = [
+    e(t.createdAt, "thread-created", t),
+    e(min(30), "user-message", { text: "Add a function that lists worktrees, with a test." }),
+    e(min(30), "session-started", { sessionId: "019a-sample", resumed: false }),
+    e(min(30), "turn-started", { turnId: "turn-1" }),
+    e(min(29), "tool-call", {
+      itemId: "c1",
+      tool: "command",
+      title: "rg -n worktree packages/core/src",
+      status: "completed",
+      exitCode: 0,
+      output: "packages/core/src/node/git.ts:42:  async addWorktree(",
+      durationMs: 120,
+    }),
+    e(min(28), "file-change", {
+      itemId: "f1",
+      status: "completed",
+      files: [
+        { path: "packages/core/src/node/git.ts", kind: "update", added: 31, removed: 2 },
+        { path: "packages/core/test/git.test.ts", kind: "update", added: 17, removed: 4 },
+      ],
+    }),
+    e(min(27), "agent-message", { itemId: "m1", text: "I added `listWorktrees` to the git client and a test for it." }),
+    e(min(27), "usage", { turnId: "turn-1", usage }),
+    e(min(27), "turn-complete", { turnId: "turn-1", status: "completed", error: null }),
   ];
+  if (t.status === "awaiting-approval") {
+    list.push(
+      e(min(1), "user-message", { text: "Run the tests." }),
+      e(min(1), "turn-started", { turnId: "turn-2" }),
+      e(min(0), "approval-request", {
+        requestId: "r1",
+        kind: "command",
+        title: "pnpm test",
+        cwd: t.worktreePath,
+        reason: "Runs the test suite.",
+      }),
+    );
+  }
+  return list;
 }
 
 function emit(msg: HostMessage) {
