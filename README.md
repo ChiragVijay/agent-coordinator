@@ -2,7 +2,7 @@
 
 A VS Code extension that gives any repository a project coordinator: persistent project memory, named threads that each run your own coding agent in its own git worktree, and a coordinator chat that summarizes threads, keeps memory current, and routes new asks.
 
-> **Status:** `0.1.0` (milestone M1): project memory and threads in their own git worktrees. Agents start running in threads in M2; the coordinator arrives in M3.
+> **Status:** milestone M2 (unreleased; `0.1.0` is M1): Codex runs inside threads, each in its own git worktree, with approvals, review and merge. GitHub Copilot arrives in M4; the coordinator arrives in M3.
 
 ## How state is stored
 
@@ -28,7 +28,7 @@ Worktrees live outside the store and outside the repository, in a folder next to
 
 The setting `agentCoordinator.worktreesFolder` picks another folder (relative paths start from the repository, `~` is your home folder). Existing threads keep their worktrees where they are.
 
-Rules the code enforces: the coordinator never overwrites a section you last edited (it files a proposal instead, including for edits you made to `memory.md` by hand); worktrees are only removed with `git worktree remove`, never forced, except when you confirm Discard; nothing merges.
+Rules the code enforces: the coordinator never overwrites a section you last edited (it files a proposal instead, including for edits you made to `memory.md` by hand); worktrees are only removed with `git worktree remove`, never forced, except when you confirm Discard; nothing merges until you press Merge, and a merge that would conflict stops before the base branch is touched.
 
 ## Layout
 
@@ -37,7 +37,7 @@ packages/
   extension/   VS Code extension host code (bundled with esbuild); also the published package
   webview/     React + Vite UI rendered inside the sidebar webview
   core/        Editor-agnostic logic: schemas and protocol (browser-safe), store, memory and threads (core/node)
-  adapters/    One package per agent adapter (Codex, ACP); none yet
+  adapters/    One package per agent adapter: codex/ (Codex app-server over stdio); ACP comes later
 ```
 
 ## Develop

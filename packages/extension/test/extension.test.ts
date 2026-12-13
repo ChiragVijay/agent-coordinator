@@ -2,7 +2,7 @@ import * as assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import type { AppState } from "@agent-coordinator/core";
+import type { AppState, HostMessage, ThreadEvent } from "@agent-coordinator/core";
 import type { AgentCoordinatorApi } from "../src/extension";
 
 const EXTENSION_ID = "chiragvijay.agent-coordinator";
@@ -27,12 +27,16 @@ async function api(): Promise<AgentCoordinatorApi> {
 }
 
 /** Asks for the state until `ready` accepts it; settings changes reload in the background. */
-async function waitFor(ac: AgentCoordinatorApi, ready: (s: AppState) => boolean): Promise<AppState> {
-  const until = Date.now() + 15_000;
+async function waitFor(
+  ac: AgentCoordinatorApi,
+  ready: (s: AppState) => boolean,
+  show: (s: AppState) => unknown = (s) => s.project,
+): Promise<AppState> {
+  const until = Date.now() + 20_000;
   for (;;) {
     const state = await ac.snapshot();
     if (ready(state)) return state;
-    if (Date.now() > until) assert.fail(`state never became ready: ${JSON.stringify(state.project)}`);
+    if (Date.now() > until) assert.fail(`state never became ready: ${JSON.stringify(show(state))}`);
     await new Promise((r) => setTimeout(r, 100));
   }
 }
@@ -79,5 +83,99 @@ describe("Agent Coordinator in VS Code", () => {
     } finally {
       await config.update("worktreesFolder", undefined, vscode.ConfigurationTarget.WorkspaceFolder);
     }
+  });
+
+  describe("with Codex", () => {
+    const codex = process.env.AC_TEST_CODEX;
+    const settings = () => vscode.workspace.getConfiguration("agentCoordinator");
+    const thread = (s: AppState, name: string) => s.threads.find((t) => t.name === name);
+
+    before(async function () {
+      if (!codex) this.skip();
+      await settings().update("codex.path", codex, vscode.ConfigurationTarget.Global);
+    });
+
+    after(async () => {
+      await settings().update("codex.path", undefined, vscode.ConfigurationTarget.Global);
+    });
+
+    it("finds the agent named in the codex.path setting", async () => {
+      const ac = await api();
+      await ac.receive({ type: "rescanAgents" });
+      const state = await waitFor(ac, (s) => s.agents.some((a) => a.agent === "codex" && a.state === "ready"), (s) => s.agents);
+      const status = state.agents.find((a) => a.agent === "codex")!;
+      assert.equal(status.version, "9.9.9-fake");
+      assert.equal(status.account, "ChatGPT");
+      assertSamePath(status.path, codex!);
+    });
+
+    it("runs a turn, asks before a command, and merges the work into main", async () => {
+      const ac = await api();
+      const name = "Codex adds a feature";
+      await ac.receive({ type: "createThread", name, agent: "codex" });
+      const id = thread(await ac.snapshot(), name)!.id;
+
+      const posted: HostMessage[] = [];
+      const sub = ac.onDidPost((m) => posted.push(m));
+      try {
+        // An edit inside the thread's worktree goes ahead without a question.
+        await ac.receive({ type: "sendMessage", id, text: "Please write feature.txt" });
+        let state = await waitFor(ac, (s) => thread(s, name)?.status === "idle" && !!thread(s, name)?.usage, (s) => thread(s, name));
+        const t = thread(state, name)!;
+        assert.ok(existsSync(path.join(t.worktreePath!, "feature.txt")), "Codex should have written the file in the worktree");
+        assert.ok(t.usage && t.usage.total.total > 0, "the thread should show its token use");
+        let events: ThreadEvent[] = await ac.events(id);
+        const types = events.map((e) => e.type);
+        for (const type of ["user-message", "session-started", "turn-started", "file-change", "usage", "turn-complete"]) {
+          assert.ok(types.includes(type as ThreadEvent["type"]), `the log should hold a ${type} event: ${types.join(", ")}`);
+        }
+        assert.ok(posted.some((m) => m.type === "appendEvents"), "the sidebar should be sent new events as they happen");
+
+        // A command waits for the user's answer.
+        await ac.receive({ type: "sendMessage", id, text: "Now run the checks" });
+        state = await waitFor(ac, (s) => thread(s, name)?.status === "awaiting-approval", (s) => thread(s, name));
+        assert.match(thread(state, name)!.note ?? "", /^Wants to run /);
+        events = await ac.events(id);
+        const ask = events.filter((e) => e.type === "approval-request").at(-1);
+        assert.ok(ask && ask.type === "approval-request");
+        await ac.receive({ type: "respondApproval", id, requestId: ask.payload.requestId, decision: "allow" });
+        state = await waitFor(ac, (s) => thread(s, name)?.status === "idle", (s) => thread(s, name));
+        events = await ac.events(id);
+        assert.ok(events.some((e) => e.type === "approval-decision" && e.payload.decision === "allow"));
+        assert.ok(events.some((e) => e.type === "tool-call" && e.payload.status === "completed"));
+
+        // Review shows the change, and a squash merge lands it on main as one commit.
+        posted.length = 0;
+        await ac.receive({ type: "loadDiff", id });
+        const diff = posted.find((m) => m.type === "diff");
+        assert.ok(diff && diff.type === "diff");
+        assert.deepEqual(
+          diff.diff?.files.map((f) => f.path),
+          ["feature.txt"],
+          diff.error ?? undefined,
+        );
+
+        await ac.receive({
+          type: "mergeThread",
+          id,
+          strategy: "squash",
+          message: "Add feature.txt",
+          removeWorktree: true,
+          deleteBranch: true,
+          archive: false,
+        });
+        const result = posted.find((m) => m.type === "mergeResult");
+        assert.ok(result && result.type === "mergeResult", "a merge result should be sent");
+        assert.equal(result.result.ok, true, JSON.stringify(result.result));
+        assert.equal(readFileSync(path.join(repo(), "feature.txt"), "utf8").replace(/\r\n/g, "\n"), "hello\n");
+        state = await ac.snapshot();
+        const merged = thread(state, name)!;
+        assert.equal(merged.merged?.into, "main");
+        assert.equal(merged.worktreePath, null);
+        assert.ok(!existsSync(path.join(`${repo()}.worktrees`, id)), "the worktree folder should be gone");
+      } finally {
+        sub.dispose();
+      }
+    });
   });
 });

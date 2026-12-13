@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Codex runs in threads: messages stream in, commands wait for Allow or Deny, edits inside the worktree go ahead, and errors offer Restart session and Open logs.
+- The New thread form shows whether each agent is installed and signed in, with the command that fixes it.
+- Review a thread's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
+- Token use per thread: context used, this turn and the whole thread.
+- Worktree usage in the thread list, a Clean Up Worktrees page, limits on worktree count and size, and an optional automatic cleanup after merge or idle days.
+- An "Agent Coordinator" output channel (**Agent Coordinator: Show Logs**).
+
 ## 0.1.0
 
 - Project memory: a Markdown memory page with per-section edit history, in-place editing, and coordinator suggestions shown as diffs you accept or dismiss.
