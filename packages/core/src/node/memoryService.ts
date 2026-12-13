@@ -137,7 +137,9 @@ export class MemoryService {
     else parsed.sections.push({ heading, body: cleanBody });
     nextMeta.sections[heading] = { updatedBy: by, updatedAt: at, hash: hashBody(cleanBody) };
 
-    await this.store.writeMemory(serializeMemory(parsed));
+    // Keep the file's own line endings, so a CRLF file edited on Windows is not rewritten whole.
+    const text = serializeMemory(parsed);
+    await this.store.writeMemory(file?.text.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text);
     await this.store.writeMemoryMeta(nextMeta);
   }
 

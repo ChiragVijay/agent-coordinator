@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import * as path from "node:path";
 
 export class GitError extends Error {
   constructor(
@@ -38,9 +39,23 @@ export class Git {
   /** The top-level folder of the repository containing `cwd`, or null when it is not in one. */
   async repoRoot(cwd: string): Promise<string | null> {
     try {
-      return (await this.run(cwd, ["rev-parse", "--show-toplevel"])).trim();
+      // git prints forward slashes on Windows too (C:/src/app); normalize to the platform's form.
+      return path.normalize((await this.run(cwd, ["rev-parse", "--show-toplevel"])).trim());
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * The repository's main checkout. Same as `repoRoot` except inside a linked worktree, where
+   * it is the checkout the worktree was made from, so worktrees never nest inside each other.
+   */
+  async mainRoot(repoRoot: string): Promise<string> {
+    try {
+      const common = path.resolve(repoRoot, (await this.run(repoRoot, ["rev-parse", "--git-common-dir"])).trim());
+      return path.basename(common) === ".git" ? path.dirname(common) : repoRoot;
+    } catch {
+      return repoRoot;
     }
   }
 

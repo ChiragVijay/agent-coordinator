@@ -6,7 +6,8 @@ import { afterEach } from "vitest";
 
 const dirs: string[] = [];
 afterEach(() => {
-  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  // Retries cover Windows, where a just-exited git can still hold a file open for a moment.
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 5 });
 });
 
 export function tempDir(prefix = "ac-"): string {
@@ -19,9 +20,10 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
 }
 
-/** A repository with one commit on `main`. */
+/** A repository with one commit on `main`. Its default worktree folder is cleaned up too. */
 export function tempRepo(): string {
   const dir = tempDir("ac-repo-");
+  dirs.unshift(`${dir}.worktrees`);
   git(dir, "init", "-q", "-b", "main");
   git(dir, "config", "user.email", "test@example.invalid");
   git(dir, "config", "user.name", "Test");

@@ -1,8 +1,20 @@
 import * as vscode from "vscode";
+import type { AppState } from "@agent-coordinator/core";
 import { Controller } from "./controller";
 import { HomeViewProvider } from "./homeView";
 
-export function activate(context: vscode.ExtensionContext): void {
+/**
+ * What `activate` returns. Nothing else uses it: the extension's own tests drive the
+ * controller through it the way the sidebar does, since a test cannot click in a webview.
+ */
+export interface AgentCoordinatorApi {
+  /** Handles one message as if the sidebar had sent it. */
+  receive(message: unknown): Promise<void>;
+  /** The state the sidebar would be shown now. */
+  snapshot(): Promise<AppState>;
+}
+
+export function activate(context: vscode.ExtensionContext): AgentCoordinatorApi {
   const controller = new Controller(context);
   const provider = new HomeViewProvider(context.extensionUri, controller);
 
@@ -32,6 +44,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void controller.reload();
+  return { receive: (m) => controller.receive(m), snapshot: () => controller.snapshot() };
 }
 
 export function deactivate(): void {}

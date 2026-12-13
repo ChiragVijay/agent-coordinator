@@ -87,6 +87,7 @@ export function ThreadView({ id }: { id: string }) {
               <button
                 type="button"
                 className="btn btn-secondary"
+                title={t.worktreePath}
                 onClick={() => send({ type: "openWorktree", id: t.id, newWindow: true })}
               >
                 <Icon name="window" />

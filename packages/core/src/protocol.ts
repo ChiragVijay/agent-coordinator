@@ -11,9 +11,19 @@ export const RepoState = z.discriminatedUnion("ok", [
 ]);
 export type RepoState = z.infer<typeof RepoState>;
 
+/** Where new worktrees go: the full path, and a short form for showing it (`../repo.worktrees`). */
+export const WorktreeFolder = z.object({ path: z.string(), label: z.string() });
+export type WorktreeFolder = z.infer<typeof WorktreeFolder>;
+
 export const AppState = z.object({
   project: z
-    .object({ name: z.string(), storageMode: StorageMode, root: z.string(), worktreeRoot: z.string() })
+    .object({
+      name: z.string(),
+      storageMode: StorageMode,
+      root: z.string(),
+      /** Null when the folder is not a git repository. */
+      worktrees: WorktreeFolder.nullable(),
+    })
     .nullable(),
   repo: RepoState,
   threads: z.array(Thread),
@@ -53,5 +63,6 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("dismissProposal"), id }),
   z.object({ type: z.literal("openMemoryFile") }),
   z.object({ type: z.literal("switchStorage") }),
+  z.object({ type: z.literal("openWorktreeSettings") }),
 ]);
 export type WebviewMessage = z.infer<typeof WebviewMessage>;

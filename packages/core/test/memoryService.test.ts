@@ -92,6 +92,17 @@ describe("MemoryService", () => {
     });
   });
 
+  it("keeps Windows line endings in a memory.md that has them", async () => {
+    const { memory, store } = await setup();
+    writeFileSync(store.memoryFile, readFileSync(store.memoryFile, "utf8").replace(/\n/g, "\r\n"));
+    await memory.writeSection("Goals", "- one\n- two", "user");
+    const text = readFileSync(store.memoryFile, "utf8");
+    expect(text).toContain("- one\r\n- two");
+    expect(text.replace(/\r\n/g, "")).not.toContain("\n");
+    // A CRLF file is not a hand edit: the coordinator's sections stay its own.
+    expect((await memory.view()).sections.find((s) => s.heading === "Decisions")?.updatedBy).toBe("coordinator");
+  });
+
   it("refuses to write to a heading two sections share, and leaves the file as it was", async () => {
     const { memory, store } = await setup();
     await memory.writeSection("Goals", "- mine", "user");

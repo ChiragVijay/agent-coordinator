@@ -34,13 +34,12 @@ import {
  *   threads/<id>.jsonl       append-only events
  *   threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
  *   handoffs/<id>.json       notes from one thread (or an MCP client) to another
- *   wt/<id>/                 the thread's git worktree
+ *
+ * Worktrees are not stored here; see `worktreeRoot`.
  */
 export interface Store {
   readonly mode: StorageMode;
   readonly root: string;
-  /** Folder new worktrees are created in. */
-  readonly worktreeRoot: string;
 
   loadProject(): Promise<Project | null>;
   saveProject(project: Project): Promise<void>;
@@ -84,15 +83,13 @@ function assertId(id: string): string {
 
 /** Files ignored in repo mode: logs and local snapshots stay private, memory is committed. */
 export const REPO_GITIGNORE = `# Agent Coordinator: memory, summaries and handoffs are committed;
-# event logs, thread snapshots (machine-local paths) and worktrees are not.
+# event logs and thread snapshots (machine-local paths) are not.
 threads/*.jsonl
 threads/*.json
-wt/
 *.tmp-*
 `;
 
 export class FileStore implements Store {
-  readonly worktreeRoot: string;
   readonly memoryFile: string;
   private readonly queue = new KeyedQueue();
 
@@ -100,7 +97,6 @@ export class FileStore implements Store {
     readonly root: string,
     readonly mode: StorageMode,
   ) {
-    this.worktreeRoot = path.join(root, "wt");
     this.memoryFile = path.join(root, "memory.md");
   }
 
@@ -257,9 +253,9 @@ function migrateProject(raw: unknown): unknown {
 }
 
 /**
- * Copies one store's files into another root when the user switches storage mode. Worktrees
- * are not moved: they are registered with git at their absolute paths, which threads keep.
- * The old root is left in place so nothing is lost.
+ * Copies one store's files into another root when the user switches storage mode. The old
+ * root is left in place so nothing is lost. A `wt/` folder is skipped: preview builds kept
+ * worktrees there, and a worktree is registered with git at its path, so it must not be copied.
  */
 export async function copyStore(from: string, to: string): Promise<void> {
   if (!(await exists(from))) return;

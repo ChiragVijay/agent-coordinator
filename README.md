@@ -6,7 +6,7 @@ A VS Code extension that gives any repository a project coordinator: persistent 
 
 ## How state is stored
 
-Everything is plain text, behind one `Store` interface (`packages/core/src/node/store.ts`). The setting `agentCoordinator.storage` picks the root: VS Code's per-workspace extension storage (default, private), or `.coordinator/` in the repo (memory travels with the code; logs and worktrees are git-ignored).
+Everything is plain text, behind one `Store` interface (`packages/core/src/node/store.ts`). The setting `agentCoordinator.storage` picks the root: VS Code's per-workspace extension storage (default, private), or `.coordinator/` in the repo (memory travels with the code; event logs are git-ignored).
 
 ```
 project.json             id, name, storage mode, schema version
@@ -17,8 +17,16 @@ threads/<id>.jsonl       append-only event log, the source of truth for a thread
 threads/<id>.json        snapshot rebuilt from the log
 threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
 handoffs/<id>.json       notes from one thread to another
-wt/<id>/                 the thread's git worktree, on branch ac/<id>
 ```
+
+Worktrees live outside the store and outside the repository, in a folder next to it named after it, so they never show up in the repository's search or file watching:
+
+```
+~/code/my-app/                  the repository
+~/code/my-app.worktrees/<id>/   each thread's worktree, on branch ac/<id>
+```
+
+The setting `agentCoordinator.worktreesFolder` picks another folder (relative paths start from the repository, `~` is your home folder). Existing threads keep their worktrees where they are.
 
 Rules the code enforces: the coordinator never overwrites a section you last edited (it files a proposal instead, including for edits you made to `memory.md` by hand); worktrees are only removed with `git worktree remove`, never forced, except when you confirm Discard; nothing merges.
 

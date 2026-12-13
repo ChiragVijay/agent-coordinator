@@ -1,0 +1,5 @@
+# Check out every text file with LF on every platform, so builds, tests and the
+# committed .coordinator/ files are byte-for-byte the same on Windows, macOS and Linux.
+* text=auto eol=lf
+*.png binary
+*.vsix binary

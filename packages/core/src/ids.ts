@@ -1,4 +1,11 @@
-/** Turns a thread name into a short, safe id (also used for its branch and worktree folder). */
+/** Names Windows reserves for devices, so no file or folder can have them (`con`, `nul`, `com1`…). */
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/;
+
+/**
+ * Turns a thread name into a short, safe id (also used for its branch and worktree folder).
+ * It is lowercase ASCII, so it means the same on case-insensitive file systems, and never a
+ * name Windows reserves.
+ */
 export function slugify(name: string): string {
   const slug = name
     .normalize("NFKD")
@@ -8,5 +15,6 @@ export function slugify(name: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 40)
     .replace(/-+$/, "");
-  return slug || "thread";
+  if (!slug) return "thread";
+  return WINDOWS_RESERVED.test(slug) ? `${slug}-thread` : slug;
 }

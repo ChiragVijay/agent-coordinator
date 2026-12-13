@@ -10,7 +10,12 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -23,7 +28,15 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm package
+      # Tests that run inside a real VS Code: thread creation, memory edits, settings.
+      - name: Test in VS Code
+        if: runner.os == 'Linux'
+        run: xvfb-run -a pnpm --filter agent-coordinator test:vscode
+      - name: Test in VS Code
+        if: runner.os != 'Linux'
+        run: pnpm --filter agent-coordinator test:vscode
       - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
         with:
           name: agent-coordinator-vsix
           path: agent-coordinator.vsix

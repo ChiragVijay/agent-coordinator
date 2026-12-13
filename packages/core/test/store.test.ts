@@ -27,14 +27,12 @@ describe("FileStore", () => {
     await expect(new FileStore(root, "extension").loadProject()).rejects.toBeInstanceOf(NewerSchemaError);
   });
 
-  it("writes a .gitignore in repo mode that keeps logs and worktrees out of git", async () => {
+  it("writes a .gitignore in repo mode that keeps logs out of git", async () => {
     const root = path.join(tempDir(), ".coordinator");
-    const store = new FileStore(root, "repo");
-    await store.ensureLayout();
+    await new FileStore(root, "repo").ensureLayout();
     const ignore = readFileSync(path.join(root, ".gitignore"), "utf8");
     expect(ignore).toContain("threads/*.jsonl");
-    expect(ignore).toContain("wt/");
-    expect(store.worktreeRoot).toBe(path.join(root, "wt"));
+    expect(ignore).toContain("threads/*.json");
   });
 
   it("writes no .gitignore in extension mode", async () => {
@@ -56,7 +54,7 @@ describe("FileStore", () => {
     expect(await store.readMemoryMeta()).toEqual({ v: 1, sections: {} });
   });
 
-  it("copies a store to a new root without worktrees", async () => {
+  it("copies a store to a new root, leaving out worktrees from preview builds", async () => {
     const from = tempDir();
     const ws = await openWorkspace({ root: from, mode: "extension", name: "demo", repoRoot: null });
     await ws.memory.writeSection("Goals", "- moved", "user");

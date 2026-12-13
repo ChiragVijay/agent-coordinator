@@ -5,3 +5,4 @@ export * from "./store";
 export * from "./memoryService";
 export * from "./threadService";
 export * from "./workspace";
+export * from "./worktrees";

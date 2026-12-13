@@ -28,12 +28,21 @@ export class ThreadService {
   private readonly lock = new KeyedQueue();
   private threads = new Map<string, Thread>();
 
+  private readonly repoRoot: string;
+  /** Folder new worktrees are created in, one subfolder per thread. */
+  readonly worktreeRoot: string;
+  private readonly git: Git;
+  private readonly now: () => Date;
+
   constructor(
     private readonly store: Store,
-    private readonly repoRoot: string,
-    private readonly git: Git = new Git(),
-    private readonly now: () => Date = () => new Date(),
-  ) {}
+    opts: { repoRoot: string; worktreeRoot: string; git?: Git; now?: () => Date },
+  ) {
+    this.repoRoot = opts.repoRoot;
+    this.worktreeRoot = opts.worktreeRoot;
+    this.git = opts.git ?? new Git();
+    this.now = opts.now ?? (() => new Date());
+  }
 
   /**
    * Rebuilds every thread by replaying its log. The snapshot file is only used when the log is
@@ -78,7 +87,7 @@ export class ThreadService {
       const baseBranch = await this.git.currentBranch(this.repoRoot);
       const id = await this.uniqueId(slugify(name));
       const branch = `ac/${id}`;
-      const worktreePath = path.join(this.store.worktreeRoot, id);
+      const worktreePath = path.join(this.worktreeRoot, id);
       try {
         await this.git.addWorktree(this.repoRoot, worktreePath, branch, baseBranch);
       } catch (err) {
@@ -171,7 +180,7 @@ export class ThreadService {
         if (!(await this.git.branchExists(this.repoRoot, t.branch))) {
           throw new ThreadError(`Branch ${t.branch} no longer exists, so the worktree cannot be recreated.`);
         }
-        const dir = path.join(this.store.worktreeRoot, id);
+        const dir = path.join(this.worktreeRoot, id);
         await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
         try {
           await this.git.addWorktreeForBranch(this.repoRoot, dir, t.branch);
@@ -253,7 +262,7 @@ export class ThreadService {
       const id = n === 1 ? base : `${base}-${n}`;
       if (taken.has(id)) continue;
       if (await this.git.branchExists(this.repoRoot, `ac/${id}`)) continue;
-      if (await exists(path.join(this.store.worktreeRoot, id))) continue;
+      if (await exists(path.join(this.worktreeRoot, id))) continue;
       return id;
     }
   }

@@ -4,6 +4,7 @@ import { Git } from "./git";
 import { MemoryService } from "./memoryService";
 import { FileStore } from "./store";
 import { ThreadService } from "./threadService";
+import { worktreeRoot } from "./worktrees";
 
 export interface Workspace {
   project: Project;
@@ -22,6 +23,8 @@ export async function openWorkspace(opts: {
   mode: StorageMode;
   name: string;
   repoRoot: string | null;
+  /** Where new worktrees go. Defaults to a folder next to the repository (see `worktreeRoot`). */
+  worktreeRoot?: string | undefined;
   git?: Git;
 }): Promise<Workspace> {
   const store = new FileStore(opts.root, opts.mode);
@@ -42,7 +45,13 @@ export async function openWorkspace(opts: {
   }
   const memory = new MemoryService(store);
   await memory.ensure();
-  const threads = opts.repoRoot ? new ThreadService(store, opts.repoRoot, opts.git ?? new Git()) : null;
+  const threads = opts.repoRoot
+    ? new ThreadService(store, {
+        repoRoot: opts.repoRoot,
+        worktreeRoot: opts.worktreeRoot ?? worktreeRoot(opts.repoRoot),
+        git: opts.git ?? new Git(),
+      })
+    : null;
   await threads?.load();
   return { project, store, memory, threads };
 }
