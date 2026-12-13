@@ -16,9 +16,13 @@ writeFileSync(path.join(repo, "README.md"), "# sample\n");
 git("add", ".");
 git("commit", "-q", "-m", "init");
 
+// A short profile folder: macOS limits socket paths to about 100 characters, and VS Code
+// puts one in this folder, which the default (inside .vscode-test/) can exceed in CI.
+const userData = mkdtempSync(path.join(tmpdir(), "ac-ud-"));
+
 export default defineConfig({
   files: "out/test/**/*.test.js",
   workspaceFolder: repo,
-  launchArgs: ["--disable-extensions", "--disable-workspace-trust"],
+  launchArgs: ["--disable-extensions", "--disable-workspace-trust", `--user-data-dir=${userData}`],
   mocha: { ui: "bdd", timeout: 60_000 },
 });
