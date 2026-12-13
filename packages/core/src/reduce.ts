@@ -1,4 +1,4 @@
-import type { Thread, ThreadEvent } from "./schema";
+import type { Thread, ThreadEvent, ThreadStatus } from "./schema";
 
 /**
  * Folds one event into a thread snapshot. The snapshot file (`<id>.json`) is only a cache:
@@ -29,10 +29,41 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
       return { ...t, keptReason: event.payload.reason };
     case "worktree-restored":
       return { ...t, worktreePath: event.payload.worktreePath, keptReason: null };
+    case "user-message":
+      return { ...t, note: null };
+    case "session-started":
+      return { ...t, agentSessionId: event.payload.sessionId };
+    case "turn-started":
+      return { ...t, status: live(t, "running"), note: null };
+    case "approval-request":
+      return {
+        ...t,
+        status: live(t, "awaiting-approval"),
+        note: event.payload.kind === "command" ? `Wants to run ${event.payload.title}` : event.payload.title,
+      };
+    case "approval-decision":
+      return { ...t, status: live(t, "running"), note: null };
+    case "usage":
+      return { ...t, usage: event.payload.usage };
+    case "turn-complete":
+      return {
+        ...t,
+        status: live(t, "idle"),
+        note: event.payload.status === "failed" ? (event.payload.error ?? "The turn failed") : null,
+      };
+    case "error":
+      return { ...t, note: event.payload.message };
+    case "merged":
+      return { ...t, merged: { commit: event.payload.commit, into: event.payload.into, at: event.ts, tip: event.payload.tip } };
     default:
-      // Agent events (M2+) do not change the snapshot yet.
-      return thread;
+      // Steps (messages, commands, file changes) live in the log, not the snapshot.
+      return t;
   }
+}
+
+/** Agent activity moves a thread between idle, running and waiting, but never out of the archive. */
+function live(thread: Thread, status: ThreadStatus): ThreadStatus {
+  return thread.status === "archived" ? "archived" : status;
 }
 
 export function replay(events: readonly ThreadEvent[]): Thread | null {

@@ -10,3 +10,4 @@ export * from "./memory";
 export * from "./protocol";
 export * from "./agents";
 export * from "./ids";
+export * from "./diff";

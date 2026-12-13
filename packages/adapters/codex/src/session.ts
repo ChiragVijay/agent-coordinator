@@ -1,0 +1,326 @@
+import type { ChildProcess } from "node:child_process";
+import type { AgentEvent, ApprovalDecision } from "@agent-coordinator/core";
+import type { AgentSession, StartOptions } from "@agent-coordinator/core/node";
+import { type CommandSpec, killTree, spawnCommand } from "./command";
+import { type CodexItem, type CodexTokens, type CodexTokenUsage, inside, itemActivity, itemEvent, usage } from "./map";
+import { JsonRpcConnection, type RpcId } from "./rpc";
+
+/** Sent as `clientInfo.name`, so Codex can tell which client a session came from. */
+export const CLIENT_NAME = "agent-coordinator";
+
+/**
+ * Commands always ask first ("untrusted" runs only Codex's own short list of read-only
+ * commands without asking). Edits are allowed, but the sandbox keeps them inside the worktree.
+ */
+export const APPROVAL_POLICY = "untrusted";
+export const SANDBOX = "workspace-write";
+
+const START_TIMEOUT = 60_000;
+const STDERR_LINES = 40;
+
+export interface SessionOptions extends StartOptions {
+  clientVersion: string;
+  log?: (line: string) => void;
+}
+
+interface PendingApproval {
+  rpcId: RpcId;
+  kind: "command" | "file-change";
+}
+
+/**
+ * One `codex app-server` process serving one thread. It starts (or resumes) a Codex thread in
+ * the worktree, then carries one turn at a time.
+ */
+export class CodexSession implements AgentSession {
+  sessionId = "";
+  resumed = false;
+
+  private readonly rpc: JsonRpcConnection;
+  private readonly stderr: string[] = [];
+  private readonly approvals = new Map<string, PendingApproval>();
+  private readonly fileChanges = new Map<string, string[]>();
+  private readonly startedTurns = new Set<string>();
+  private turnId: string | null = null;
+  private usage: CodexTokenUsage | null = null;
+  private usageAtTurnStart: CodexTokens | null = null;
+  private disposing = false;
+  private exited = false;
+  private nextApproval = 1;
+
+  private constructor(
+    private readonly child: ChildProcess,
+    private readonly opts: SessionOptions,
+  ) {
+    if (!child.stdout || !child.stdin || !child.stderr) throw new Error("Codex started without its pipes.");
+    this.rpc = new JsonRpcConnection(child.stdout, child.stdin);
+    this.rpc.onNotification = (m, p) => this.onNotification(m, p as Record<string, unknown>);
+    this.rpc.onRequest = (id, m, p) => this.onRequest(id, m, p as Record<string, unknown>);
+    this.rpc.onJunk = (line) => opts.log?.(`codex: ${line}`);
+    child.stderr.setEncoding("utf8");
+    let partial = "";
+    child.stderr.on("data", (chunk: string) => {
+      const lines = (partial + chunk).split(/\r?\n/);
+      partial = lines.pop() ?? "";
+      for (const l of lines) this.keepStderr(l);
+    });
+    child.on("exit", (code, signal) => {
+      if (partial) this.keepStderr(partial);
+      this.onExit(code, signal);
+    });
+  }
+
+  static async start(spec: CommandSpec, opts: SessionOptions): Promise<CodexSession> {
+    const child = spawnCommand(spec, opts.cwd);
+    const spawned = new Promise<void>((resolve, reject) => {
+      child.once("spawn", () => resolve());
+      child.once("error", (err) => reject(new Error(`Codex did not start: ${err.message}`)));
+    });
+    await spawned;
+    const session = new CodexSession(child, opts);
+    try {
+      await session.handshake();
+    } catch (err) {
+      await session.dispose();
+      const why = session.lastStderr();
+      throw new Error(`${err instanceof Error ? err.message : String(err)}${why ? ` (${why})` : ""}`);
+    }
+    return session;
+  }
+
+  private async handshake(): Promise<void> {
+    await this.rpc.request(
+      "initialize",
+      {
+        clientInfo: { name: CLIENT_NAME, title: "Agent Coordinator", version: this.opts.clientVersion },
+        capabilities: { experimentalApi: false },
+      },
+      START_TIMEOUT,
+    );
+    this.rpc.notify("initialized");
+    const settings = { cwd: this.opts.cwd, approvalPolicy: APPROVAL_POLICY, sandbox: SANDBOX };
+    if (this.opts.resumeSessionId) {
+      try {
+        const r = await this.rpc.request<{ thread: { id: string } }>(
+          "thread/resume",
+          { threadId: this.opts.resumeSessionId, ...settings },
+          START_TIMEOUT,
+        );
+        this.sessionId = r.thread.id;
+        this.resumed = true;
+        return;
+      } catch (err) {
+        if (this.rpc.closed) throw err;
+        this.opts.log?.(`codex: could not resume ${this.opts.resumeSessionId}, starting fresh: ${String(err)}`);
+      }
+    }
+    const r = await this.rpc.request<{ thread: { id: string } }>(
+      "thread/start",
+      { ...settings, ...(this.opts.instructions ? { developerInstructions: this.opts.instructions } : {}) },
+      START_TIMEOUT,
+    );
+    this.sessionId = r.thread.id;
+  }
+
+  async send(text: string): Promise<void> {
+    if (this.turnId) throw new Error("Codex is still working on the last message.");
+    this.usageAtTurnStart = this.usage?.total ?? null;
+    const r = await this.rpc.request<{ turn: { id: string } }>(
+      "turn/start",
+      {
+        threadId: this.sessionId,
+        input: [{ type: "text", text, text_elements: [] }],
+        cwd: this.opts.cwd,
+        approvalPolicy: APPROVAL_POLICY,
+      },
+      START_TIMEOUT,
+    );
+    this.turnStarted(r.turn.id);
+  }
+
+  respond(requestId: string, decision: ApprovalDecision): boolean {
+    const pending = this.approvals.get(requestId);
+    if (!pending || this.rpc.closed) return false;
+    this.approvals.delete(requestId);
+    const answer = decision === "allow" ? "accept" : decision === "allow-always" ? "acceptForSession" : "decline";
+    this.rpc.respond(pending.rpcId, { decision: answer });
+    return true;
+  }
+
+  async interrupt(): Promise<void> {
+    if (!this.turnId) return;
+    await this.rpc.request("turn/interrupt", { threadId: this.sessionId, turnId: this.turnId }, START_TIMEOUT);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposing) return;
+    this.disposing = true;
+    this.rpc.close(new Error("The session was closed."));
+    if (this.exited) return;
+    const exited = new Promise<void>((resolve) => this.child.once("exit", () => resolve()));
+    // app-server exits when its input closes; force it only if it does not.
+    this.child.stdin?.end();
+    const timer = setTimeout(() => killTree(this.child), 3000);
+    await exited;
+    clearTimeout(timer);
+  }
+
+  private emit(event: AgentEvent): void {
+    if (!this.disposing) this.opts.listener.event(event);
+  }
+
+  private turnStarted(turnId: string): void {
+    this.turnId = turnId;
+    if (this.startedTurns.has(turnId)) return;
+    this.startedTurns.add(turnId);
+    this.emit({ type: "turn-started", payload: { turnId } });
+  }
+
+  private onNotification(method: string, p: Record<string, unknown>): void {
+    if (typeof p?.threadId === "string" && this.sessionId && p.threadId !== this.sessionId) return;
+    const listener = this.opts.listener;
+    switch (method) {
+      case "turn/started": {
+        const turn = p.turn as { id?: string } | undefined;
+        if (turn?.id) this.turnStarted(turn.id);
+        return;
+      }
+      case "item/started": {
+        const item = p.item as CodexItem | undefined;
+        if (!item) return;
+        if (item.type === "fileChange") this.fileChanges.set(item.id, (item.changes ?? []).map((c) => c.path));
+        const activity = itemActivity(item);
+        if (activity && !this.disposing) listener.activity(activity);
+        return;
+      }
+      case "item/agentMessage/delta":
+        if (typeof p.itemId === "string" && typeof p.delta === "string" && !this.disposing) listener.delta(p.itemId, p.delta);
+        return;
+      case "item/completed": {
+        const item = p.item as CodexItem | undefined;
+        if (!item) return;
+        this.fileChanges.delete(item.id);
+        const event = itemEvent(item, this.opts.cwd);
+        if (event) this.emit(event);
+        if (!this.disposing) listener.activity(null);
+        return;
+      }
+      case "thread/tokenUsage/updated":
+        this.usage = (p.tokenUsage as CodexTokenUsage | undefined) ?? this.usage;
+        return;
+      case "turn/completed": {
+        const turn = (p.turn ?? {}) as { id?: string; status?: string; error?: { message?: string } | null };
+        if (this.usage) {
+          this.emit({ type: "usage", payload: { turnId: turn.id ?? "", usage: usage(this.usage, this.usageAtTurnStart) } });
+        }
+        const status = turn.status === "failed" ? "failed" : turn.status === "interrupted" ? "interrupted" : "completed";
+        this.emit({
+          type: "turn-complete",
+          payload: { turnId: turn.id ?? this.turnId, status, error: turn.error?.message ?? null },
+        });
+        this.turnId = null;
+        this.approvals.clear();
+        if (!this.disposing) listener.activity(null);
+        return;
+      }
+      case "error": {
+        const e = p as { error?: { message?: string }; willRetry?: boolean };
+        if (!e.willRetry && e.error?.message) this.emit({ type: "error", payload: { message: e.error.message, detail: null } });
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private onRequest(id: RpcId, method: string, p: Record<string, unknown>): void {
+    switch (method) {
+      case "item/commandExecution/requestApproval": {
+        const requestId = this.approvalId();
+        this.approvals.set(requestId, { rpcId: id, kind: "command" });
+        this.emit({
+          type: "approval-request",
+          payload: {
+            requestId,
+            kind: "command",
+            title: typeof p.command === "string" && p.command ? p.command : "a command",
+            cwd: typeof p.cwd === "string" ? p.cwd : null,
+            reason: typeof p.reason === "string" && p.reason ? p.reason : null,
+          },
+        });
+        return;
+      }
+      case "item/fileChange/requestApproval": {
+        const paths = typeof p.itemId === "string" ? this.fileChanges.get(p.itemId) : undefined;
+        const grantRoot = typeof p.grantRoot === "string" && p.grantRoot ? p.grantRoot : null;
+        // Edits inside the worktree apply directly; anything else is the user's call.
+        if (!grantRoot && paths?.length && paths.every((f) => inside(this.opts.cwd, f))) {
+          this.rpc.respond(id, { decision: "accept" });
+          return;
+        }
+        const requestId = this.approvalId();
+        this.approvals.set(requestId, { rpcId: id, kind: "file-change" });
+        this.emit({
+          type: "approval-request",
+          payload: {
+            requestId,
+            kind: "file-change",
+            title: grantRoot ? `Write files under ${grantRoot}` : `Edit ${paths?.length ? paths.join(", ") : "files"} outside the worktree`,
+            cwd: null,
+            reason: typeof p.reason === "string" && p.reason ? p.reason : null,
+          },
+        });
+        return;
+      }
+      default:
+        // Questions this client cannot show yet (user input, extra permissions) are turned down.
+        this.rpc.respondError(id, -32601, `${CLIENT_NAME} does not support ${method}`);
+    }
+  }
+
+  private approvalId(): string {
+    return `${this.turnId ?? "turn"}:${this.nextApproval++}`;
+  }
+
+  private keepStderr(line: string): void {
+    if (!line.trim()) return;
+    this.stderr.push(line);
+    if (this.stderr.length > STDERR_LINES) this.stderr.shift();
+    this.opts.log?.(`codex stderr: ${line}`);
+  }
+
+  private lastStderr(): string {
+    for (let i = this.stderr.length - 1; i >= 0; i--) {
+      const l = this.stderr[i]?.trim();
+      if (l) return l;
+    }
+    return "";
+  }
+
+  private onExit(code: number | null, signal: NodeJS.Signals | null): void {
+    this.exited = true;
+    this.rpc.close(new Error("Codex exited."));
+    if (this.disposing) return;
+    const how = signal ? `signal ${signal}` : `exit ${code ?? "?"}`;
+    const during = this.turnId !== null;
+    this.opts.listener.event({
+      type: "error",
+      payload: {
+        message: during
+          ? `Codex stopped (${how}) during the turn. Your worktree and its changes are untouched.`
+          : `Codex stopped (${how}).`,
+        detail: this.lastStderr() || null,
+      },
+    });
+    if (during) {
+      this.opts.listener.event({
+        type: "turn-complete",
+        payload: { turnId: this.turnId, status: "failed", error: `Codex stopped (${how}).` },
+      });
+    }
+    this.turnId = null;
+    this.approvals.clear();
+    this.opts.listener.activity(null);
+    this.opts.listener.closed();
+  }
+}

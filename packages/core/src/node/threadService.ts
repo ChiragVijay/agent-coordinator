@@ -1,16 +1,26 @@
 import * as path from "node:path";
 import { slugify } from "../ids";
 import { applyEvent, replay } from "../reduce";
-import type { AgentId, Thread, ThreadEvent } from "../schema";
+import type { MergeResult } from "../protocol";
+import type { AgentId, MergeStrategy, Thread, ThreadEvent } from "../schema";
 import { exists, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
+import { count, mergePreflight } from "./review";
 import type { Store } from "./store";
 
 /** `Omit` applied to each member of a union, so the result stays a discriminated union. */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 /** An event as the service builds it, before it stamps the version, time and thread id. */
-type NewEvent = DistributiveOmit<ThreadEvent, "v" | "ts" | "threadId">;
+export type NewEvent = DistributiveOmit<ThreadEvent, "v" | "ts" | "threadId">;
+
+export interface MergeOptions {
+  strategy: MergeStrategy;
+  message: string;
+  removeWorktree: boolean;
+  deleteBranch: boolean;
+  archive: boolean;
+}
 
 /** Lock key for thread creation. Contains a colon, so it can never collide with a thread id. */
 const CREATE_LOCK = ":create";
@@ -60,6 +70,16 @@ export class ThreadService {
       next.set(id, thread);
     }
     this.threads = next;
+    // A turn cannot survive VS Code closing: its agent process went with it.
+    for (const t of this.list()) {
+      if (!hasTurnInProgress(t)) continue;
+      await this.record(t.id, [
+        {
+          type: "turn-complete",
+          payload: { turnId: null, status: "interrupted", error: "VS Code closed while this turn was running." },
+        },
+      ]);
+    }
     return this.list();
   }
 
@@ -105,6 +125,9 @@ export class ThreadService {
         agentSessionId: null,
         keptReason: null,
         discarded: false,
+        usage: null,
+        note: null,
+        merged: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -236,18 +259,176 @@ export class ThreadService {
     return this.store.readEvents(id);
   }
 
+  /** Stores what an agent did (or what the user said to it), in order, one thread at a time. */
+  record(id: string, events: NewEvent[]): Promise<{ thread: Thread; events: ThreadEvent[] }> {
+    return this.serial(id, async () => {
+      this.get(id);
+      return this.commitAll(id, events);
+    });
+  }
+
+  /**
+   * The thread's worktree, recreated from its branch when cleanup removed it. Used before an
+   * agent turn, so a thread whose worktree was cleaned up can keep going.
+   */
+  ensureWorktree(id: string): Promise<{ thread: Thread; events: ThreadEvent[] }> {
+    return this.serial(id, async () => {
+      const t = this.get(id);
+      if (t.worktreePath && (await exists(t.worktreePath))) return { thread: t, events: [] };
+      if (!t.branch || !(await this.git.branchExists(this.repoRoot, t.branch))) {
+        throw new ThreadError("This thread's branch is gone, so it has no worktree to work in. Start a new thread to keep going.");
+      }
+      const dir = path.join(this.worktreeRoot, id);
+      await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
+      try {
+        await this.git.addWorktreeForBranch(this.repoRoot, dir, t.branch);
+      } catch (err) {
+        throw new ThreadError(`Could not recreate the worktree: ${gitMessage(err)}`);
+      }
+      return this.commitAll(id, [{ type: "worktree-restored", payload: { worktreePath: dir } }]);
+    });
+  }
+
+  /**
+   * Merges the thread's branch into its base branch in the main checkout. Uncommitted work in
+   * the worktree is committed to the thread's branch first. Conflicts are found before
+   * anything is touched; if git still stops, the merge is undone, so the base branch is left
+   * exactly as it was.
+   */
+  merge(id: string, opts: MergeOptions): Promise<{ result: MergeResult; events: ThreadEvent[] }> {
+    return this.serial(id, async () => {
+      const t = this.get(id);
+      const fail = (message: string, conflicts: string[] = []) => ({
+        result: { ok: false as const, message, conflicts },
+        events: [] as ThreadEvent[],
+      });
+      const pre = await mergePreflight(this.git, this.repoRoot, t);
+      if (pre.blocking) return fail(pre.blocking.detail ?? pre.blocking.label);
+      if (pre.conflicts.length) return fail(`Merge stopped: ${count(pre.conflicts.length, "conflict")} with ${t.baseBranch}.`, pre.conflicts);
+      const branch = t.branch as string;
+      const live = t.worktreePath !== null && (await exists(t.worktreePath));
+
+      if (pre.dirty && t.worktreePath) {
+        try {
+          await this.git.commitAll(t.worktreePath, opts.message);
+        } catch (err) {
+          return fail(`Could not commit the thread's changes: ${gitMessage(err)}`);
+        }
+        const again = await this.git.mergeConflicts(this.repoRoot, t.baseBranch, branch);
+        if (again?.length) return fail(`Merge stopped: ${count(again.length, "conflict")} with ${t.baseBranch}.`, again);
+      }
+
+      const tip = await this.git.revParse(this.repoRoot, branch);
+      const files = (await this.git.run(this.repoRoot, ["diff", "--name-only", `${t.baseBranch}...${branch}`]))
+        .split("\n")
+        .filter(Boolean).length;
+      const args =
+        opts.strategy === "squash" ? ["merge", "--squash", branch] : ["merge", "--no-ff", "-m", opts.message, branch];
+      const merged = await this.git.exec(this.repoRoot, args);
+      if (merged.code !== 0) {
+        const conflicts = (await this.git.status(this.repoRoot, false).catch(() => []))
+          .filter((l) => /^(UU|AA|DD|AU|UA|DU|UD) /.test(l))
+          .map((l) => l.slice(3));
+        await this.git.exec(this.repoRoot, opts.strategy === "squash" ? ["reset", "--merge"] : ["merge", "--abort"]);
+        return fail(`git stopped the merge, and it was undone: ${(merged.stderr || merged.stdout).trim()}`, conflicts);
+      }
+      if (opts.strategy === "squash") {
+        const committed = await this.git.exec(this.repoRoot, ["commit", "-q", "-m", opts.message]);
+        if (committed.code !== 0) {
+          await this.git.exec(this.repoRoot, ["reset", "--merge"]);
+          return fail(`Could not commit the merge, and it was undone: ${(committed.stderr || committed.stdout).trim()}`);
+        }
+      }
+      const commit = await this.git.revParse(this.repoRoot, "HEAD");
+      const events: NewEvent[] = [
+        { type: "merged", payload: { commit, into: t.baseBranch, strategy: opts.strategy, files, tip } },
+      ];
+
+      let worktreeRemoved = false;
+      let branchDeleted = false;
+      if (opts.removeWorktree && live && t.worktreePath) {
+        worktreeRemoved = await this.git
+          .removeWorktree(this.repoRoot, t.worktreePath)
+          .then(() => true)
+          .catch(() => false);
+        if (worktreeRemoved && opts.deleteBranch) {
+          // Squash merges leave the branch "unmerged" as far as git knows, but its tip is in the commit just made.
+          branchDeleted = await this.git
+            .deleteBranch(this.repoRoot, branch, true)
+            .then(() => true)
+            .catch(() => false);
+        }
+        if (worktreeRemoved) {
+          events.push({ type: "worktree-removed", payload: { branchDeleted, discarded: false, reason: "merged" } });
+        }
+      }
+      if (opts.archive) events.push({ type: "status-changed", payload: { status: "archived" } });
+      const done = await this.commitAll(id, events);
+      return {
+        result: { ok: true, commit, strategy: opts.strategy, into: t.baseBranch, worktreeRemoved, branchDeleted, archived: opts.archive },
+        events: done.events,
+      };
+    });
+  }
+
+  /**
+   * Removes a thread's worktree to free space, keeping the thread and its branch so the
+   * worktree can come back. Refuses while the agent is working or when there are changes.
+   */
+  removeWorktree(
+    id: string,
+    opts: { reason: string; deleteMergedBranch: boolean },
+  ): Promise<{ thread: Thread; events: ThreadEvent[] }> {
+    return this.serial(id, async () => {
+      const t = this.get(id);
+      if (hasTurnInProgress(t)) throw new ThreadError(`${t.name} is working, so its worktree stays.`);
+      if (!t.worktreePath) return { thread: t, events: [] };
+      if (await exists(t.worktreePath)) {
+        const changes = await this.git.status(t.worktreePath, true);
+        if (changes.length) throw new ThreadError(`${t.name} has ${count(changes.length, "uncommitted file")}, so its worktree stays.`);
+        try {
+          await this.git.removeWorktree(this.repoRoot, t.worktreePath);
+        } catch (err) {
+          throw new ThreadError(`git would not remove the worktree of ${t.name}: ${gitMessage(err)}`);
+        }
+      } else {
+        await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
+      }
+      let branchDeleted = false;
+      if (opts.deleteMergedBranch && t.merged && t.branch) {
+        const tip = await this.git.revParse(this.repoRoot, t.branch).catch(() => null);
+        // Only when the branch has nothing beyond what was merged.
+        if (tip === t.merged.tip) {
+          branchDeleted = await this.git
+            .deleteBranch(this.repoRoot, t.branch, true)
+            .then(() => true)
+            .catch(() => false);
+        }
+      }
+      return this.commitAll(id, [
+        { type: "worktree-removed", payload: { branchDeleted, discarded: false, reason: opts.reason } },
+      ]);
+    });
+  }
+
   /** Appends events, folds them into the snapshot, then saves the snapshot. */
   private async commit(id: string, events: NewEvent[]): Promise<Thread> {
+    return (await this.commitAll(id, events)).thread;
+  }
+
+  private async commitAll(id: string, events: NewEvent[]): Promise<{ thread: Thread; events: ThreadEvent[] }> {
     let thread = this.threads.get(id) ?? null;
+    const written: ThreadEvent[] = [];
     for (const e of events) {
       const full = { ...e, v: 1, ts: this.now().toISOString(), threadId: id } as ThreadEvent;
       await this.store.appendEvent(full);
+      written.push(full);
       thread = applyEvent(thread, full);
     }
     if (!thread) throw new ThreadError("Thread state could not be rebuilt.");
     await this.store.saveThread(thread);
     this.threads.set(id, thread);
-    return thread;
+    return { thread, events: written };
   }
 
   /** Runs one change to a thread at a time, so its log and snapshot never interleave. */

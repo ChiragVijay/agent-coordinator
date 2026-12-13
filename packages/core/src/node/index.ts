@@ -6,3 +6,7 @@ export * from "./memoryService";
 export * from "./threadService";
 export * from "./workspace";
 export * from "./worktrees";
+export * from "./agent";
+export * from "./agentRunner";
+export * from "./review";
+export * from "./cleanup";

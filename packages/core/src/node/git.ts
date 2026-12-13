@@ -18,19 +18,30 @@ export class GitError extends Error {
 export class Git {
   constructor(private readonly gitPath = "git") {}
 
-  run(cwd: string, args: readonly string[]): Promise<string> {
+  async run(cwd: string, args: readonly string[]): Promise<string> {
+    const r = await this.exec(cwd, args);
+    if (r.code !== 0) throw new GitError(args, r.stderr || r.stdout, r.code);
+    return r.stdout;
+  }
+
+  /** Runs git and reports how it exited instead of throwing, for commands where exit 1 is an answer. */
+  exec(cwd: string, args: readonly string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
       execFile(
         this.gitPath,
         args,
-        { cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
+        {
+          cwd,
+          maxBuffer: 64 * 1024 * 1024,
+          windowsHide: true,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true", GIT_MERGE_AUTOEDIT: "no" },
+        },
         (err, stdout, stderr) => {
-          if (err) {
-            const code = typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : null;
-            reject(new GitError(args, stderr || err.message, code));
-          } else {
-            resolve(stdout);
-          }
+          if (!err) return resolve({ code: 0, stdout, stderr });
+          const code = (err as { code?: unknown }).code;
+          // A string code (ENOENT, ENOBUFS) means git did not run or its output was too big.
+          if (typeof code !== "number") return reject(new GitError(args, stderr || err.message, null));
+          resolve({ code, stdout, stderr });
         },
       );
     });
@@ -114,5 +125,67 @@ export class Git {
 
   async deleteBranch(cwd: string, branch: string, force: boolean): Promise<void> {
     await this.run(cwd, ["branch", force ? "-D" : "-d", branch]);
+  }
+
+  async revParse(cwd: string, ref: string): Promise<string> {
+    return (await this.run(cwd, ["rev-parse", "--verify", `${ref}^{commit}`])).trim();
+  }
+
+  async mergeBase(cwd: string, a: string, b: string): Promise<string> {
+    return (await this.run(cwd, ["merge-base", a, b])).trim();
+  }
+
+  /**
+   * Unified diff from `base` to the working tree of `cwd` (tracked files), or to `to` when it
+   * is given. Paths are printed as-is (no octal quoting), with renames detected.
+   */
+  async diff(cwd: string, base: string, to?: string): Promise<string> {
+    return this.run(cwd, [
+      "-c",
+      "core.quotepath=off",
+      "diff",
+      "--no-color",
+      "--no-ext-diff",
+      "--find-renames",
+      base,
+      ...(to ? [to] : []),
+      "--",
+    ]);
+  }
+
+  /** Files in the worktree that git does not track and does not ignore. */
+  async untrackedFiles(cwd: string): Promise<string[]> {
+    const out = await this.run(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]);
+    return out.split("\0").filter(Boolean);
+  }
+
+  /** `git status --porcelain` lines; tracked files only unless `untracked` is set. */
+  async status(cwd: string, untracked: boolean): Promise<string[]> {
+    const out = await this.run(cwd, ["status", "--porcelain", `--untracked-files=${untracked ? "normal" : "no"}`]);
+    return out.split("\n").filter((l) => l.trim().length > 0);
+  }
+
+  /** Stages everything in the worktree and commits it. */
+  async commitAll(cwd: string, message: string): Promise<void> {
+    await this.run(cwd, ["add", "-A"]);
+    await this.run(cwd, ["commit", "-q", "-m", message]);
+  }
+
+  /**
+   * Checks whether merging `branch` into `base` would conflict, without touching any checkout.
+   * Returns the conflicted paths, or null when this git is too old to tell (before 2.38).
+   */
+  async mergeConflicts(cwd: string, base: string, branch: string): Promise<string[] | null> {
+    const r = await this.exec(cwd, ["-c", "core.quotepath=off", "merge-tree", "--write-tree", "--name-only", "--no-messages", base, branch]);
+    if (r.code === 0) return [];
+    if (r.code !== 1) return null;
+    // First line is the tree id; the conflicted paths follow, one per line.
+    return [...new Set(r.stdout.split("\n").slice(1).map((l) => l.trim()).filter(Boolean))];
+  }
+
+  /** The contents of `path` at `rev`, or null when the file does not exist there. */
+  async show(cwd: string, rev: string, file: string): Promise<string | null> {
+    const r = await this.exec(cwd, ["show", `${rev}:${file.split(path.sep).join("/")}`]);
+    return r.code === 0 ? r.stdout : null;
   }
 }

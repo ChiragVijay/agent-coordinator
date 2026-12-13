@@ -29,6 +29,30 @@ export type AgentId = z.infer<typeof AgentId>;
 export const ThreadStatus = z.enum(["idle", "running", "awaiting-approval", "paused", "archived"]);
 export type ThreadStatus = z.infer<typeof ThreadStatus>;
 
+/** Token counts for one turn or a whole thread, as the agent reports them. */
+export const Tokens = z.object({
+  input: z.number().nonnegative(),
+  cachedInput: z.number().nonnegative(),
+  output: z.number().nonnegative(),
+  reasoningOutput: z.number().nonnegative(),
+  total: z.number().nonnegative(),
+});
+export type Tokens = z.infer<typeof Tokens>;
+
+/** What a thread has used so far: the last turn, the whole thread, and how full the context is. */
+export const ThreadUsage = z.object({
+  lastTurn: Tokens,
+  total: Tokens,
+  /** Tokens in the model's context after the last turn. */
+  contextTokens: z.number().nonnegative(),
+  /** The model's context window, when the agent reports it. */
+  contextWindow: z.number().positive().nullable(),
+});
+export type ThreadUsage = z.infer<typeof ThreadUsage>;
+
+export const MergeStrategy = z.enum(["squash", "merge"]);
+export type MergeStrategy = z.infer<typeof MergeStrategy>;
+
 export const Thread = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -43,6 +67,15 @@ export const Thread = z.object({
   /** Why the worktree was kept when the thread was archived (e.g. uncommitted changes). */
   keptReason: z.string().nullable(),
   discarded: z.boolean(),
+  /** Tokens used, once the agent has reported any. */
+  usage: ThreadUsage.nullable().default(null),
+  /** One line on where the thread stands, for the thread list ("Wants to run pnpm test"). */
+  note: z.string().nullable().default(null),
+  /** Set once the thread's branch has been merged. */
+  merged: z
+    .object({ commit: z.string(), into: z.string(), at: z.string(), tip: z.string() })
+    .nullable()
+    .default(null),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -50,10 +83,71 @@ export type Thread = z.infer<typeof Thread>;
 
 const base = { v: z.literal(1), ts: z.string(), threadId: z.string() };
 
+/** How a command or other tool call ended. */
+export const StepStatus = z.enum(["completed", "failed", "declined", "interrupted"]);
+export type StepStatus = z.infer<typeof StepStatus>;
+
+export const FileStat = z.object({
+  path: z.string(),
+  kind: z.enum(["add", "delete", "update"]),
+  added: z.number().int().nonnegative(),
+  removed: z.number().int().nonnegative(),
+});
+export type FileStat = z.infer<typeof FileStat>;
+
+export const ApprovalDecision = z.enum(["allow", "allow-always", "deny"]);
+export type ApprovalDecision = z.infer<typeof ApprovalDecision>;
+
 /**
- * One line of a thread's append-only log. Lifecycle events carry everything needed to
- * rebuild the thread snapshot by replay; agent events (M2+) carry a free-form payload
- * that the adapters normalize.
+ * What an agent did, normalized so storage and the UI never know which agent ran. Adapters
+ * emit these; the thread service stamps and stores them.
+ */
+export const AgentEventPayloads = {
+  "session-started": z.object({ sessionId: z.string(), resumed: z.boolean() }),
+  "turn-started": z.object({ turnId: z.string() }),
+  "agent-message": z.object({ itemId: z.string(), text: z.string() }),
+  "tool-call": z.object({
+    itemId: z.string(),
+    tool: z.enum(["command", "mcp", "web-search", "other"]),
+    /** The command line, or the tool's name. */
+    title: z.string(),
+    status: StepStatus,
+    exitCode: z.number().int().nullable(),
+    /** The end of the tool's output, trimmed to a few kilobytes. */
+    output: z.string(),
+    durationMs: z.number().nonnegative().nullable(),
+  }),
+  "file-change": z.object({ itemId: z.string(), status: StepStatus, files: z.array(FileStat) }),
+  "approval-request": z.object({
+    requestId: z.string(),
+    kind: z.enum(["command", "file-change", "other"]),
+    /** What would happen: the command line, or a short description. */
+    title: z.string(),
+    cwd: z.string().nullable(),
+    reason: z.string().nullable(),
+  }),
+  "approval-decision": z.object({ requestId: z.string(), decision: ApprovalDecision }),
+  usage: z.object({ turnId: z.string(), usage: ThreadUsage }),
+  "turn-complete": z.object({
+    turnId: z.string().nullable(),
+    status: z.enum(["completed", "interrupted", "failed"]),
+    error: z.string().nullable(),
+  }),
+  /** The agent stopped or reported a problem; `detail` is its own words (a stderr line). */
+  error: z.object({ message: z.string(), detail: z.string().nullable() }),
+} as const;
+
+export type AgentEventType = keyof typeof AgentEventPayloads;
+export type AgentEvent = {
+  [K in AgentEventType]: { type: K; payload: z.infer<(typeof AgentEventPayloads)[K]> };
+}[AgentEventType];
+
+const agentEvent = <K extends AgentEventType>(type: K) =>
+  z.object({ ...base, type: z.literal(type), payload: AgentEventPayloads[type] });
+
+/**
+ * One line of a thread's append-only log. Every event carries what is needed to rebuild the
+ * thread snapshot by replay.
  */
 export const ThreadEvent = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("thread-created"), payload: Thread }),
@@ -66,7 +160,7 @@ export const ThreadEvent = z.discriminatedUnion("type", [
   z.object({
     ...base,
     type: z.literal("worktree-removed"),
-    payload: z.object({ branchDeleted: z.boolean(), discarded: z.boolean() }),
+    payload: z.object({ branchDeleted: z.boolean(), discarded: z.boolean(), reason: z.string().optional() }),
   }),
   z.object({
     ...base,
@@ -78,18 +172,30 @@ export const ThreadEvent = z.discriminatedUnion("type", [
     type: z.literal("worktree-restored"),
     payload: z.object({ worktreePath: z.string() }),
   }),
-  ...(
-    [
-      "user-message",
-      "agent-message",
-      "tool-call",
-      "approval-request",
-      "approval-decision",
-      "file-change",
-      "turn-complete",
-      "error",
-    ] as const
-  ).map((type) => z.object({ ...base, type: z.literal(type), payload: z.record(z.string(), z.unknown()) })),
+  z.object({ ...base, type: z.literal("user-message"), payload: z.object({ text: z.string() }) }),
+  z.object({
+    ...base,
+    type: z.literal("merged"),
+    payload: z.object({
+      /** The commit made on the base branch. */
+      commit: z.string(),
+      into: z.string(),
+      strategy: MergeStrategy,
+      files: z.number().int().nonnegative(),
+      /** The thread branch's commit that was merged, so cleanup can tell it is safe to delete. */
+      tip: z.string(),
+    }),
+  }),
+  agentEvent("session-started"),
+  agentEvent("turn-started"),
+  agentEvent("agent-message"),
+  agentEvent("tool-call"),
+  agentEvent("file-change"),
+  agentEvent("approval-request"),
+  agentEvent("approval-decision"),
+  agentEvent("usage"),
+  agentEvent("turn-complete"),
+  agentEvent("error"),
 ]);
 export type ThreadEvent = z.infer<typeof ThreadEvent>;
 export type ThreadEventType = ThreadEvent["type"];
