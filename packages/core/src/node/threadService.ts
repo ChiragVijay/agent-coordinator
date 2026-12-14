@@ -3,7 +3,7 @@ import { count, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { MergeResult } from "../protocol";
 import type { AgentId, MergeStrategy, Thread, ThreadEvent } from "../schema";
-import { exists, KeyedQueue, sameFolder } from "./fsutil";
+import { exists, isAmongFolders, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
 import { TurnLeases } from "./lease";
 import { mergePreflight, type Preflight } from "./review";
@@ -385,19 +385,21 @@ export class ThreadService {
    * commit, which a thread could never merge back into.
    */
   async startingBranch(): Promise<string | null> {
-    const from = (await this.isThreadWorktree(this.from)) ? this.repoRoot : this.from;
+    const from = this.from !== this.repoRoot && (await this.isThreadWorktree(this.from)) ? this.repoRoot : this.from;
     return this.git.branchName(from);
   }
 
   /** The checks before a merge, and the folder it would land in. */
   preflight(id: string): Promise<Preflight> {
-    const skip = this.list().flatMap((t) => (t.worktreePath ? [t.worktreePath] : []));
-    return mergePreflight(this.git, this.repoRoot, this.get(id), { skip });
+    return mergePreflight(this.git, this.repoRoot, this.get(id), { skip: this.worktreePaths() });
   }
 
-  private async isThreadWorktree(dir: string): Promise<boolean> {
-    for (const t of this.list()) if (t.worktreePath && (await sameFolder(t.worktreePath, dir))) return true;
-    return false;
+  private isThreadWorktree(dir: string): Promise<boolean> {
+    return isAmongFolders(dir, this.worktreePaths());
+  }
+
+  private worktreePaths(): (string | null)[] {
+    return this.list().map((t) => t.worktreePath);
   }
 
   /**
@@ -416,8 +418,8 @@ export class ThreadService {
         events: [] as ThreadEvent[],
       });
       const pre = await this.preflight(id);
-      if (pre.blocking || !pre.target) return fail(pre.blocking?.detail ?? pre.blocking?.label ?? "There is nowhere to merge.");
-      const into = pre.target;
+      if (pre.blocking) return fail(pre.blocking.detail ?? pre.blocking.label);
+      const into = pre.target as string; // Set whenever nothing blocks: a missing target fails a check.
       if (pre.conflicts.length) return fail(`Merge stopped: ${count(pre.conflicts.length, "conflict")} with ${t.baseBranch}.`, pre.conflicts);
       const branch = t.branch as string;
       const live = t.worktreePath !== null && (await exists(t.worktreePath));

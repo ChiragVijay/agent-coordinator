@@ -186,12 +186,9 @@ export class Controller implements vscode.Disposable {
   private async readBranch(): Promise<void> {
     const threads = this.ws?.threads;
     if (!this.repo.ok || !threads) return;
-    let branch: string | null;
-    try {
-      branch = await threads.startingBranch();
-    } catch {
-      return; // Keep the branch read when the window opened (an empty repository has none yet).
-    }
+    // On failure, keep the branch read when the window opened (an empty repository has none yet).
+    const branch = await threads.startingBranch().catch(() => undefined);
+    if (branch === undefined) return;
     this.repo = { ...this.repo, branch: branch ?? "a detached commit (check out a branch first)" };
   }
 
@@ -212,9 +209,10 @@ export class Controller implements vscode.Disposable {
     // linked worktree opens the main checkout's project, so every window sees the same threads.
     const top = await git.repoRoot(dir);
     const repoRoot = top ? await git.mainRoot(top) : null;
-    this.repo = repoRoot
-      ? { ok: true, root: repoRoot, branch: await git.currentBranch(top ?? repoRoot).catch(() => "(no commits)") }
-      : { ok: false, reason: "This folder is not a git repository. Memory works; threads need git for their worktrees." };
+    this.repo =
+      top && repoRoot
+        ? { ok: true, root: repoRoot, branch: await git.currentBranch(top).catch(() => "(no commits)") }
+        : { ok: false, reason: "This folder is not a git repository. Memory works; threads need git for their worktrees." };
 
     const config = settings(folder);
     const mode: StorageMode = config.get<string>("storage") === "repo" ? "repo" : "extension";

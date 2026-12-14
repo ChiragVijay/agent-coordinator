@@ -4,7 +4,7 @@ import { addedFileDiff, parseUnifiedDiff, type ThreadDiff } from "../diff";
 import { count } from "../ids";
 import type { MergeCheck } from "../protocol";
 import type { Thread } from "../schema";
-import { exists, sameFolder } from "./fsutil";
+import { exists, isAmongFolders, sameFolder } from "./fsutil";
 import type { Git } from "./git";
 
 /** Untracked files larger than this are listed without their contents. */
@@ -64,7 +64,7 @@ export async function mergePreflight(
   git: Git,
   repoRoot: string,
   thread: Thread,
-  opts: { skip?: readonly string[] } = {},
+  opts: { skip?: readonly (string | null)[] } = {},
 ): Promise<Preflight> {
   const checks: MergeCheck[] = [];
   const base = thread.baseBranch;
@@ -83,22 +83,23 @@ export async function mergePreflight(
   // The merge lands where the base branch is checked out: the main folder, or a linked worktree
   // the thread was started from. Never a thread's own worktree, which would bury the merge there.
   const found = (await git.checkouts(repoRoot).catch(() => new Map<string, string>())).get(base) ?? null;
-  const skipped = found !== null && (await isAmong(found, [thread.worktreePath, ...(opts.skip ?? [])]));
-  // git keeps listing a worktree whose folder was deleted until it is pruned.
-  const gone = found !== null && !skipped && !(await exists(found));
-  const target = skipped || gone ? null : found;
+  let target: string | null = null;
+  let missing = `No folder has ${base} checked out. Check it out in the main folder first.`;
+  if (found !== null && (await isAmongFolders(found, [thread.worktreePath, ...(opts.skip ?? [])]))) {
+    missing = `${base} is checked out only in a thread's worktree (${found}), where a merge can't land. Switch that worktree to another branch, check ${base} out in the main folder, then merge.`;
+  } else if (found !== null && !(await exists(found))) {
+    // git keeps listing a worktree whose folder was deleted until it is pruned.
+    missing = `git still lists ${found} for ${base}, but that folder is gone. Run "git worktree prune", check ${base} out again, then merge.`;
+  } else {
+    target = found;
+  }
   const inMain = target !== null && (await sameFolder(target, repoRoot));
   const where = inMain ? "the main folder" : target ?? "";
+  const Where = inMain ? "The main folder" : where;
   checks.push({
     label: target ? `${base} is checked out in ${where}` : `${base} is checked out`,
     ok: target !== null,
-    detail: target
-      ? null
-      : skipped
-        ? `${base} is checked out only in a thread's worktree (${found}), where a merge can't land. Switch that worktree to another branch, check ${base} out in the main folder, then merge.`
-        : gone
-          ? `git still lists ${found} for ${base}, but that folder is gone. Run "git worktree prune", check ${base} out again, then merge.`
-          : `No folder has ${base} checked out. Check it out in the main folder first.`,
+    detail: target ? null : missing,
   });
 
   const targetChanges = target ? await git.status(target, false).catch(() => []) : [];
@@ -128,7 +129,7 @@ export async function mergePreflight(
       label: "No untracked files in the way",
       ok: inTheWay.length === 0,
       detail: inTheWay.length
-        ? `${inMain ? "The main folder" : target} has ${inTheWay.length === 1 ? "an untracked file" : "untracked files"} the merge would overwrite: ${inTheWay
+        ? `${Where} has ${inTheWay.length === 1 ? "an untracked file" : "untracked files"} the merge would overwrite: ${inTheWay
             .slice(0, 5)
             .join(", ")}${inTheWay.length > 5 ? ` and ${inTheWay.length - 5} more` : ""}. Move or delete ${inTheWay.length === 1 ? "it" : "them"}, then merge.`
         : null,
@@ -153,12 +154,6 @@ export async function mergePreflight(
     });
   }
   return { checks, blocking, conflicts, dirty, target };
-}
-
-/** True when `dir` is one of `folders` (nulls are ignored). */
-async function isAmong(dir: string, folders: readonly (string | null)[]): Promise<boolean> {
-  for (const f of folders) if (f !== null && (await sameFolder(dir, f))) return true;
-  return false;
 }
 
 

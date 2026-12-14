@@ -19,6 +19,9 @@ export class GitError extends Error {
  * from the UI can never be interpreted as shell syntax.
  */
 export class Git {
+  /** Whether `git worktree list -z` works here (git 2.36+); turned off after it first fails. */
+  private worktreeListZ = true;
+
   constructor(private readonly gitPath = "git") {}
 
   async run(cwd: string, args: readonly string[], env: Record<string, string> = {}): Promise<string> {
@@ -112,13 +115,12 @@ export class Git {
    */
   async checkouts(cwd: string): Promise<Map<string, string>> {
     // `-z` (git 2.36+) keeps unusual folder names intact; older git separates fields by line.
-    let out: string;
-    let sep = "\0";
-    try {
-      out = await this.run(cwd, ["worktree", "list", "--porcelain", "-z"]);
-    } catch {
+    // Once `-z` has failed where the plain form works, this git is too old for it: skip the try.
+    let out = this.worktreeListZ ? await this.run(cwd, ["worktree", "list", "--porcelain", "-z"]).catch(() => null) : null;
+    const sep = out !== null ? "\0" : "\n";
+    if (out === null) {
       out = await this.run(cwd, ["worktree", "list", "--porcelain"]);
-      sep = "\n";
+      this.worktreeListZ = false;
     }
     const found = new Map<string, string>();
     let dir: string | null = null;
