@@ -20,10 +20,13 @@ import {
   readTextOrNull,
   writeFileAtomic,
   type JsonlRead,
+  type JsonlTail,
+  readJsonLinesFrom,
 } from "./fsutil";
 
 /**
- * Everything Agent Coordinator persists for one workspace. The layout is the same in both
+ * Everything Agent Coordinator persists for one repository (every window on it shares this
+ * folder). The layout is the same in both
  * storage modes; only the root differs (extension storage, or `.coordinator/` in the repo):
  *
  *   project.json             id, name, storage mode, schema version
@@ -34,6 +37,7 @@ import {
  *   threads/<id>.jsonl       append-only events
  *   threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
  *   handoffs/<id>.json       notes from one thread (or an MCP client) to another
+ *   live/<id>.json           the window running the thread's turn now (see TurnLeases)
  *
  * Worktrees are not stored here; see `worktreeRoot`.
  */
@@ -58,6 +62,8 @@ export interface Store {
   saveThread(thread: Thread): Promise<void>;
   appendEvent(event: ThreadEvent): Promise<void>;
   readEvents(threadId: string): Promise<JsonlRead<ThreadEvent>>;
+  /** The log's complete lines from byte `from` on, to pick up what another window wrote. */
+  readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>>;
   readSummary(threadId: string): Promise<string | null>;
   writeSummary(threadId: string, text: string): Promise<void>;
 
@@ -75,6 +81,12 @@ export class NewerSchemaError extends Error {
 }
 
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** A log line as an event, or null when it is not one (a damaged or unknown line). */
+function validEvent(raw: unknown): ThreadEvent | null {
+  const r = ThreadEvent.safeParse(raw);
+  return r.success ? r.data : null;
+}
 
 function assertId(id: string): string {
   if (!ID.test(id)) throw new Error(`Invalid id: ${JSON.stringify(id)}`);
@@ -206,10 +218,14 @@ export class FileStore implements Store {
   readEvents(threadId: string): Promise<JsonlRead<ThreadEvent>> {
     const file = this.p("threads", `${assertId(threadId)}.jsonl`);
     return this.queue.run(file, () =>
-      readJsonLines(file, (raw) => {
-        const r = ThreadEvent.safeParse(raw);
-        return r.success ? r.data : null;
-      }),
+      readJsonLines(file, validEvent),
+    );
+  }
+
+  readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>> {
+    const file = this.p("threads", `${assertId(threadId)}.jsonl`);
+    return this.queue.run(file, () =>
+      readJsonLinesFrom(file, from, validEvent),
     );
   }
 
@@ -266,6 +282,8 @@ export async function copyStore(from: string, to: string): Promise<void> {
     errorOnExist: false,
     filter: (src) => {
       const rel = path.relative(from, src);
+      // Leases belong to the windows running turns now, not to a copy.
+      if (rel === "live" || rel.startsWith(`live${path.sep}`) || rel === "moved.txt") return false;
       return rel !== "wt" && !rel.startsWith(`wt${path.sep}`) && rel !== ".gitignore" && !/\.tmp-/.test(rel);
     },
   });

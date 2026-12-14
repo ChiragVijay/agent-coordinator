@@ -1,0 +1,232 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { describe, expect, it } from "vitest";
+import { cleanupCandidates, folderSize, whyRemovable } from "../src/node/cleanup";
+import { exists } from "../src/node/fsutil";
+import { Git } from "../src/node/git";
+import { mergePreflight, threadDiff } from "../src/node/review";
+import { openWorkspace } from "../src/node/workspace";
+import { git, tempDir, tempRepo } from "./helpers";
+
+async function setup() {
+  const repo = tempRepo();
+  const root = tempDir("ac-store-");
+  const ws = await openWorkspace({ root, mode: "extension", name: "demo", repoRoot: repo });
+  const threads = ws.threads!;
+  const t = await threads.create({ name: "Parser", agent: "codex" });
+  return { repo, root, threads, t, wt: t.worktreePath!, gitc: new Git() };
+}
+
+const opts = { strategy: "squash" as const, message: "Add the parser", removeWorktree: true, deleteBranch: true, archive: true };
+const branches = (repo: string) => git(repo, "branch", "--format=%(refname:short)").trim().split("\n");
+
+describe("threadDiff", () => {
+  it("shows committed, uncommitted and new files against the fork point", async () => {
+    const { repo, threads, t, wt, gitc } = await setup();
+    writeFileSync(path.join(wt, "README.md"), `${readFileSync(path.join(wt, "README.md"), "utf8")}more\n`);
+    git(wt, "commit", "-qam", "edit readme");
+    mkdirSync(path.join(wt, "src"));
+    writeFileSync(path.join(wt, "src", "parser.ts"), "export const parse = 1;\n");
+    // main moves on; the thread's diff still only shows the thread's own work.
+    writeFileSync(path.join(repo, "other.txt"), "main\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "main work");
+
+    const diff = await threadDiff(gitc, repo, threads.get(t.id));
+    expect(diff?.files.map((f) => [f.path, f.kind, f.added, f.removed])).toEqual([
+      ["README.md", "update", 1, 0],
+      ["src/parser.ts", "add", 1, 0],
+    ]);
+  });
+
+  it("reads edits to a file whose name has a space as an update, not a rename", async () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "my notes.md"), "one\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "notes");
+    const ws = await openWorkspace({ root: tempDir("ac-store-"), mode: "extension", name: "demo", repoRoot: repo });
+    const t = await ws.threads!.create({ name: "Notes", agent: "codex" });
+    writeFileSync(path.join(t.worktreePath!, "my notes.md"), "one\ntwo\n");
+
+    const diff = await threadDiff(new Git(), repo, ws.threads!.get(t.id));
+    expect(diff?.files.map((f) => [f.path, f.oldPath, f.kind, f.added])).toEqual([["my notes.md", null, "update", 1]]);
+  });
+
+  it("still reads the branch once the worktree is gone", async () => {
+    const { repo, threads, t, wt, gitc } = await setup();
+    writeFileSync(path.join(wt, "a.txt"), "a\n");
+    git(wt, "add", ".");
+    git(wt, "commit", "-qm", "a");
+    await threads.archive(t.id);
+    const diff = await threadDiff(gitc, repo, threads.get(t.id));
+    expect(diff?.files.map((f) => f.path)).toEqual(["a.txt"]);
+  });
+});
+
+describe("merge", () => {
+  it("squashes the thread into main, committing its loose work first, then cleans up", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "feature.txt"), "feature\n");
+    const { result, events } = await threads.merge(t.id, opts);
+    expect(result).toMatchObject({ ok: true, strategy: "squash", into: "main", worktreeRemoved: true, branchDeleted: true, archived: true });
+    expect(git(repo, "log", "-1", "--format=%s").trim()).toBe("Add the parser");
+    expect(git(repo, "rev-list", "--count", "HEAD").trim()).toBe("2");
+    expect(existsSync(path.join(repo, "feature.txt"))).toBe(true);
+    expect(existsSync(wt)).toBe(false);
+    expect(branches(repo)).not.toContain("ac/parser");
+    expect(events.map((e) => e.type)).toEqual(["merged", "worktree-removed", "status-changed"]);
+    expect(threads.get(t.id)).toMatchObject({ status: "archived", worktreePath: null, branch: null });
+    expect(threads.get(t.id).merged?.into).toBe("main");
+  });
+
+  it("makes a merge commit and keeps the worktree when asked", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "f.txt"), "f\n");
+    git(wt, "add", ".");
+    git(wt, "commit", "-qm", "f");
+    const { result } = await threads.merge(t.id, { ...opts, strategy: "merge", removeWorktree: false, archive: false });
+    expect(result).toMatchObject({ ok: true, worktreeRemoved: false, branchDeleted: false, archived: false });
+    expect(git(repo, "log", "-1", "--format=%P").trim().split(" ")).toHaveLength(2);
+    expect(threads.get(t.id).status).toBe("idle");
+    expect(existsSync(wt)).toBe(true);
+  });
+
+  it("stops before touching main when the thread conflicts with it", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "README.md"), "# thread\n");
+    git(wt, "commit", "-qam", "thread readme");
+    writeFileSync(path.join(repo, "README.md"), "# main\n");
+    git(repo, "commit", "-qam", "main readme");
+    const head = git(repo, "rev-parse", "HEAD").trim();
+
+    const pre = await mergePreflight(new Git(), repo, threads.get(t.id));
+    expect(pre.conflicts).toEqual(["README.md"]);
+    const { result } = await threads.merge(t.id, opts);
+    expect(result).toEqual({ ok: false, message: "Merge stopped: 1 conflict with main.", conflicts: ["README.md"] });
+    expect(git(repo, "rev-parse", "HEAD").trim()).toBe(head);
+    expect(git(repo, "status", "--porcelain").trim()).toBe("");
+    expect(existsSync(wt)).toBe(true);
+  });
+
+  it("finds conflicts in uncommitted work before committing any of it", async () => {
+    const { repo, threads, t, wt } = await setup();
+    // The thread's edit is not committed; main changes the same line.
+    writeFileSync(path.join(wt, "README.md"), "# thread\n");
+    writeFileSync(path.join(wt, "new.txt"), "new\n");
+    writeFileSync(path.join(repo, "README.md"), "# main\n");
+    git(repo, "commit", "-qam", "main readme");
+    const tip = git(wt, "rev-parse", "HEAD").trim();
+
+    const pre = await mergePreflight(new Git(), repo, threads.get(t.id));
+    expect(pre.conflicts).toEqual(["README.md"]);
+    const { result } = await threads.merge(t.id, opts);
+    expect(result).toMatchObject({ ok: false, conflicts: ["README.md"] });
+    // Nothing was committed: the branch is where it was and the edits are still loose.
+    expect(git(wt, "rev-parse", "HEAD").trim()).toBe(tip);
+    expect(git(wt, "status", "--porcelain").split("\n").filter(Boolean).sort()).toEqual([" M README.md", "?? new.txt"]);
+    expect(git(wt, "diff", "--cached", "--name-only").trim()).toBe("");
+  });
+
+  it("names untracked files in the main folder that the merge would overwrite", async () => {
+    const { repo, threads, t, wt } = await setup();
+    mkdirSync(path.join(wt, "config"));
+    writeFileSync(path.join(wt, "config", "local.json"), "{}\n");
+    writeFileSync(path.join(wt, "kept.txt"), "thread\n");
+    git(wt, "add", ".");
+    git(wt, "commit", "-qm", "config");
+    // Not committed yet either: found from the worktree too.
+    writeFileSync(path.join(wt, "notes draft.md"), "thread\n");
+    mkdirSync(path.join(repo, "config"));
+    writeFileSync(path.join(repo, "config", "local.json"), "mine\n");
+    writeFileSync(path.join(repo, "notes draft.md"), "mine\n");
+
+    const pre = await mergePreflight(new Git(), repo, threads.get(t.id));
+    const check = pre.checks.find((c) => c.label === "No untracked files in the way");
+    expect(check?.ok).toBe(false);
+    expect(check?.detail).toContain("config/local.json");
+    expect(check?.detail).toContain("notes draft.md");
+    expect(check?.detail).not.toContain("kept.txt");
+    const { result } = await threads.merge(t.id, opts);
+    expect(result.ok).toBe(false);
+    expect(readFileSync(path.join(repo, "config", "local.json"), "utf8")).toBe("mine\n");
+    // Nothing was committed on the thread either.
+    expect(git(wt, "status", "--porcelain")).toContain("notes draft.md");
+  });
+
+  it("refuses when main has uncommitted changes or is not checked out", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "x.txt"), "x\n");
+    writeFileSync(path.join(repo, "README.md"), "# edited, not committed\n");
+    let r = await threads.merge(t.id, opts);
+    expect(r.result).toMatchObject({ ok: false });
+    expect(r.result.ok ? "" : r.result.message).toMatch(/1 file changed in the main folder/);
+    git(repo, "checkout", "--", "README.md");
+    git(repo, "checkout", "-q", "-b", "elsewhere");
+    r = await threads.merge(t.id, opts);
+    expect(r.result.ok ? "" : r.result.message).toMatch(/Switch it to main first/);
+  });
+
+  it("refuses when there is nothing to merge", async () => {
+    const { threads, t } = await setup();
+    const { result } = await threads.merge(t.id, opts);
+    expect(result.ok ? "" : result.message).toMatch(/no changes/);
+  });
+});
+
+describe("cleanup", () => {
+  it("removes a merged thread's worktree and its branch, but keeps the thread", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "f.txt"), "f\n");
+    await threads.merge(t.id, { ...opts, removeWorktree: false, archive: false });
+    const after = await threads.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true });
+    expect(after.thread).toMatchObject({ status: "idle", worktreePath: null, branch: null });
+    expect(branches(repo)).not.toContain("ac/parser");
+  });
+
+  it("keeps a worktree with changes, and lists it as kept", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "wip.txt"), "wip\n");
+    await expect(threads.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true })).rejects.toThrow(/1 uncommitted file/);
+    const later = new Date(Date.now() + 10 * 24 * 3600 * 1000);
+    const list = await cleanupCandidates(new Git(), threads.list(), { idleDays: 7, now: later, sizes: { [t.id]: 42 }, exists });
+    expect(list).toEqual([{ threadId: t.id, name: "Parser", bytes: 42, reason: "Idle 10 days", keptBecause: "1 uncommitted file" }]);
+    expect(existsSync(path.join(repo, "README.md"))).toBe(true);
+  });
+
+  it("brings the worktree back from the branch when the thread is used again", async () => {
+    const { threads, t } = await setup();
+    await threads.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true });
+    expect(threads.get(t.id).worktreePath).toBeNull();
+    const { thread } = await threads.ensureWorktree(t.id);
+    expect(existsSync(path.join(thread.worktreePath!, "README.md"))).toBe(true);
+  });
+
+  it("only offers threads that are merged, archived or idle long enough", () => {
+    const now = new Date("2026-12-20T00:00:00Z");
+    const base = { updatedAt: "2026-12-18T00:00:00Z", status: "idle", merged: null } as const;
+    expect(whyRemovable({ ...base } as never, 7, now)).toBeNull();
+    expect(whyRemovable({ ...base, updatedAt: "2026-12-01T00:00:00Z" } as never, 7, now)).toBe("Idle 19 days");
+    expect(whyRemovable({ ...base, status: "archived" } as never, 7, now)).toBe("Archived, branch kept");
+    expect(whyRemovable({ ...base, merged: { at: "2026-12-17T00:00:00Z" } } as never, 7, now)).toBe("Merged 3 days ago");
+  });
+
+  it("measures a folder without following links", async () => {
+    const dir = tempDir();
+    writeFileSync(path.join(dir, "a.bin"), Buffer.alloc(1000));
+    mkdirSync(path.join(dir, "sub"));
+    writeFileSync(path.join(dir, "sub", "b.bin"), Buffer.alloc(500));
+    expect(await folderSize(dir)).toBe(1500);
+  });
+});
+
+describe("after a restart", () => {
+  it("settles a turn that was running when VS Code closed", async () => {
+    const { repo, root, threads, t } = await setup();
+    await threads.record(t.id, [{ type: "turn-started", payload: { turnId: "u1" } }]);
+    expect(threads.get(t.id).status).toBe("running");
+    const reopened = await openWorkspace({ root, mode: "extension", name: "demo", repoRoot: repo });
+    expect(reopened.threads!.get(t.id)).toMatchObject({ status: "idle", note: null });
+    const { records } = await reopened.threads!.events(t.id);
+    expect(records.at(-1)).toMatchObject({ type: "turn-complete", payload: { status: "interrupted" } });
+  });
+});

@@ -2,11 +2,11 @@
 
 A VS Code extension that gives any repository a project coordinator: persistent project memory, named threads that each run your own coding agent in its own git worktree, and a coordinator chat that summarizes threads, keeps memory current, and routes new asks.
 
-> **Status:** `0.1.0` (milestone M1): project memory and threads in their own git worktrees. Agents start running in threads in M2; the coordinator arrives in M3.
+> **Status:** milestone M2 (unreleased; `0.1.0` is M1): Codex runs inside threads, each in its own git worktree, with approvals, review and merge. GitHub Copilot arrives in M4; the coordinator arrives in M3.
 
 ## How state is stored
 
-Everything is plain text, behind one `Store` interface (`packages/core/src/node/store.ts`). The setting `agentCoordinator.storage` picks the root: VS Code's per-workspace extension storage (default, private), or `.coordinator/` in the repo (memory travels with the code; event logs are git-ignored).
+Everything is plain text, behind one `Store` interface (`packages/core/src/node/store.ts`). The setting `agentCoordinator.storage` picks the root: a folder for the repository in VS Code's extension storage (default, private), or `.coordinator/` in the repo (memory travels with the code; event logs are git-ignored). Either way the project belongs to the repository's main checkout, so every VS Code window on the repository, including one opened on a subfolder or a worktree, sees the same threads. A window running a thread's turn holds a lease in `live/`; the others show that thread as running in another window and leave it alone.
 
 ```
 project.json             id, name, storage mode, schema version
@@ -17,6 +17,7 @@ threads/<id>.jsonl       append-only event log, the source of truth for a thread
 threads/<id>.json        snapshot rebuilt from the log
 threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
 handoffs/<id>.json       notes from one thread to another
+live/<id>.json           which window is running the thread's turn now (git-ignored)
 ```
 
 Worktrees live outside the store and outside the repository, in a folder next to it named after it, so they never show up in the repository's search or file watching:
@@ -28,7 +29,7 @@ Worktrees live outside the store and outside the repository, in a folder next to
 
 The setting `agentCoordinator.worktreesFolder` picks another folder (relative paths start from the repository, `~` is your home folder). Existing threads keep their worktrees where they are.
 
-Rules the code enforces: the coordinator never overwrites a section you last edited (it files a proposal instead, including for edits you made to `memory.md` by hand); worktrees are only removed with `git worktree remove`, never forced, except when you confirm Discard; nothing merges.
+Rules the code enforces: the coordinator never overwrites a section you last edited (it files a proposal instead, including for edits you made to `memory.md` by hand); worktrees are only removed with `git worktree remove`, never forced, except when you confirm Discard; nothing merges until you press Merge, and a merge that would conflict stops before the base branch is touched.
 
 ## Layout
 
@@ -37,7 +38,7 @@ packages/
   extension/   VS Code extension host code (bundled with esbuild); also the published package
   webview/     React + Vite UI rendered inside the sidebar webview
   core/        Editor-agnostic logic: schemas and protocol (browser-safe), store, memory and threads (core/node)
-  adapters/    One package per agent adapter (Codex, ACP); none yet
+  adapters/    One package per agent adapter: codex/ (Codex app-server over stdio); ACP comes later
 ```
 
 ## Develop

@@ -1,8 +1,10 @@
 import { Icon, type IconName } from "./components/Icon";
 import { useStore, type Tab } from "./store";
 import { ChatView } from "./views/ChatView";
+import { CleanupView } from "./views/CleanupView";
 import { MemoryPage } from "./views/MemoryPage";
 import { NewThread } from "./views/NewThread";
+import { ReviewView } from "./views/ReviewView";
 import { ThreadList } from "./views/ThreadList";
 import { ThreadView } from "./views/ThreadView";
 
@@ -55,6 +57,10 @@ export function App() {
           <MemoryPage />
         ) : route.newThread ? (
           <NewThread />
+        ) : route.cleanup ? (
+          <CleanupView />
+        ) : route.threadId && route.review ? (
+          <ReviewView id={route.threadId} />
         ) : route.threadId ? (
           <ThreadView id={route.threadId} />
         ) : (

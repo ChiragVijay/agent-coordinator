@@ -1,0 +1,102 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { describe, expect, it } from "vitest";
+import { processAlive, TurnLeases } from "../src/node/lease";
+import { tempDir } from "./helpers";
+
+/** A pid that has just ended, so no process has it. */
+function deadPid(): number {
+  const run = spawnSync(process.execPath, ["-e", ""]);
+  if (!run.pid) throw new Error("could not start a process");
+  return run.pid;
+}
+
+describe("TurnLeases", () => {
+  it("lets one window run a thread's turn and shows it to the others", async () => {
+    const dir = tempDir("ac-live-");
+    const a = new TurnLeases(dir, { window: "a" });
+    const b = new TurnLeases(dir, { window: "b" });
+    expect(await a.acquire("t1")).toBeNull();
+    expect(a.holds("t1")).toBe(true);
+    expect(await a.elsewhere("t1")).toBeNull();
+    expect(await b.elsewhere("t1")).toMatchObject({ window: "a", pid: process.pid });
+    expect(await b.acquire("t1")).toMatchObject({ window: "a" });
+    expect(b.holds("t1")).toBe(false);
+
+    await a.release("t1");
+    expect(await b.elsewhere("t1")).toBeNull();
+    expect(await b.acquire("t1")).toBeNull();
+    expect(await a.elsewhere("t1")).toMatchObject({ window: "b" });
+    await b.dispose();
+    expect(existsSync(path.join(dir, "t1.json"))).toBe(false);
+  });
+
+  it("keeps leases out of git", async () => {
+    const dir = tempDir("ac-live-");
+    await new TurnLeases(dir).acquire("t1");
+    expect(readFileSync(path.join(dir, ".gitignore"), "utf8")).toBe("*\n");
+  });
+
+  it("takes over a lease whose window has closed", async () => {
+    const dir = tempDir("ac-live-");
+    const pid = deadPid();
+    expect(processAlive(pid)).toBe(false);
+    writeFileSync(
+      path.join(dir, "t1.json"),
+      JSON.stringify({ pid, host: os.hostname(), window: "gone", at: new Date().toISOString() }),
+    );
+    const b = new TurnLeases(dir, { window: "b" });
+    expect(await b.elsewhere("t1")).toBeNull();
+    expect(await b.acquire("t1")).toBeNull();
+    expect(JSON.parse(readFileSync(path.join(dir, "t1.json"), "utf8"))).toMatchObject({ window: "b" });
+  });
+
+  it("lets only one of two windows take over a closed window's lease", async () => {
+    const dir = tempDir("ac-live-");
+    for (let round = 0; round < 10; round++) {
+      writeFileSync(
+        path.join(dir, "t1.json"),
+        JSON.stringify({ pid: deadPid(), host: os.hostname(), window: `gone-${round}`, at: new Date().toISOString() }),
+      );
+      const a = new TurnLeases(dir, { window: `a-${round}` });
+      const b = new TurnLeases(dir, { window: `b-${round}` });
+      const results = await Promise.all([a.acquire("t1"), b.acquire("t1")]);
+      expect(results.filter((r) => r === null)).toHaveLength(1);
+      expect([a.holds("t1"), b.holds("t1")].filter(Boolean)).toHaveLength(1);
+      const winner = JSON.parse(readFileSync(path.join(dir, "t1.json"), "utf8")) as { window: string };
+      expect(winner.window).toBe(a.holds("t1") ? `a-${round}` : `b-${round}`);
+      await a.dispose();
+      await b.dispose();
+    }
+  });
+
+  it("counts a lease from another machine until it stops being renewed", async () => {
+    const dir = tempDir("ac-live-");
+    const at = new Date("2026-01-01T12:00:00Z");
+    writeFileSync(path.join(dir, "t1.json"), JSON.stringify({ pid: 1, host: "some-other-host", window: "far", at: at.toISOString() }));
+    const soon = new TurnLeases(dir, { window: "b", now: () => new Date(at.getTime() + 60_000) });
+    expect(await soon.elsewhere("t1")).toMatchObject({ window: "far" });
+    const later = new TurnLeases(dir, { window: "c", now: () => new Date(at.getTime() + 10 * 60_000) });
+    expect(await later.elsewhere("t1")).toBeNull();
+    // A clock far behind the other machine's does not keep a dead lease alive.
+    const behind = new TurnLeases(dir, { window: "d", now: () => new Date(at.getTime() - 2 * 60 * 60_000) });
+    expect(await behind.elsewhere("t1")).toBeNull();
+  });
+
+  it("does not bring back a lease released during a heartbeat", async () => {
+    const dir = tempDir("ac-live-");
+    const a = new TurnLeases(dir, { window: "a" });
+    await a.acquire("t1");
+    const beat = a.beat();
+    await a.release("t1");
+    await beat;
+    expect(existsSync(path.join(dir, "t1.json"))).toBe(false);
+    expect(await new TurnLeases(dir, { window: "b" }).acquire("t1")).toBeNull();
+  });
+
+  it("refuses names that are not thread ids", async () => {
+    await expect(new TurnLeases(tempDir("ac-live-")).acquire("../escape")).rejects.toThrow(/thread id/);
+  });
+});

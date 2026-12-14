@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Codex runs in threads: messages stream in, commands wait for Allow or Deny, edits inside the worktree go ahead, and errors offer Restart session and Open logs.
+- The New thread form shows whether each agent is installed and signed in, with the command that fixes it.
+- Review a thread's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
+- Token use per thread: context used, this turn and the whole thread.
+- Worktree usage in the thread list, a Clean Up Worktrees page, limits on worktree count and size, and an optional automatic cleanup after merge or idle days.
+- An "Agent Coordinator" output channel (**Agent Coordinator: Show Logs**).
+- Every VS Code window on one repository, including one on a subfolder or a worktree, shares one project. A thread working in one window shows as running in the others, which leave it alone. The project moves from per-workspace storage to a folder per repository; it is copied over the first time.
+- Merge checks uncommitted work for conflicts before committing any of it, and names untracked files in the main folder that would block the merge.
+
 ## 0.1.0
 
 - Project memory: a Markdown memory page with per-section edit history, in-place editing, and coordinator suggestions shown as diffs you accept or dismiss.

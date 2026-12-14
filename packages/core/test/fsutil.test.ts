@@ -1,7 +1,7 @@
-import { appendFileSync, readFileSync, readdirSync } from "node:fs";
+import { appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { appendJsonLine, KeyedQueue, readJsonLines, writeFileAtomic } from "../src/node/fsutil";
+import { appendJsonLine, KeyedQueue, readJsonLines, readJsonLinesFrom, writeFileAtomic } from "../src/node/fsutil";
 import { tempDir } from "./helpers";
 
 const any = (raw: unknown) => raw as { n: number };
@@ -59,5 +59,23 @@ describe("writeFileAtomic", () => {
     await writeFileAtomic(file, "two");
     expect(readFileSync(file, "utf8")).toBe("two");
     expect(readdirSync(path.dirname(file))).toEqual(["a.json"]);
+  });
+});
+
+describe("readJsonLinesFrom", () => {
+  it("reads complete lines from an offset and leaves a half-written last line for later", async () => {
+    const file = path.join(tempDir("ac-tail-"), "log.jsonl");
+    const keep = (raw: unknown) => raw as { n: number };
+    writeFileSync(file, '{"n":1}\n{"n":2}\n{"n":');
+    const first = await readJsonLinesFrom(file, 0, keep);
+    expect(first.records).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(first.reset).toBe(false);
+    appendFileSync(file, '3}\n');
+    const next = await readJsonLinesFrom(file, first.end, keep);
+    expect(next.records).toEqual([{ n: 3 }]);
+    expect(await readJsonLinesFrom(file, next.end, keep)).toMatchObject({ records: [], end: next.end });
+    // A file shorter than what was read was replaced: read it from the start.
+    writeFileSync(file, '{"n":9}\n');
+    expect(await readJsonLinesFrom(file, next.end, keep)).toMatchObject({ records: [{ n: 9 }], reset: true });
   });
 });

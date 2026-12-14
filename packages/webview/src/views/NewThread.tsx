@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { KNOWN_AGENTS, slugify, type AgentId } from "@agent-coordinator/core";
+import { type AgentStatus, KNOWN_AGENTS, slugify, type AgentId } from "@agent-coordinator/core";
+import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
+import { agoPhrase } from "../components/time";
 import { send } from "../host";
 import { useStore } from "../store";
 
@@ -8,8 +10,10 @@ export function NewThread() {
   const app = useStore((s) => s.app)!;
   const busy = useStore((s) => s.busy);
   const go = useStore((s) => s.go);
+  const openCleanup = useStore((s) => s.openCleanup);
   const [name, setName] = useState("");
   const [agent, setAgent] = useState<AgentId>("codex");
+  const status = (id: AgentId) => app.agents.find((a) => a.agent === id);
 
   const folder = app.project?.worktrees;
   if (!app.repo.ok || !folder) {
@@ -23,7 +27,10 @@ export function NewThread() {
 
   const slug = slugify(name || "new-thread");
   const sep = folder.path.includes("\\") ? "\\" : "/";
-  const valid = name.trim().length > 0;
+  const u = app.worktreeUsage;
+  const atLimit = !!u && (u.count >= u.maxCount || (u.bytes !== null && u.bytes >= u.maxBytes));
+  const agentReady = status(agent)?.state === "ready";
+  const valid = name.trim().length > 0 && agentReady && !atLimit;
 
   const create = () => {
     if (!valid || busy) return;
@@ -61,15 +68,35 @@ export function NewThread() {
       <fieldset className="field">
         <legend className="field-label">AGENT</legend>
         <div className="choice-grid">
-          {KNOWN_AGENTS.map((a) => (
-            <label key={a.id} className="choice" data-selected={agent === a.id}>
-              <input type="radio" name="agent" value={a.id} checked={agent === a.id} onChange={() => setAgent(a.id)} />
-              <span className="choice-title">{a.label}</span>
-              <span className="choice-sub mono">{a.detail}</span>
-            </label>
-          ))}
+          {KNOWN_AGENTS.map((a) => {
+            const st = status(a.id);
+            const ready = st?.state === "ready";
+            return (
+              <label key={a.id} className="choice" data-selected={agent === a.id} data-disabled={!ready}>
+                <input
+                  type="radio"
+                  name="agent"
+                  value={a.id}
+                  checked={agent === a.id}
+                  disabled={!ready}
+                  onChange={() => setAgent(a.id)}
+                />
+                <span className="choice-title">
+                  <span className={`dot ${ready ? "dot-ok" : st?.state === "coming-later" ? "" : "dot-warn"}`} />
+                  {a.label}
+                </span>
+                <span className="choice-sub">{agentLine(st)}</span>
+              </label>
+            );
+          })}
         </div>
-        <span className="field-help">Running agents arrives in the next update; the thread remembers your pick.</span>
+        {status(agent) && !agentReady && <AgentFix status={status(agent)!} />}
+        <span className="field-help">
+          {app.agentsScannedAt ? `Looked for agents ${agoPhrase(app.agentsScannedAt)}. ` : "Looking for agents… "}
+          <button type="button" className="link" onClick={() => send({ type: "rescanAgents" })}>
+            Rescan
+          </button>
+        </span>
       </fieldset>
 
       <fieldset className="field">
@@ -102,6 +129,24 @@ export function NewThread() {
         </button>
       </fieldset>
 
+      {atLimit && u && (
+        <div className="notice">
+          <Icon name="info" />
+          <span className="grow">
+            This project is at its worktree limit ({u.count} of {u.maxCount}, {formatBytes(u.bytes)} of {formatBytes(u.maxBytes)}).
+            New threads wait until you clean up or raise the limit; running threads keep going.
+            <span className="row">
+              <button type="button" className="btn btn-secondary" onClick={openCleanup}>
+                Clean up…
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={() => send({ type: "openWorktreeSettings" })}>
+                Raise limit
+              </button>
+            </span>
+          </span>
+        </div>
+      )}
+
       <div className="row">
         <button type="submit" className="btn" disabled={!valid || !!busy}>
           <Icon name="plus" />
@@ -112,5 +157,39 @@ export function NewThread() {
         </button>
       </div>
     </form>
+  );
+}
+
+function agentLine(st: AgentStatus | undefined): string {
+  if (!st) return "Looking…";
+  switch (st.state) {
+    case "ready":
+      return [st.version && `v${st.version}`, st.account && `signed in with ${st.account}`].filter(Boolean).join(" · ") || "Ready";
+    case "signed-out":
+      return "Not signed in";
+    case "not-found":
+      return "Not found";
+    case "coming-later":
+      return "Coming in a later update";
+    default:
+      return "Didn't start";
+  }
+}
+
+function AgentFix({ status: st }: { status: AgentStatus }) {
+  if (st.state === "coming-later") return null;
+  return (
+    <div className="notice">
+      <Icon name="info" />
+      <span className="grow">
+        {st.message}
+        {st.fix && (
+          <>
+            {" "}
+            Run <code>{st.fix}</code> in a terminal, then rescan.
+          </>
+        )}
+      </span>
+    </div>
   );
 }

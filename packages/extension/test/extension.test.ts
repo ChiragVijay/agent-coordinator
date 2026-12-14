@@ -1,8 +1,9 @@
 import * as assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import type { AppState } from "@agent-coordinator/core";
+import type { AppState, HostMessage, ThreadEvent } from "@agent-coordinator/core";
 import type { AgentCoordinatorApi } from "../src/extension";
 
 const EXTENSION_ID = "chiragvijay.agent-coordinator";
@@ -27,12 +28,16 @@ async function api(): Promise<AgentCoordinatorApi> {
 }
 
 /** Asks for the state until `ready` accepts it; settings changes reload in the background. */
-async function waitFor(ac: AgentCoordinatorApi, ready: (s: AppState) => boolean): Promise<AppState> {
-  const until = Date.now() + 15_000;
+async function waitFor(
+  ac: AgentCoordinatorApi,
+  ready: (s: AppState) => boolean,
+  show: (s: AppState) => unknown = (s) => s.project,
+): Promise<AppState> {
+  const until = Date.now() + 20_000;
   for (;;) {
     const state = await ac.snapshot();
     if (ready(state)) return state;
-    if (Date.now() > until) assert.fail(`state never became ready: ${JSON.stringify(state.project)}`);
+    if (Date.now() > until) assert.fail(`state never became ready: ${JSON.stringify(show(state))}`);
     await new Promise((r) => setTimeout(r, 100));
   }
 }
@@ -79,5 +84,185 @@ describe("Agent Coordinator in VS Code", () => {
     } finally {
       await config.update("worktreesFolder", undefined, vscode.ConfigurationTarget.WorkspaceFolder);
     }
+  });
+
+  it("keeps one project per repository, shared by every window on it", async () => {
+    const state = await waitFor(await api(), (s) => s.project !== null);
+    const root = state.project!.root;
+    // Under the extension's global storage, named for the repository, not for this window.
+    assert.equal(path.basename(path.dirname(root)), "projects");
+    assert.match(path.basename(root), /^sample-app-[0-9a-f]{12}$/);
+  });
+
+  it("shows a turn another window is running, and leaves it to that window", async () => {
+    const ac = await api();
+    const name = "Busy in another window";
+    await ac.receive({ type: "createThread", name, agent: "codex" });
+    let state = await ac.snapshot();
+    const root = state.project!.root;
+    const id = state.threads.find((t) => t.name === name)!.id;
+    const log = path.join(root, "threads", `${id}.jsonl`);
+    const line = (type: string, payload: unknown) =>
+      `${JSON.stringify({ v: 1, ts: new Date().toISOString(), threadId: id, type, payload })}\n`;
+
+    // Another window takes the thread's lease and starts a turn on it.
+    mkdirSync(path.join(root, "live"), { recursive: true });
+    const lease = path.join(root, "live", `${id}.json`);
+    writeFileSync(lease, JSON.stringify({ pid: process.pid, host: os.hostname(), window: "another-window", at: new Date().toISOString() }));
+    appendFileSync(log, line("turn-started", { turnId: "elsewhere-1" }));
+    // Reopening the project here must not mark that turn interrupted.
+    await ac.receive({ type: "refresh" });
+    state = await waitFor(ac, (s) => s.elsewhere.includes(id), (s) => s.elsewhere);
+    assert.equal(state.threads.find((t) => t.id === id)?.status, "running");
+
+    const errors: string[] = [];
+    const sub = ac.onDidPost((m) => {
+      if (m.type === "error") errors.push(m.message);
+    });
+    try {
+      await ac.receive({ type: "interruptTurn", id });
+      await ac.receive({ type: "archiveThread", id });
+    } finally {
+      sub.dispose();
+    }
+    assert.ok(errors.some((e) => /another VS Code window/.test(e)), `expected a refusal: ${errors.join(" | ")}`);
+    assert.ok(!(await ac.events(id)).some((e) => e.type === "turn-complete"), "this window should not end the other's turn");
+
+    // The other window finishes; this one picks that up without a reload.
+    appendFileSync(log, line("agent-message", { itemId: "m1", text: "Done over there" }));
+    appendFileSync(log, line("turn-complete", { turnId: "elsewhere-1", status: "completed", error: null }));
+    rmSync(lease, { force: true });
+    state = await waitFor(
+      ac,
+      (s) => s.threads.find((t) => t.id === id)?.status === "idle" && !s.elsewhere.includes(id),
+      (s) => s.threads.find((t) => t.id === id),
+    );
+    const events = await ac.events(id);
+    assert.ok(events.some((e) => e.type === "agent-message" && e.payload.text === "Done over there"));
+    assert.ok(!events.some((e) => e.type === "turn-complete" && e.payload.status === "interrupted"));
+  });
+
+  describe("with Codex", () => {
+    const codex = process.env.AC_TEST_CODEX;
+    const settings = () => vscode.workspace.getConfiguration("agentCoordinator");
+    const thread = (s: AppState, name: string) => s.threads.find((t) => t.name === name);
+
+    before(async function () {
+      if (!codex) this.skip();
+      await settings().update("codex.path", codex, vscode.ConfigurationTarget.Global);
+    });
+
+    after(async () => {
+      await settings().update("codex.path", undefined, vscode.ConfigurationTarget.Global);
+    });
+
+    it("finds the agent named in the codex.path setting", async () => {
+      const ac = await api();
+      await ac.receive({ type: "rescanAgents" });
+      const state = await waitFor(ac, (s) => s.agents.some((a) => a.agent === "codex" && a.state === "ready"), (s) => s.agents);
+      const status = state.agents.find((a) => a.agent === "codex")!;
+      assert.equal(status.version, "9.9.9-fake");
+      assert.equal(status.account, "ChatGPT");
+      assertSamePath(status.path, codex!);
+    });
+
+    it("runs a turn, asks before a command, and merges the work into main", async () => {
+      const ac = await api();
+      const name = "Codex adds a feature";
+      await ac.receive({ type: "createThread", name, agent: "codex" });
+      const id = thread(await ac.snapshot(), name)!.id;
+
+      const posted: HostMessage[] = [];
+      const sub = ac.onDidPost((m) => posted.push(m));
+      try {
+        // An edit inside the thread's worktree goes ahead without a question.
+        await ac.receive({ type: "sendMessage", id, text: "Please write feature.txt" });
+        let state = await waitFor(ac, (s) => thread(s, name)?.status === "idle" && !!thread(s, name)?.usage, (s) => thread(s, name));
+        const t = thread(state, name)!;
+        assert.ok(existsSync(path.join(t.worktreePath!, "feature.txt")), "Codex should have written the file in the worktree");
+        assert.ok(t.usage && t.usage.total.total > 0, "the thread should show its token use");
+        let events: ThreadEvent[] = await ac.events(id);
+        const types = events.map((e) => e.type);
+        for (const type of ["user-message", "session-started", "turn-started", "file-change", "usage", "turn-complete"]) {
+          assert.ok(types.includes(type as ThreadEvent["type"]), `the log should hold a ${type} event: ${types.join(", ")}`);
+        }
+        assert.ok(posted.some((m) => m.type === "appendEvents"), "the sidebar should be sent new events as they happen");
+
+        // A command waits for the user's answer.
+        await ac.receive({ type: "sendMessage", id, text: "Now run the checks" });
+        state = await waitFor(ac, (s) => thread(s, name)?.status === "awaiting-approval", (s) => thread(s, name));
+        assert.match(thread(state, name)!.note ?? "", /^Wants to run /);
+        events = await ac.events(id);
+        const ask = events.filter((e) => e.type === "approval-request").at(-1);
+        assert.ok(ask && ask.type === "approval-request");
+        await ac.receive({ type: "respondApproval", id, requestId: ask.payload.requestId, decision: "allow" });
+        state = await waitFor(ac, (s) => thread(s, name)?.status === "idle", (s) => thread(s, name));
+        events = await ac.events(id);
+        assert.ok(events.some((e) => e.type === "approval-decision" && e.payload.decision === "allow"));
+        assert.ok(events.some((e) => e.type === "tool-call" && e.payload.status === "completed"));
+
+        // Review shows the change, and a squash merge lands it on main as one commit.
+        posted.length = 0;
+        await ac.receive({ type: "loadDiff", id });
+        const diff = posted.find((m) => m.type === "diff");
+        assert.ok(diff && diff.type === "diff");
+        assert.deepEqual(
+          diff.diff?.files.map((f) => f.path),
+          ["feature.txt"],
+          diff.error ?? undefined,
+        );
+
+        await ac.receive({
+          type: "mergeThread",
+          id,
+          strategy: "squash",
+          message: "Add feature.txt",
+          removeWorktree: true,
+          deleteBranch: true,
+          archive: false,
+        });
+        const result = posted.find((m) => m.type === "mergeResult");
+        assert.ok(result && result.type === "mergeResult", "a merge result should be sent");
+        assert.equal(result.result.ok, true, JSON.stringify(result.result));
+        assert.equal(readFileSync(path.join(repo(), "feature.txt"), "utf8").replace(/\r\n/g, "\n"), "hello\n");
+        state = await ac.snapshot();
+        const merged = thread(state, name)!;
+        assert.equal(merged.merged?.into, "main");
+        assert.equal(merged.worktreePath, null);
+        assert.ok(!existsSync(path.join(`${repo()}.worktrees`, id)), "the worktree folder should be gone");
+      } finally {
+        sub.dispose();
+      }
+    });
+
+    it("keeps a working agent through a refresh, and refuses to archive it mid-turn", async () => {
+      const ac = await api();
+      const name = "Codex takes its time";
+      await ac.receive({ type: "createThread", name, agent: "codex" });
+      const id = thread(await ac.snapshot(), name)!.id;
+      await ac.receive({ type: "sendMessage", id, text: "please wait" });
+      await waitFor(ac, (s) => thread(s, name)?.status === "running", (s) => thread(s, name));
+
+      await ac.receive({ type: "refresh" });
+      assert.equal(thread(await ac.snapshot(), name)?.status, "running", "a refresh should not stop the agent");
+
+      const errors: string[] = [];
+      const sub = ac.onDidPost((m) => {
+        if (m.type === "error") errors.push(m.message);
+      });
+      try {
+        await ac.receive({ type: "archiveThread", id });
+      } finally {
+        sub.dispose();
+      }
+      assert.match(errors.join(" "), /is working/);
+      assert.equal(thread(await ac.snapshot(), name)?.status, "running", "a refused archive should leave the turn alone");
+
+      await ac.receive({ type: "interruptTurn", id });
+      const state = await waitFor(ac, (s) => thread(s, name)?.status === "idle", (s) => thread(s, name));
+      assert.equal(thread(state, name)?.note, null);
+      await ac.receive({ type: "archiveThread", id });
+      assert.equal(thread(await ac.snapshot(), name)?.status, "archived");
+    });
   });
 });

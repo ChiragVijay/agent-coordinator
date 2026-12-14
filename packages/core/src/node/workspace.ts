@@ -1,5 +1,8 @@
-import { randomUUID } from "node:crypto";
+import * as path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
 import { SCHEMA_VERSION, type Project, type StorageMode } from "../schema";
+import { TurnLeases } from "./lease";
 import { Git } from "./git";
 import { MemoryService } from "./memoryService";
 import { FileStore } from "./store";
@@ -26,6 +29,8 @@ export async function openWorkspace(opts: {
   /** Where new worktrees go. Defaults to a folder next to the repository (see `worktreeRoot`). */
   worktreeRoot?: string | undefined;
   git?: Git;
+  /** Identifies this VS Code window in turn leases; one id per window keeps them straight. */
+  window?: string;
 }): Promise<Workspace> {
   const store = new FileStore(opts.root, opts.mode);
   await store.ensureLayout();
@@ -50,8 +55,38 @@ export async function openWorkspace(opts: {
         repoRoot: opts.repoRoot,
         worktreeRoot: opts.worktreeRoot ?? worktreeRoot(opts.repoRoot),
         git: opts.git ?? new Git(),
+        leases: new TurnLeases(path.join(opts.root, "live"), opts.window ? { window: opts.window } : {}),
       })
     : null;
   await threads?.load();
   return { project, store, memory, threads };
+}
+
+/**
+ * The folder name, under the extension's global storage, of the project for a repository. It
+ * is keyed to the repository's main checkout, so every VS Code window on that repository (its
+ * root, a subfolder, a linked worktree, a .code-workspace file) opens the same project and sees
+ * the same threads. The readable part is the folder's name; the hash keeps two repos that share
+ * a name apart. Windows paths are compared without case, as the file system does.
+ */
+export async function projectFolderName(mainRoot: string, platform: NodeJS.Platform = process.platform): Promise<string> {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  let full = p.resolve(mainRoot);
+  if (platform === process.platform) {
+    try {
+      full = await fs.realpath(full);
+    } catch {
+      // Not on disk (tests, a removed folder): the resolved path still names it.
+    }
+  }
+  const normalized = platform === "win32" ? full.replace(/\//g, "\\").toLowerCase() : full;
+  const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 12);
+  const slug =
+    p
+      .basename(full)
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^[-.]+|-+$/g, "")
+      .slice(0, 40) || "project";
+  return `${slug}-${hash}`;
 }
