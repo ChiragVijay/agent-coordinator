@@ -94,11 +94,30 @@ export async function mergePreflight(git: Git, repoRoot: string, thread: Thread)
     detail: dirty || ahead > 0 ? null : `The thread has no changes that ${base} does not already have.`,
   });
 
+  // What the merge would bring in: the branch plus anything not yet committed in the worktree,
+  // checked as a throwaway commit so nothing is committed before the checks pass.
+  let rev: string | null = branchOk ? thread.branch : null;
+  if (rev && dirty && thread.worktreePath) rev = await git.snapshotCommit(thread.worktreePath).catch(() => rev);
+
+  if (rev) {
+    const added = await git.addedFiles(repoRoot, base, rev).catch(() => []);
+    const inTheWay = added.length ? await git.untrackedAmong(repoRoot, added).catch(() => []) : [];
+    checks.push({
+      label: "No untracked files in the way",
+      ok: inTheWay.length === 0,
+      detail: inTheWay.length
+        ? `The main folder has ${inTheWay.length === 1 ? "an untracked file" : "untracked files"} the merge would overwrite: ${inTheWay
+            .slice(0, 5)
+            .join(", ")}${inTheWay.length > 5 ? ` and ${inTheWay.length - 5} more` : ""}. Move or delete ${inTheWay.length === 1 ? "it" : "them"}, then merge.`
+        : null,
+    });
+  }
+
   const blocking = checks.find((c) => !c.ok) ?? null;
 
   let conflicts: string[] = [];
-  if (branchOk && thread.branch) {
-    const found = await git.mergeConflicts(repoRoot, base, thread.branch);
+  if (rev) {
+    const found = await git.mergeConflicts(repoRoot, base, rev);
     conflicts = found ?? [];
     checks.push({
       label: `No conflicts with ${base}`,
@@ -108,9 +127,7 @@ export async function mergePreflight(git: Git, repoRoot: string, thread: Thread)
           ? "This git version cannot check ahead of time; the merge stops cleanly if there are conflicts."
           : conflicts.length
             ? `${count(conflicts.length, "file")} conflict: ${conflicts.slice(0, 5).join(", ")}`
-            : dirty
-              ? "Checked against the last commit. Uncommitted edits are checked again when you merge."
-              : null,
+            : null,
     });
   }
   return { checks, blocking, conflicts, dirty };

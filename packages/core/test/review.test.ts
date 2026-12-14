@@ -108,6 +108,51 @@ describe("merge", () => {
     expect(existsSync(wt)).toBe(true);
   });
 
+  it("finds conflicts in uncommitted work before committing any of it", async () => {
+    const { repo, threads, t, wt } = await setup();
+    // The thread's edit is not committed; main changes the same line.
+    writeFileSync(path.join(wt, "README.md"), "# thread\n");
+    writeFileSync(path.join(wt, "new.txt"), "new\n");
+    writeFileSync(path.join(repo, "README.md"), "# main\n");
+    git(repo, "commit", "-qam", "main readme");
+    const tip = git(wt, "rev-parse", "HEAD").trim();
+
+    const pre = await mergePreflight(new Git(), repo, threads.get(t.id));
+    expect(pre.conflicts).toEqual(["README.md"]);
+    const { result } = await threads.merge(t.id, opts);
+    expect(result).toMatchObject({ ok: false, conflicts: ["README.md"] });
+    // Nothing was committed: the branch is where it was and the edits are still loose.
+    expect(git(wt, "rev-parse", "HEAD").trim()).toBe(tip);
+    expect(git(wt, "status", "--porcelain").split("\n").filter(Boolean).sort()).toEqual([" M README.md", "?? new.txt"]);
+    expect(git(wt, "diff", "--cached", "--name-only").trim()).toBe("");
+  });
+
+  it("names untracked files in the main folder that the merge would overwrite", async () => {
+    const { repo, threads, t, wt } = await setup();
+    mkdirSync(path.join(wt, "config"));
+    writeFileSync(path.join(wt, "config", "local.json"), "{}\n");
+    writeFileSync(path.join(wt, "kept.txt"), "thread\n");
+    git(wt, "add", ".");
+    git(wt, "commit", "-qm", "config");
+    // Not committed yet either: found from the worktree too.
+    writeFileSync(path.join(wt, "notes draft.md"), "thread\n");
+    mkdirSync(path.join(repo, "config"));
+    writeFileSync(path.join(repo, "config", "local.json"), "mine\n");
+    writeFileSync(path.join(repo, "notes draft.md"), "mine\n");
+
+    const pre = await mergePreflight(new Git(), repo, threads.get(t.id));
+    const check = pre.checks.find((c) => c.label === "No untracked files in the way");
+    expect(check?.ok).toBe(false);
+    expect(check?.detail).toContain("config/local.json");
+    expect(check?.detail).toContain("notes draft.md");
+    expect(check?.detail).not.toContain("kept.txt");
+    const { result } = await threads.merge(t.id, opts);
+    expect(result.ok).toBe(false);
+    expect(readFileSync(path.join(repo, "config", "local.json"), "utf8")).toBe("mine\n");
+    // Nothing was committed on the thread either.
+    expect(git(wt, "status", "--porcelain")).toContain("notes draft.md");
+  });
+
   it("refuses when main has uncommitted changes or is not checked out", async () => {
     const { repo, threads, t, wt } = await setup();
     writeFileSync(path.join(wt, "x.txt"), "x\n");

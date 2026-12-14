@@ -27,7 +27,18 @@ function group(events: readonly ThreadEvent[]): Item[] {
 }
 
 /** Approval requests that are still waiting: no decision yet and the turn has not ended since. */
-export function Timeline({ thread, events, live }: { thread: Thread; events: readonly ThreadEvent[]; live: Live | undefined }) {
+export function Timeline({
+  thread,
+  events,
+  live,
+  elsewhere = false,
+}: {
+  thread: Thread;
+  events: readonly ThreadEvent[];
+  live: Live | undefined;
+  /** Another VS Code window is running this turn; its approvals are answered there. */
+  elsewhere?: boolean;
+}) {
   const pending = new Set(thread.pendingApprovals);
   const decisions = new Map<string, Ev<"approval-decision">>();
   for (const e of events) if (e.type === "approval-decision") decisions.set(e.payload.requestId, e);
@@ -56,7 +67,7 @@ export function Timeline({ thread, events, live }: { thread: Thread; events: rea
             );
           case "approval-request":
             return pending.has(e.payload.requestId) ? (
-              <ApprovalCard key={i} thread={thread} event={e} />
+              <ApprovalCard key={i} thread={thread} event={e} elsewhere={elsewhere} />
             ) : (
               <Decided key={i} event={e} decision={decisions.get(e.payload.requestId)} />
             );
@@ -173,7 +184,7 @@ function StepStatus({ status, exitCode }: { status: string; exitCode: number | n
   return <span className={status === "failed" ? "pill pill-err" : "pill"}>{status}</span>;
 }
 
-function ApprovalCard({ thread, event: e }: { thread: Thread; event: Ev<"approval-request"> }) {
+function ApprovalCard({ thread, event: e, elsewhere }: { thread: Thread; event: Ev<"approval-request">; elsewhere: boolean }) {
   const [always, setAlways] = useState(false);
   const command = e.payload.kind === "command";
   const answer = (decision: "allow" | "allow-always" | "deny") =>
@@ -183,7 +194,7 @@ function ApprovalCard({ thread, event: e }: { thread: Thread; event: Ev<"approva
       className="approval"
       aria-label="Approval needed"
       onKeyDown={(ev) => {
-        if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) answer(always ? "allow-always" : "allow");
+        if (!elsewhere && ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) answer(always ? "allow-always" : "allow");
       }}
     >
       <div className="approval-title">
@@ -198,6 +209,28 @@ function ApprovalCard({ thread, event: e }: { thread: Thread; event: Ev<"approva
           {e.payload.reason}
         </p>
       )}
+      {elsewhere ? (
+        <p className="small muted">Waiting for an answer in the other VS Code window running this thread.</p>
+      ) : (
+        <ApprovalButtons command={command} always={always} setAlways={setAlways} answer={answer} />
+      )}
+    </section>
+  );
+}
+
+function ApprovalButtons({
+  command,
+  always,
+  setAlways,
+  answer,
+}: {
+  command: boolean;
+  always: boolean;
+  setAlways: (v: boolean) => void;
+  answer: (decision: "allow" | "allow-always" | "deny") => void;
+}) {
+  return (
+    <>
       {command && (
         <label className="check small">
           <input type="checkbox" checked={always} onChange={(ev) => setAlways(ev.target.checked)} />
@@ -215,7 +248,7 @@ function ApprovalCard({ thread, event: e }: { thread: Thread; event: Ev<"approva
         </button>
         <span className="muted small">Ctrl/⌘ Enter allows</span>
       </div>
-    </section>
+    </>
   );
 }
 

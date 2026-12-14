@@ -1,5 +1,6 @@
 import * as assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import type { AppState, HostMessage, ThreadEvent } from "@agent-coordinator/core";
@@ -83,6 +84,62 @@ describe("Agent Coordinator in VS Code", () => {
     } finally {
       await config.update("worktreesFolder", undefined, vscode.ConfigurationTarget.WorkspaceFolder);
     }
+  });
+
+  it("keeps one project per repository, shared by every window on it", async () => {
+    const state = await waitFor(await api(), (s) => s.project !== null);
+    const root = state.project!.root;
+    // Under the extension's global storage, named for the repository, not for this window.
+    assert.equal(path.basename(path.dirname(root)), "projects");
+    assert.match(path.basename(root), /^sample-app-[0-9a-f]{12}$/);
+  });
+
+  it("shows a turn another window is running, and leaves it to that window", async () => {
+    const ac = await api();
+    const name = "Busy in another window";
+    await ac.receive({ type: "createThread", name, agent: "codex" });
+    let state = await ac.snapshot();
+    const root = state.project!.root;
+    const id = state.threads.find((t) => t.name === name)!.id;
+    const log = path.join(root, "threads", `${id}.jsonl`);
+    const line = (type: string, payload: unknown) =>
+      `${JSON.stringify({ v: 1, ts: new Date().toISOString(), threadId: id, type, payload })}\n`;
+
+    // Another window takes the thread's lease and starts a turn on it.
+    mkdirSync(path.join(root, "live"), { recursive: true });
+    const lease = path.join(root, "live", `${id}.json`);
+    writeFileSync(lease, JSON.stringify({ pid: process.pid, host: os.hostname(), window: "another-window", at: new Date().toISOString() }));
+    appendFileSync(log, line("turn-started", { turnId: "elsewhere-1" }));
+    // Reopening the project here must not mark that turn interrupted.
+    await ac.receive({ type: "refresh" });
+    state = await waitFor(ac, (s) => s.elsewhere.includes(id), (s) => s.elsewhere);
+    assert.equal(state.threads.find((t) => t.id === id)?.status, "running");
+
+    const errors: string[] = [];
+    const sub = ac.onDidPost((m) => {
+      if (m.type === "error") errors.push(m.message);
+    });
+    try {
+      await ac.receive({ type: "interruptTurn", id });
+      await ac.receive({ type: "archiveThread", id });
+    } finally {
+      sub.dispose();
+    }
+    assert.ok(errors.some((e) => /another VS Code window/.test(e)), `expected a refusal: ${errors.join(" | ")}`);
+    assert.ok(!(await ac.events(id)).some((e) => e.type === "turn-complete"), "this window should not end the other's turn");
+
+    // The other window finishes; this one picks that up without a reload.
+    appendFileSync(log, line("agent-message", { itemId: "m1", text: "Done over there" }));
+    appendFileSync(log, line("turn-complete", { turnId: "elsewhere-1", status: "completed", error: null }));
+    rmSync(lease, { force: true });
+    state = await waitFor(
+      ac,
+      (s) => s.threads.find((t) => t.id === id)?.status === "idle" && !s.elsewhere.includes(id),
+      (s) => s.threads.find((t) => t.id === id),
+    );
+    const events = await ac.events(id);
+    assert.ok(events.some((e) => e.type === "agent-message" && e.payload.text === "Done over there"));
+    assert.ok(!events.some((e) => e.type === "turn-complete" && e.payload.status === "interrupted"));
   });
 
   describe("with Codex", () => {

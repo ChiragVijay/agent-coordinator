@@ -82,6 +82,7 @@ const state: AppState = {
     measuredAt: min(5),
   },
   worktreeSettings: { cleanup: "onMerge", idleDays: 7, deleteMergedBranches: true },
+  elsewhere: [],
   summaries: { "event-log-store": "- Append and fsync done; restart test next" },
   memory: {
     preamble: "# Project memory",

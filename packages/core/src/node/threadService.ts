@@ -5,6 +5,7 @@ import type { MergeResult } from "../protocol";
 import type { AgentId, MergeStrategy, Thread, ThreadEvent } from "../schema";
 import { exists, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
+import { TurnLeases } from "./lease";
 import { count, mergePreflight } from "./review";
 import type { Store } from "./store";
 
@@ -43,15 +44,20 @@ export class ThreadService {
   readonly worktreeRoot: string;
   private readonly git: Git;
   private readonly now: () => Date;
+  /** Which window runs each thread's turn, shared by every window on this project. */
+  readonly leases: TurnLeases;
+  /** How much of each log this window has read: records, and bytes, to notice other windows' writes. */
+  private readonly seen = new Map<string, { count: number; size: number }>();
 
   constructor(
     private readonly store: Store,
-    opts: { repoRoot: string; worktreeRoot: string; git?: Git; now?: () => Date },
+    opts: { repoRoot: string; worktreeRoot: string; git?: Git; now?: () => Date; leases?: TurnLeases },
   ) {
     this.repoRoot = opts.repoRoot;
     this.worktreeRoot = opts.worktreeRoot;
     this.git = opts.git ?? new Git();
     this.now = opts.now ?? (() => new Date());
+    this.leases = opts.leases ?? new TurnLeases(path.join(store.root, "live"));
   }
 
   /**
@@ -60,7 +66,9 @@ export class ThreadService {
    */
   async load(): Promise<Thread[]> {
     const next = new Map<string, Thread>();
+    this.seen.clear();
     for (const id of await this.store.listThreadIds()) {
+      const size = await this.store.eventsSize(id);
       const { records } = await this.store.readEvents(id);
       const replayed = replay(records);
       const snapshot = await this.store.readThread(id);
@@ -68,19 +76,73 @@ export class ThreadService {
       if (!thread) continue;
       if (replayed && JSON.stringify(replayed) !== JSON.stringify(snapshot)) await this.store.saveThread(replayed);
       next.set(id, thread);
+      this.seen.set(id, { count: records.length, size });
     }
     this.threads = next;
-    // A turn cannot survive VS Code closing: its agent process went with it.
-    for (const t of this.list()) {
-      if (!hasTurnInProgress(t)) continue;
-      await this.record(t.id, [
-        {
-          type: "turn-complete",
-          payload: { turnId: null, status: "interrupted", error: "VS Code closed while this turn was running." },
-        },
-      ]);
-    }
+    // A turn cannot outlive the window running it: its agent process went with it. A turn that
+    // another open window is running is that window's, and stays as it is.
+    await this.settleOrphans("VS Code closed while this turn was running.");
     return this.list();
+  }
+
+  /**
+   * Marks interrupted every turn that no live window is running: not this one, and no other
+   * window holds its lease. Returns the threads it settled. Run on load, and again whenever a
+   * turn another window was running may have lost its window.
+   */
+  async settleOrphans(reason = "The VS Code window running this turn closed."): Promise<string[]> {
+    const settled: string[] = [];
+    for (const t of this.list()) {
+      if (!hasTurnInProgress(t) || this.leases.holds(t.id)) continue;
+      if (await this.leases.elsewhere(t.id)) continue;
+      const done = await this.serial(t.id, async () => {
+        // Look again inside the queue: the turn may have finished, or this window taken it, meanwhile.
+        if (this.seen.has(t.id)) await this.catchUp(t.id);
+        const now = this.threads.get(t.id);
+        if (!now || !hasTurnInProgress(now) || this.leases.holds(t.id)) return false;
+        await this.commitAll(t.id, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
+        return true;
+      });
+      if (done) settled.push(t.id);
+    }
+    return settled;
+  }
+
+  /**
+   * Reads what other windows added to the thread's log since this window last looked, and
+   * returns those events. A thread created in another window is picked up the same way.
+   */
+  sync(id: string): Promise<ThreadEvent[]> {
+    return this.serial(id, () => this.catchUp(id));
+  }
+
+  /** Picks up threads that other windows created since the last look. Returns their ids. */
+  async syncNew(): Promise<string[]> {
+    const found: string[] = [];
+    for (const id of await this.store.listThreadIds()) {
+      if (this.threads.has(id)) continue;
+      if ((await this.sync(id)).length) found.push(id);
+    }
+    return found;
+  }
+
+  /** The other window running this thread's turn, when it is one. */
+  async runningElsewhere(id: string): Promise<boolean> {
+    const t = this.threads.get(id);
+    if (!t || !hasTurnInProgress(t)) return false;
+    return (await this.leases.elsewhere(id)) !== null;
+  }
+
+  private async catchUp(id: string): Promise<ThreadEvent[]> {
+    const size = await this.store.eventsSize(id);
+    const seen = this.seen.get(id) ?? { count: 0, size: 0 };
+    if (size === seen.size) return [];
+    const { records } = await this.store.readEvents(id);
+    const fresh = records.slice(seen.count);
+    const thread = replay(records);
+    if (thread) this.threads.set(id, thread);
+    this.seen.set(id, { count: records.length, size });
+    return thread ? fresh : [];
   }
 
   list(): Thread[] {
@@ -418,6 +480,8 @@ export class ThreadService {
   }
 
   private async commitAll(id: string, events: NewEvent[]): Promise<{ thread: Thread; events: ThreadEvent[] }> {
+    // Another window may have written to this log: build on what is there, not on an old copy.
+    if (this.seen.has(id)) await this.catchUp(id);
     let thread = this.threads.get(id) ?? null;
     const written: ThreadEvent[] = [];
     for (const e of events) {
@@ -429,6 +493,8 @@ export class ThreadService {
     if (!thread) throw new ThreadError("Thread state could not be rebuilt.");
     await this.store.saveThread(thread);
     this.threads.set(id, thread);
+    const before = this.seen.get(id)?.count ?? 0;
+    this.seen.set(id, { count: before + written.length, size: await this.store.eventsSize(id) });
     return { thread, events: written };
   }
 

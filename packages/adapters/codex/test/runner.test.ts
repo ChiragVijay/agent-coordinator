@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ThreadEvent } from "@agent-coordinator/core";
-import { AgentRunner, openWorkspace } from "@agent-coordinator/core/node";
+import { AgentRunner, openWorkspace, TurnLeases } from "@agent-coordinator/core/node";
 import { CodexAdapter } from "../src/index";
 import { fakeCodex, tempDir } from "./helpers";
 
@@ -19,7 +19,8 @@ async function setup() {
   git(repo, "add", ".");
   git(repo, "commit", "-qm", "init");
   const worktrees = tempDir("ac-trees-");
-  const ws = await openWorkspace({ root: tempDir("ac-store-"), mode: "extension", name: "app", repoRoot: repo, worktreeRoot: worktrees });
+  const root = tempDir("ac-store-");
+  const ws = await openWorkspace({ root, mode: "extension", name: "app", repoRoot: repo, worktreeRoot: worktrees });
   const threads = ws.threads!;
   const bin = fakeCodex();
   const stored: ThreadEvent[] = [];
@@ -41,7 +42,7 @@ async function setup() {
   );
   const until = (id: string, test: (t: ReturnType<typeof threads.get>) => boolean) =>
     test(threads.get(id)) ? Promise.resolve() : new Promise<void>((resolve) => waiters.push({ test, resolve }));
-  return { repo, threads, runner, stored, until };
+  return { repo, root, threads, runner, stored, until };
 }
 
 describe("a Codex thread end to end", () => {
@@ -159,6 +160,33 @@ describe("a Codex thread end to end", () => {
       await runner.send(t.id, "hello");
       await until(t.id, (x) => x.status === "idle" && x.usage !== null);
       expect(existsSync(threads.get(t.id).worktreePath!)).toBe(true);
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it("leaves a thread alone while another VS Code window runs its turn", async () => {
+    const { root, threads, runner, until } = await setup();
+    try {
+      const t = await threads.create({ name: "Two windows", agent: "codex" });
+      const other = new TurnLeases(path.join(root, "live"), { window: "other-window" });
+      expect(await other.acquire(t.id)).toBeNull();
+
+      await expect(runner.send(t.id, "hello")).rejects.toThrow(/another VS Code window/);
+      await expect(runner.interrupt(t.id)).rejects.toThrow(/Stop it there/);
+      await expect(runner.respond(t.id, "req-1", "allow")).rejects.toThrow(/Answer it there/);
+      const { records } = await threads.events(t.id);
+      expect(records.map((e) => e.type)).toEqual(["thread-created"]);
+      expect(runner.isBusy(t.id)).toBe(false);
+
+      // Once that window is done, this one can run the next turn, and holds it while it runs.
+      await other.release(t.id);
+      await runner.send(t.id, "wait for me");
+      expect(await other.elsewhere(t.id)).toMatchObject({ pid: process.pid });
+      expect(await other.acquire(t.id)).not.toBeNull();
+      await runner.interrupt(t.id);
+      await until(t.id, (x) => x.status === "idle");
+      await expect.poll(() => other.elsewhere(t.id)).toBeNull();
     } finally {
       await runner.dispose();
     }

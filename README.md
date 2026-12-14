@@ -6,7 +6,7 @@ A VS Code extension that gives any repository a project coordinator: persistent 
 
 ## How state is stored
 
-Everything is plain text, behind one `Store` interface (`packages/core/src/node/store.ts`). The setting `agentCoordinator.storage` picks the root: VS Code's per-workspace extension storage (default, private), or `.coordinator/` in the repo (memory travels with the code; event logs are git-ignored).
+Everything is plain text, behind one `Store` interface (`packages/core/src/node/store.ts`). The setting `agentCoordinator.storage` picks the root: a folder for the repository in VS Code's extension storage (default, private), or `.coordinator/` in the repo (memory travels with the code; event logs are git-ignored). Either way the project belongs to the repository's main checkout, so every VS Code window on the repository, including one opened on a subfolder or a worktree, sees the same threads. A window running a thread's turn holds a lease in `live/`; the others show that thread as running in another window and leave it alone.
 
 ```
 project.json             id, name, storage mode, schema version
@@ -17,6 +17,7 @@ threads/<id>.jsonl       append-only event log, the source of truth for a thread
 threads/<id>.json        snapshot rebuilt from the log
 threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
 handoffs/<id>.json       notes from one thread to another
+live/<id>.json           which window is running the thread's turn now (git-ignored)
 ```
 
 Worktrees live outside the store and outside the repository, in a folder next to it named after it, so they never show up in the repository's search or file watching:

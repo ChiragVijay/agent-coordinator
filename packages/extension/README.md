@@ -11,6 +11,7 @@
 - **Review and merge.** See the thread's diff, open any file in VS Code's diff editor, then squash or merge it into the branch it started from. Conflicts stop the merge before anything changes.
 - **Worktree housekeeping.** The sidebar shows how many worktrees exist and how much space they use. **Clean Up Worktrees…** lists merged, archived and long-idle ones; `agentCoordinator.worktrees.cleanup` can remove them after a merge or after some idle days.
 - **Safe cleanup.** Archiving removes a worktree only when it has no uncommitted changes; otherwise it is kept and the thread says why. Only Discard, after you confirm, deletes a worktree and its branch.
+- **Many windows, one project.** Every VS Code window on the same repository (a subfolder or a thread's worktree included) shows the same threads. A thread working in one window shows as running in the others, which leave it to that window.
 - **Two storage modes.** Private extension storage by default, or `.coordinator/` in the repo so memory travels with the code (event logs stay git-ignored). Switch with **Agent Coordinator: Switch Memory Storage**.
 
 ## Coming next

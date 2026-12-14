@@ -8,6 +8,8 @@
 - Token use per thread: context used, this turn and the whole thread.
 - Worktree usage in the thread list, a Clean Up Worktrees page, limits on worktree count and size, and an optional automatic cleanup after merge or idle days.
 - An "Agent Coordinator" output channel (**Agent Coordinator: Show Logs**).
+- Every VS Code window on one repository, including one on a subfolder or a worktree, shares one project. A thread working in one window shows as running in the others, which leave it alone. The project moves from per-workspace storage to a folder per repository; it is copied over the first time.
+- Merge checks uncommitted work for conflicts before committing any of it, and names untracked files in the main folder that would block the merge.
 
 ## 0.1.0
 

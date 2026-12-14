@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { copyFile, rm } from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 
 export class GitError extends Error {
@@ -25,7 +28,11 @@ export class Git {
   }
 
   /** Runs git and reports how it exited instead of throwing, for commands where exit 1 is an answer. */
-  exec(cwd: string, args: readonly string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  exec(
+    cwd: string,
+    args: readonly string[],
+    env: Record<string, string> = {},
+  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
       execFile(
         this.gitPath,
@@ -34,7 +41,7 @@ export class Git {
           cwd,
           maxBuffer: 64 * 1024 * 1024,
           windowsHide: true,
-          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true", GIT_MERGE_AUTOEDIT: "no" },
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true", GIT_MERGE_AUTOEDIT: "no", ...env },
         },
         (err, stdout, stderr) => {
           if (!err) return resolve({ code: 0, stdout, stderr });
@@ -181,6 +188,59 @@ export class Git {
     if (r.code !== 1) return null;
     // First line is the tree id; the conflicted paths follow, one per line.
     return [...new Set(r.stdout.split("\n").slice(1).map((l) => l.trim()).filter(Boolean))];
+  }
+
+  /**
+   * A commit of everything in the worktree, uncommitted and new files included, made without
+   * touching the worktree, its index or its branch (through a throwaway index). Nothing points at
+   * it, so git drops it in time. Used to check a merge before committing anything.
+   */
+  async snapshotCommit(cwd: string): Promise<string> {
+    const index = path.join(os.tmpdir(), `ac-index-${process.pid}-${randomUUID()}`);
+    // The commit is only looked at, never kept, so it needs no real author.
+    const env = {
+      GIT_INDEX_FILE: index,
+      GIT_AUTHOR_NAME: "Agent Coordinator",
+      GIT_AUTHOR_EMAIL: "agent-coordinator@localhost",
+      GIT_COMMITTER_NAME: "Agent Coordinator",
+      GIT_COMMITTER_EMAIL: "agent-coordinator@localhost",
+    };
+    const step = async (args: string[]) => {
+      const r = await this.exec(cwd, args, env);
+      if (r.code !== 0) throw new GitError(args, r.stderr || r.stdout, r.code);
+      return r.stdout.trim();
+    };
+    try {
+      // Start from a copy of the real index, whose file timestamps spare re-reading every file.
+      const real = path.resolve(cwd, (await this.run(cwd, ["rev-parse", "--git-path", "index"])).trim());
+      const copied = await copyFile(real, index).then(
+        () => true,
+        () => false,
+      );
+      if (!copied) await step(["read-tree", "HEAD"]);
+      await step(["add", "-A"]);
+      const tree = await step(["write-tree"]);
+      return await step(["commit-tree", tree, "-p", "HEAD", "-m", "Merge preview"]);
+    } finally {
+      await rm(index, { force: true }).catch(() => undefined);
+    }
+  }
+
+  /** The files `rev` adds since it forked from `base` (renames count as added at their new path). */
+  async addedFiles(cwd: string, base: string, rev: string): Promise<string[]> {
+    const out = await this.run(cwd, ["-c", "core.quotepath=off", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", `${base}...${rev}`]);
+    return out.split("\0").filter(Boolean);
+  }
+
+  /** Which of `files` sit in the checkout untracked (and not ignored), where a merge would refuse to overwrite them. */
+  async untrackedAmong(cwd: string, files: readonly string[]): Promise<string[]> {
+    const found: string[] = [];
+    for (let i = 0; i < files.length; i += 200) {
+      const chunk = files.slice(i, i + 200);
+      const out = await this.run(cwd, ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", ...chunk]);
+      found.push(...out.split("\0").filter(Boolean));
+    }
+    return found;
   }
 
   /** The contents of `path` at `rev`, or null when the file does not exist there. */

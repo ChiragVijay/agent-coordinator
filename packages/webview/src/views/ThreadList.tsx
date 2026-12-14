@@ -127,6 +127,7 @@ function Group({ label, threads }: { label: string; threads: Thread[] }) {
 function Row({ thread: t }: { thread: Thread }) {
   const openThread = useStore((s) => s.openThread);
   const stats = useStore((s) => s.app?.stats[t.id]);
+  const elsewhere = useStore((s) => s.app?.elsewhere.includes(t.id) ?? false);
   return (
     <button type="button" className="thread-row" onClick={() => openThread(t.id)}>
       <span className="ring-slot">
@@ -135,11 +136,11 @@ function Row({ thread: t }: { thread: Thread }) {
       <span className="grow col">
         <span className="row-top">
           <span className="name">{t.name}</span>
-          {t.status === "awaiting-approval" && <span className="pill pill-wait">Approve</span>}
+          {t.status === "awaiting-approval" && !elsewhere && <span className="pill pill-wait">Approve</span>}
           <span className="mono muted small">{ago(t.updatedAt)}</span>
         </span>
         <span className="sub">
-          {agentLabel(t.agent)} · {subtitle(t, stats)}
+          {agentLabel(t.agent)} · {elsewhere ? "Running in another window" : subtitle(t, stats)}
         </span>
       </span>
     </button>

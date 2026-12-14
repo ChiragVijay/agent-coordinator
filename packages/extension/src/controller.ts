@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
@@ -31,6 +32,7 @@ import {
   Git,
   mergePreflight,
   openWorkspace,
+  projectFolderName,
   threadDiff,
   worktreeRoot,
   type ThreadService,
@@ -44,6 +46,9 @@ const GB = 1024 ** 3;
 const HOUR = 60 * 60 * 1000;
 /** The note on a turn whose agent was stopped because the project was opened again. */
 const RELOAD_REASON = "The agent was stopped when the project was reloaded.";
+
+/** How often a window looks at threads another window is running, besides watching their logs. */
+const ELSEWHERE_POLL_MS = 5000;
 
 /** Copilot CLI runs through ACP, which arrives in M4. */
 const COPILOT_STATUS: AgentStatus = {
@@ -100,6 +105,15 @@ export class Controller implements vscode.Disposable {
   private measureTimer: NodeJS.Timeout | undefined;
   private cleanupTimer: NodeJS.Timeout | undefined;
   private readonly postListeners = new Set<(m: HostMessage) => void>();
+  /** This window's id in turn leases. Every window on a repository shares its project. */
+  private readonly windowId = randomUUID();
+  private logWatcher: vscode.FileSystemWatcher | undefined;
+  private syncTimer: NodeJS.Timeout | undefined;
+  private elsewherePoll: NodeJS.Timeout | undefined;
+  private syncing: Promise<void> | null = null;
+  private syncAgain = false;
+  /** Threads whose turn another window is running, as last read. */
+  private elsewhere = new Set<string>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -122,6 +136,10 @@ export class Controller implements vscode.Disposable {
         }
       }),
       vscode.workspace.onDidChangeWorkspaceFolders(() => void this.reload()),
+      // Coming back to this window: pick up what the other windows did meanwhile.
+      vscode.window.onDidChangeWindowState((e) => {
+        if (e.focused) this.scheduleSync(0);
+      }),
     );
     this.cleanupTimer = setInterval(() => void this.autoCleanup(), HOUR);
   }
@@ -145,6 +163,9 @@ export class Controller implements vscode.Disposable {
   private async load(): Promise<void> {
     this.watcher?.dispose();
     this.watcher = undefined;
+    this.logWatcher?.dispose();
+    this.logWatcher = undefined;
+    this.elsewhere.clear();
     const previous = this.ws;
     const previousKey = this.wsKey;
     const runner = this.runner;
@@ -173,20 +194,24 @@ export class Controller implements vscode.Disposable {
     }
     const dir = folder.uri.fsPath;
     const git = (this.git ??= new Git(await gitPath()));
-    const repoRoot = await git.repoRoot(dir);
+    // One project per repository, whichever folder of it this window opened: a subfolder or a
+    // linked worktree opens the main checkout's project, so every window sees the same threads.
+    const top = await git.repoRoot(dir);
+    const repoRoot = top ? await git.mainRoot(top) : null;
     this.repo = repoRoot
       ? { ok: true, root: repoRoot, branch: await git.currentBranch(repoRoot).catch(() => "(no commits)") }
       : { ok: false, reason: "This folder is not a git repository. Memory works; threads need git for their worktrees." };
 
     const config = settings(folder);
     const mode: StorageMode = config.get<string>("storage") === "repo" ? "repo" : "extension";
-    const root = this.storageRoot(mode, dir);
+    const root = await this.storageRoot(mode, repoRoot ?? dir, repoRoot !== null);
     if (!root) {
       this.repo = { ok: false, reason: "VS Code gave this workspace no storage folder." };
       return;
     }
+    await this.adoptWorkspaceStore(mode, root);
     const worktrees = repoRoot
-      ? worktreeRoot(await git.mainRoot(repoRoot), config.get<string>("worktreesFolder") ?? "", os.homedir())
+      ? worktreeRoot(repoRoot, config.get<string>("worktreesFolder") ?? "", os.homedir())
       : undefined;
     const key = JSON.stringify([root, mode, repoRoot, worktrees]);
     if (runner?.hasSessions() && previous?.threads && key === previousKey) {
@@ -198,6 +223,7 @@ export class Controller implements vscode.Disposable {
       this.runner = runner;
       keep();
       this.watchMemory(this.ws.store.memoryFile);
+      this.watchLogs(root);
       return;
     }
     // Agents run inside the old project's worktrees; they stop (and say why) before it closes.
@@ -205,9 +231,18 @@ export class Controller implements vscode.Disposable {
     this.stats.clear();
     this.sizes.clear();
     this.sizesAt = null;
-    this.ws = await openWorkspace({ root, mode, name: folder.name, repoRoot, worktreeRoot: worktrees, git });
+    this.ws = await openWorkspace({
+      root,
+      mode,
+      name: repoRoot ? path.basename(repoRoot) : folder.name,
+      repoRoot,
+      worktreeRoot: worktrees,
+      git,
+      window: this.windowId,
+    });
     this.wsKey = key;
     this.watchMemory(this.ws.store.memoryFile);
+    this.watchLogs(root);
     if (this.ws.threads) {
       const threads = this.ws.threads;
       this.runner = new AgentRunner(threads, (agent) => this.adapterFor(agent), {
@@ -220,6 +255,7 @@ export class Controller implements vscode.Disposable {
       void this.refreshStats(threads.list().map((t) => t.id));
       this.scheduleMeasure(0);
       void this.autoCleanup();
+      this.scheduleSync(0);
     }
     if (!this.agentsScannedAt && !this.scanning) void this.rescanAgents();
   }
@@ -361,9 +397,97 @@ export class Controller implements vscode.Disposable {
     return this.ws;
   }
 
-  private storageRoot(mode: StorageMode, folder: string): string | null {
+  /**
+   * Where the project lives. With a repository it is keyed to the main checkout (`folder`), so
+   * every window on the repository shares it: `.coordinator/` in the main checkout, or a folder
+   * for the repository under the extension's global storage. Without one, the folder's own.
+   */
+  private async storageRoot(mode: StorageMode, folder: string, isRepo: boolean): Promise<string | null> {
     if (mode === "repo") return path.join(folder, ".coordinator");
-    return this.context.storageUri?.fsPath ?? null;
+    if (!isRepo) return this.context.storageUri?.fsPath ?? null;
+    return path.join(this.context.globalStorageUri.fsPath, "projects", await projectFolderName(folder));
+  }
+
+  /**
+   * Earlier versions kept the extension-storage project in this workspace's own storage folder.
+   * The first time the shared folder is used, that project is copied into it, so nothing is lost.
+   */
+  private async adoptWorkspaceStore(mode: StorageMode, root: string): Promise<void> {
+    const old = this.context.storageUri?.fsPath;
+    if (mode !== "extension" || !old || path.resolve(old) === path.resolve(root)) return;
+    if (await exists(path.join(root, "project.json"))) return;
+    if (!(await exists(path.join(old, "project.json")))) return;
+    await copyStore(old, root);
+    this.log.info(`copied this workspace's project to ${root}, where every window on the repository finds it`);
+  }
+
+  /** Thread logs change when another window works on the project; pick those changes up. */
+  private watchLogs(root: string): void {
+    const pattern = new vscode.RelativePattern(vscode.Uri.file(path.join(root, "threads")), "*.jsonl");
+    this.logWatcher = vscode.workspace.createFileSystemWatcher(pattern);
+    const changed = () => this.scheduleSync(300);
+    this.logWatcher.onDidChange(changed);
+    this.logWatcher.onDidCreate(changed);
+  }
+
+  private scheduleSync(delay: number): void {
+    clearTimeout(this.syncTimer);
+    this.syncTimer = setTimeout(() => void this.syncOthers(), delay);
+  }
+
+  /** Reads what other windows wrote, one pass at a time. */
+  syncOthers(): Promise<void> {
+    if (this.syncing) {
+      this.syncAgain = true;
+      return this.syncing;
+    }
+    this.syncing = (async () => {
+      try {
+        do {
+          this.syncAgain = false;
+          await this.syncOnce();
+        } while (this.syncAgain);
+      } catch (err) {
+        this.log.warn(`could not read other windows' changes: ${String(err)}`);
+      } finally {
+        this.syncing = null;
+      }
+    })();
+    return this.syncing;
+  }
+
+  private async syncOnce(): Promise<void> {
+    await this.loading;
+    const threads = this.ws?.threads;
+    if (!threads) return;
+    const touched: string[] = [];
+    for (const t of threads.list()) {
+      const events = await threads.sync(t.id);
+      if (!events.length) continue;
+      touched.push(t.id);
+      this.post({ type: "appendEvents", threadId: t.id, events });
+      // This window's agent process has an older copy of the thread; start afresh next time.
+      await this.runner?.forget(t.id);
+    }
+    for (const id of await threads.syncNew()) touched.push(id);
+    // A window that was running a turn may have closed: its turn ends here as interrupted.
+    for (const id of await threads.settleOrphans()) {
+      touched.push(id);
+      const { records } = await threads.events(id);
+      this.post({ type: "appendEvents", threadId: id, events: records.slice(-1) });
+    }
+    const elsewhere = new Set(await runningElsewhere(threads));
+    const changed = touched.length > 0 || !sameSet(elsewhere, this.elsewhere);
+    this.elsewhere = elsewhere;
+    // Watching files misses some changes (network drives, some editors); look every few seconds
+    // while another window is at work.
+    clearTimeout(this.elsewherePoll);
+    if (elsewhere.size) this.elsewherePoll = setTimeout(() => this.scheduleSync(0), ELSEWHERE_POLL_MS);
+    if (touched.length) {
+      void this.refreshStats(touched);
+      this.scheduleMeasure(5000);
+    }
+    if (changed) this.schedulePush();
   }
 
   /** memory.md can be edited in any editor; refresh the view when it changes on disk. */
@@ -432,6 +556,7 @@ export class Controller implements vscode.Disposable {
         memory: EMPTY_MEMORY,
         stats: {},
         worktreeUsage: null,
+        elsewhere: [],
         ...agentState,
       };
     }
@@ -460,6 +585,7 @@ export class Controller implements vscode.Disposable {
       memory: await ws.memory.view(),
       stats: Object.fromEntries([...this.stats].filter(([id]) => ws.threads?.has(id))),
       worktreeUsage: ws.threads ? await this.worktreeUsage(ws.threads) : null,
+      elsewhere: ws.threads ? await runningElsewhere(ws.threads) : [],
       ...agentState,
     });
   }
@@ -716,7 +842,7 @@ export class Controller implements vscode.Disposable {
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder) throw new Error("No project is open.");
     const target: StorageMode = ws.store.mode === "extension" ? "repo" : "extension";
-    const targetRoot = this.storageRoot(target, folder.uri.fsPath);
+    const targetRoot = await this.storageRoot(target, this.repo.ok ? this.repo.root : folder.uri.fsPath, this.repo.ok);
     if (!targetRoot) throw new Error("VS Code gave this workspace no storage folder.");
     const label = target === "repo" ? "the repo (.coordinator/)" : "extension storage (outside the repo)";
     const choice = await vscode.window.showInformationMessage(
@@ -758,10 +884,23 @@ export class Controller implements vscode.Disposable {
     clearTimeout(this.pushTimer);
     clearTimeout(this.measureTimer);
     clearInterval(this.cleanupTimer);
+    clearTimeout(this.syncTimer);
+    clearTimeout(this.elsewherePoll);
     this.watcher?.dispose();
+    this.logWatcher?.dispose();
     for (const d of this.disposables) d.dispose();
     void this.runner?.dispose();
   }
+}
+
+async function runningElsewhere(threads: ThreadService): Promise<string[]> {
+  const ids: string[] = [];
+  for (const t of threads.list()) if (await threads.runningElsewhere(t.id)) ids.push(t.id);
+  return ids;
+}
+
+function sameSet(a: Set<string>, b: Set<string>): boolean {
+  return a.size === b.size && [...a].every((x) => b.has(x));
 }
 
 /** This folder's settings. Both settings are per folder, so they are always read for one. */

@@ -103,6 +103,8 @@ export const AppState = z.object({
   stats: z.record(z.string(), DiffStats),
   worktreeUsage: WorktreeUsage.nullable(),
   worktreeSettings: WorktreeSettings,
+  /** Threads whose turn another VS Code window on the same repository is running now. */
+  elsewhere: z.array(z.string()).default([]),
 });
 export type AppState = z.infer<typeof AppState>;
 

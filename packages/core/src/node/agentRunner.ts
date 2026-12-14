@@ -40,10 +40,32 @@ export class AgentRunner {
     this.busy.add(threadId);
     let started = false;
     try {
+      // One window runs a thread's turn at a time; the lease tells the others.
+      if (await this.threads.leases.acquire(threadId)) throw new ThreadError(ELSEWHERE);
       started = await this.sendNow(threadId, text);
     } finally {
-      if (!started) this.busy.delete(threadId);
+      if (!started) await this.free(threadId);
     }
+  }
+
+  /** The turn is over (or never started): let any window run the next one. */
+  private async free(threadId: string): Promise<void> {
+    this.busy.delete(threadId);
+    await this.threads.leases.release(threadId).catch(() => undefined);
+  }
+
+  /**
+   * Closes the thread's agent process when it is idle, without touching the thread. Used when
+   * another window ran a turn on the thread, so the next turn here starts from the agent's
+   * own record of that turn rather than from this process's older copy.
+   */
+  async forget(threadId: string): Promise<void> {
+    if (this.busy.has(threadId)) return;
+    const live = this.live.get(threadId);
+    if (!live) return;
+    this.live.delete(threadId);
+    const session = live.session ?? (await live.starting?.catch(() => null));
+    await session?.dispose().catch(() => undefined);
   }
 
   /** True once the agent has accepted the message and a turn is under way. */
@@ -87,6 +109,7 @@ export class AgentRunner {
   /** Passes the user's answer to the waiting agent and records it. */
   async respond(threadId: string, requestId: string, decision: ApprovalDecision): Promise<void> {
     const session = this.live.get(threadId)?.session;
+    if (!session && (await this.threads.leases.elsewhere(threadId))) throw new ThreadError(ELSEWHERE_ANSWER);
     if (!session || !session.respond(requestId, decision)) {
       throw new ThreadError("The agent is no longer waiting for that answer.");
     }
@@ -96,8 +119,9 @@ export class AgentRunner {
   async interrupt(threadId: string): Promise<void> {
     const session = this.live.get(threadId)?.session;
     if (!session) {
+      if (await this.threads.leases.elsewhere(threadId)) throw new ThreadError(ELSEWHERE_STOP);
       // Nothing is running, but the thread thinks so (the agent process died quietly): settle it.
-      this.busy.delete(threadId);
+      await this.free(threadId);
       const t = this.threads.get(threadId);
       if (t.status === "running" || t.status === "awaiting-approval") {
         await this.store(threadId, [
@@ -111,6 +135,7 @@ export class AgentRunner {
 
   /** Starts a fresh agent process for the thread, carrying on the agent's own session. */
   async restart(threadId: string): Promise<void> {
+    if (await this.threads.leases.elsewhere(threadId)) throw new ThreadError(ELSEWHERE_STOP);
     await this.stop(threadId, null);
     const ensured = await this.threads.ensureWorktree(threadId);
     if (ensured.events.length) this.hooks.changed(threadId, ensured.events);
@@ -128,20 +153,24 @@ export class AgentRunner {
   async stop(threadId: string, reason: string | null = null): Promise<void> {
     const live = this.live.get(threadId);
     this.live.delete(threadId);
-    this.busy.delete(threadId);
+    const ours = this.busy.has(threadId) || this.threads.leases.holds(threadId);
     if (live) {
       const session = live.session ?? (await live.starting?.catch(() => null));
       await session?.dispose().catch(() => undefined);
       this.hooks.activity(threadId, null);
     }
     const t = this.threads.has(threadId) ? this.threads.get(threadId) : null;
-    if (t && (t.status === "running" || t.status === "awaiting-approval")) {
+    // A turn another window is running is that window's to end.
+    const elsewhere = !ours && (await this.threads.leases.elsewhere(threadId).catch(() => null));
+    if (t && !elsewhere && (t.status === "running" || t.status === "awaiting-approval")) {
       await this.store(threadId, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
     }
+    await this.free(threadId);
   }
 
   async dispose(reason: string | null = null): Promise<void> {
     await Promise.all([...this.live.keys()].map((id) => this.stop(id, reason)));
+    while (this.writing.size) await Promise.all(this.writing);
   }
 
   private session(thread: Thread): Promise<AgentSession> {
@@ -174,7 +203,7 @@ export class AgentRunner {
           closed: () => {
             if (!current()) return;
             this.live.delete(id);
-            this.busy.delete(id);
+            void this.free(id);
             this.hooks.activity(id, null);
           },
         },
@@ -200,17 +229,30 @@ export class AgentRunner {
   }
 
   /** Stores events in order; reports a failure to store instead of throwing from a callback. */
-  private async store(threadId: string, events: NewEvent[]): Promise<void> {
+  /** Writes still under way; dispose waits for them so none lands after the project closes. */
+  private readonly writing = new Set<Promise<void>>();
+
+  private store(threadId: string, events: NewEvent[]): Promise<void> {
+    const write = this.storeNow(threadId, events).finally(() => this.writing.delete(write));
+    this.writing.add(write);
+    return write;
+  }
+
+  private async storeNow(threadId: string, events: NewEvent[]): Promise<void> {
     try {
       const done = await this.threads.record(threadId, events);
       // Free the thread before anyone hears the turn is over, so a reply to that news goes through.
-      if (events.some((e) => e.type === "turn-complete")) this.busy.delete(threadId);
+      if (events.some((e) => e.type === "turn-complete")) await this.free(threadId);
       this.hooks.changed(threadId, done.events);
     } catch (err) {
       this.hooks.failed(threadId, err);
     }
   }
 }
+
+const ELSEWHERE = "This thread is working in another VS Code window. Send your message there, or wait for it to finish.";
+const ELSEWHERE_ANSWER = "This thread is working in another VS Code window. Answer it there.";
+const ELSEWHERE_STOP = "This thread is working in another VS Code window. Stop it there.";
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

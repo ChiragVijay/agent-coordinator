@@ -23,7 +23,8 @@ import {
 } from "./fsutil";
 
 /**
- * Everything Agent Coordinator persists for one workspace. The layout is the same in both
+ * Everything Agent Coordinator persists for one repository (every window on it shares this
+ * folder). The layout is the same in both
  * storage modes; only the root differs (extension storage, or `.coordinator/` in the repo):
  *
  *   project.json             id, name, storage mode, schema version
@@ -34,6 +35,7 @@ import {
  *   threads/<id>.jsonl       append-only events
  *   threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
  *   handoffs/<id>.json       notes from one thread (or an MCP client) to another
+ *   live/<id>.json           the window running the thread's turn now (see TurnLeases)
  *
  * Worktrees are not stored here; see `worktreeRoot`.
  */
@@ -58,6 +60,8 @@ export interface Store {
   saveThread(thread: Thread): Promise<void>;
   appendEvent(event: ThreadEvent): Promise<void>;
   readEvents(threadId: string): Promise<JsonlRead<ThreadEvent>>;
+  /** Size in bytes of the thread's log (0 when there is none), to notice another window writing to it. */
+  eventsSize(threadId: string): Promise<number>;
   readSummary(threadId: string): Promise<string | null>;
   writeSummary(threadId: string, text: string): Promise<void>;
 
@@ -213,6 +217,11 @@ export class FileStore implements Store {
     );
   }
 
+  async eventsSize(threadId: string): Promise<number> {
+    const stat = await fs.stat(this.p("threads", `${assertId(threadId)}.jsonl`)).catch(() => null);
+    return stat?.size ?? 0;
+  }
+
   readSummary(threadId: string): Promise<string | null> {
     return readTextOrNull(this.p("threads", `${assertId(threadId)}.summary.md`));
   }
@@ -266,6 +275,8 @@ export async function copyStore(from: string, to: string): Promise<void> {
     errorOnExist: false,
     filter: (src) => {
       const rel = path.relative(from, src);
+      // Leases belong to the windows running turns now, not to a copy.
+      if (rel === "live" || rel.startsWith(`live${path.sep}`)) return false;
       return rel !== "wt" && !rel.startsWith(`wt${path.sep}`) && rel !== ".gitignore" && !/\.tmp-/.test(rel);
     },
   });

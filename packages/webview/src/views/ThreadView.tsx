@@ -14,6 +14,7 @@ export function ThreadView({ id }: { id: string }) {
   const stats = useStore((s) => s.app?.stats[id]);
   const agentStatus = useStore((s) => s.app?.agents.find((a) => a.agent === thread?.agent));
   const bytes = useStore((s) => s.app?.worktreeUsage?.perThread[id]);
+  const elsewhere = useStore((s) => s.app?.elsewhere.includes(id) ?? false);
   const busy = useStore((s) => s.busy);
   const go = useStore((s) => s.go);
   const openReview = useStore((s) => s.openReview);
@@ -76,7 +77,7 @@ export function ThreadView({ id }: { id: string }) {
                 {log.skipped} damaged {log.skipped === 1 ? "line was" : "lines were"} skipped in this thread's log.
               </p>
             )}
-            <Timeline thread={t} events={log.events} live={live} />
+            <Timeline thread={t} events={log.events} live={live} elsewhere={elsewhere} />
           </>
         )}
         <div ref={bottom} />
@@ -84,7 +85,15 @@ export function ThreadView({ id }: { id: string }) {
 
       <footer className="thread-foot">
         {stats && !t.discarded && <DiffBar thread={t} stats={stats} onReview={() => openReview(t.id)} />}
-        {!archived && <Composer thread={t} agent={agentStatus} />}
+        {!archived &&
+          (elsewhere ? (
+            <div className="notice" role="status">
+              <Icon name="window" />
+              <span>Running in another VS Code window. Answer it, stop it or send it messages there; it shows here as it goes.</span>
+            </div>
+          ) : (
+            <Composer thread={t} agent={agentStatus} />
+          ))}
         <div className="actions">
           {t.worktreePath && (
             <>
