@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
@@ -209,7 +210,7 @@ export class Controller implements vscode.Disposable {
       this.repo = { ok: false, reason: "VS Code gave this workspace no storage folder." };
       return;
     }
-    await this.adoptWorkspaceStore(mode, root);
+    await this.adoptWorkspaceStore(mode, root, dir);
     const worktrees = repoRoot
       ? worktreeRoot(repoRoot, config.get<string>("worktreesFolder") ?? "", os.homedir())
       : undefined;
@@ -409,17 +410,25 @@ export class Controller implements vscode.Disposable {
   }
 
   /**
-   * Earlier versions kept the extension-storage project in this workspace's own storage folder.
-   * The first time the shared folder is used, that project is copied into it, so nothing is lost.
+   * Earlier versions kept the project per workspace: in this workspace's own storage folder, or
+   * in `.coordinator/` of the folder it opened. Each such project is copied into the shared one
+   * once. The copy never overwrites, so threads already there stay, and a marker in the old
+   * folder stops it from being copied again.
    */
-  private async adoptWorkspaceStore(mode: StorageMode, root: string): Promise<void> {
-    const old = this.context.storageUri?.fsPath;
-    if (mode !== "extension" || !old || path.resolve(old) === path.resolve(root)) return;
-    if (await exists(path.join(root, "project.json"))) return;
+  private async adoptWorkspaceStore(mode: StorageMode, root: string, folder: string): Promise<void> {
+    const old = mode === "extension" ? this.context.storageUri?.fsPath : path.join(folder, ".coordinator");
+    if (!old || path.resolve(old) === path.resolve(root)) return;
     if (!(await exists(path.join(old, "project.json")))) return;
+    const marker = path.join(old, "moved.txt");
+    if (await exists(marker)) return;
     await copyStore(old, root);
+    await fs.writeFile(
+      marker,
+      `This project was copied to ${root}, which every VS Code window on the repository shares.\n`,
+    );
     this.log.info(`copied this workspace's project to ${root}, where every window on the repository finds it`);
   }
+
 
   /** Thread logs change when another window works on the project; pick those changes up. */
   private watchLogs(root: string): void {

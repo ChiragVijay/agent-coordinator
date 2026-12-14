@@ -42,6 +42,9 @@ export class AgentRunner {
     try {
       // One window runs a thread's turn at a time; the lease tells the others.
       if (await this.threads.leases.acquire(threadId)) throw new ThreadError(ELSEWHERE);
+      // Another window may have run a turn since this one last looked; this window's agent
+      // process has not seen it, so start afresh from the agent's own record.
+      if ((await this.threads.sync(threadId)).length) await this.close(threadId);
       started = await this.sendNow(threadId, text);
     } finally {
       if (!started) await this.free(threadId);
@@ -60,7 +63,10 @@ export class AgentRunner {
    * own record of that turn rather than from this process's older copy.
    */
   async forget(threadId: string): Promise<void> {
-    if (this.busy.has(threadId)) return;
+    if (!this.busy.has(threadId)) await this.close(threadId);
+  }
+
+  private async close(threadId: string): Promise<void> {
     const live = this.live.get(threadId);
     if (!live) return;
     this.live.delete(threadId);

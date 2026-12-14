@@ -114,6 +114,64 @@ export async function readJsonLines<T>(file: string, validate: (raw: unknown) =>
   return { records, skipped };
 }
 
+export interface JsonlTail<T> extends JsonlRead<T> {
+  /** Byte offset just past the last complete line read; pass it as `from` next time. */
+  end: number;
+  /** The file is shorter than `from` (it was replaced): these records are read from its start. */
+  reset: boolean;
+}
+
+/**
+ * Reads the complete lines of a JSONL file from byte offset `from` on. A last line without its
+ * newline may still be being written (by another process) and is left for the next read.
+ */
+export async function readJsonLinesFrom<T>(
+  file: string,
+  from: number,
+  validate: (raw: unknown) => T | null,
+): Promise<JsonlTail<T>> {
+  let handle: fs.FileHandle;
+  try {
+    handle = await fs.open(file, "r");
+  } catch (err) {
+    if (isNotFound(err)) return { records: [], skipped: 0, end: 0, reset: from > 0 };
+    throw err;
+  }
+  try {
+    const { size } = await handle.stat();
+    const reset = size < from;
+    const start = reset ? 0 : from;
+    if (size === start) return { records: [], skipped: 0, end: start, reset };
+    const buf = Buffer.alloc(size - start);
+    let got = 0;
+    while (got < buf.length) {
+      const { bytesRead } = await handle.read(buf, got, buf.length - got, start + got);
+      if (bytesRead === 0) break;
+      got += bytesRead;
+    }
+    const lastNewline = buf.lastIndexOf(0x0a, got - 1);
+    if (lastNewline < 0) return { records: [], skipped: 0, end: start, reset };
+    const records: T[] = [];
+    let skipped = 0;
+    for (const line of buf.toString("utf8", 0, lastNewline).split("\n")) {
+      if (!line.trim()) continue;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(line);
+      } catch {
+        skipped++;
+        continue;
+      }
+      const v = validate(raw);
+      if (v === null) skipped++;
+      else records.push(v);
+    }
+    return { records, skipped, end: start + lastNewline + 1, reset };
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function readTextOrNull(file: string): Promise<string | null> {
   try {
     return await fs.readFile(file, "utf8");

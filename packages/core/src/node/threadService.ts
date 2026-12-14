@@ -46,8 +46,8 @@ export class ThreadService {
   private readonly now: () => Date;
   /** Which window runs each thread's turn, shared by every window on this project. */
   readonly leases: TurnLeases;
-  /** How much of each log this window has read: records, and bytes, to notice other windows' writes. */
-  private readonly seen = new Map<string, { count: number; size: number }>();
+  /** How far into each log this window has read, in bytes, to pick up other windows' writes. */
+  private readonly seen = new Map<string, number>();
 
   constructor(
     private readonly store: Store,
@@ -68,15 +68,14 @@ export class ThreadService {
     const next = new Map<string, Thread>();
     this.seen.clear();
     for (const id of await this.store.listThreadIds()) {
-      const size = await this.store.eventsSize(id);
-      const { records } = await this.store.readEvents(id);
+      const { records, end } = await this.store.readEventsFrom(id, 0);
       const replayed = replay(records);
       const snapshot = await this.store.readThread(id);
       const thread = replayed ?? snapshot;
       if (!thread) continue;
       if (replayed && JSON.stringify(replayed) !== JSON.stringify(snapshot)) await this.store.saveThread(replayed);
       next.set(id, thread);
-      this.seen.set(id, { count: records.length, size });
+      this.seen.set(id, end);
     }
     this.threads = next;
     // A turn cannot outlive the window running it: its agent process went with it. A turn that
@@ -97,7 +96,7 @@ export class ThreadService {
       if (await this.leases.elsewhere(t.id)) continue;
       const done = await this.serial(t.id, async () => {
         // Look again inside the queue: the turn may have finished, or this window taken it, meanwhile.
-        if (this.seen.has(t.id)) await this.catchUp(t.id);
+        await this.catchUp(t.id);
         const now = this.threads.get(t.id);
         if (!now || !hasTurnInProgress(now) || this.leases.holds(t.id)) return false;
         await this.commitAll(t.id, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
@@ -133,16 +132,25 @@ export class ThreadService {
     return (await this.leases.elsewhere(id)) !== null;
   }
 
+  /** Applies the log's lines past what this window has read. Returns the events it found. */
   private async catchUp(id: string): Promise<ThreadEvent[]> {
-    const size = await this.store.eventsSize(id);
-    const seen = this.seen.get(id) ?? { count: 0, size: 0 };
-    if (size === seen.size) return [];
-    const { records } = await this.store.readEvents(id);
-    const fresh = records.slice(seen.count);
-    const thread = replay(records);
-    if (thread) this.threads.set(id, thread);
-    this.seen.set(id, { count: records.length, size });
-    return thread ? fresh : [];
+    const tail = await this.store.readEventsFrom(id, this.seen.get(id) ?? 0);
+    this.seen.set(id, tail.end);
+    if (!tail.records.length && !tail.reset) return [];
+    // The log was replaced (shorter than what was read): rebuild from it alone.
+    let thread = tail.reset ? null : (this.threads.get(id) ?? null);
+    for (const e of tail.records) thread = applyEvent(thread, e);
+    if (!thread) return [];
+    this.threads.set(id, thread);
+    return tail.records;
+  }
+
+  /** Refuses when another window is running the thread's turn. Call inside the thread's queue. */
+  private async assertHere(id: string): Promise<void> {
+    await this.catchUp(id);
+    if (await this.leases.elsewhere(id)) {
+      throw new ThreadError("This thread is working in another VS Code window. Wait for it to finish there.");
+    }
   }
 
   list(): Thread[] {
@@ -194,7 +202,8 @@ export class ThreadService {
         createdAt: at,
         updatedAt: at,
       };
-      return this.commit(id, [{ type: "thread-created", payload: thread }]);
+      // In the thread's queue, so a look for other windows' threads does not read it half-made.
+      return this.serial(id, () => this.commit(id, [{ type: "thread-created", payload: thread }]));
     });
   }
 
@@ -209,6 +218,7 @@ export class ThreadService {
 
   pause(id: string): Promise<Thread> {
     return this.serial(id, async () => {
+      await this.assertHere(id);
       const t = this.get(id);
       if (t.status === "paused") return t;
       if (t.status !== "idle") throw new ThreadError(`Only an idle thread can be paused (this one is ${t.status}).`);
@@ -230,6 +240,7 @@ export class ThreadService {
    */
   archive(id: string): Promise<Thread> {
     return this.serial(id, async () => {
+      await this.assertHere(id);
       const t = this.get(id);
       if (t.status === "archived") return t;
       if (hasTurnInProgress(t)) throw new ThreadError("Stop the thread's turn before archiving it.");
@@ -289,6 +300,7 @@ export class ThreadService {
    */
   discard(id: string): Promise<Thread> {
     return this.serial(id, async () => {
+      await this.assertHere(id);
       const t = this.get(id);
       if (t.discarded) return t;
       if (hasTurnInProgress(t)) throw new ThreadError("Stop the thread's turn before discarding it.");
@@ -360,6 +372,7 @@ export class ThreadService {
    */
   merge(id: string, opts: MergeOptions): Promise<{ result: MergeResult; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
+      await this.assertHere(id);
       const t = this.get(id);
       const fail = (message: string, conflicts: string[] = []) => ({
         result: { ok: false as const, message, conflicts },
@@ -443,6 +456,7 @@ export class ThreadService {
     opts: { reason: string; deleteMergedBranch: boolean },
   ): Promise<{ thread: Thread; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
+      await this.assertHere(id);
       const t = this.get(id);
       if (hasTurnInProgress(t)) throw new ThreadError(`${t.name} is working, so its worktree stays.`);
       if (!t.worktreePath) return { thread: t, events: [] };
@@ -481,22 +495,25 @@ export class ThreadService {
 
   private async commitAll(id: string, events: NewEvent[]): Promise<{ thread: Thread; events: ThreadEvent[] }> {
     // Another window may have written to this log: build on what is there, not on an old copy.
-    if (this.seen.has(id)) await this.catchUp(id);
-    let thread = this.threads.get(id) ?? null;
+    const before = await this.catchUp(id);
+    let check = this.threads.get(id) ?? null;
     const written: ThreadEvent[] = [];
     for (const e of events) {
       const full = { ...e, v: 1, ts: this.now().toISOString(), threadId: id } as ThreadEvent;
-      await this.store.appendEvent(full);
+      check = applyEvent(check, full);
       written.push(full);
-      thread = applyEvent(thread, full);
     }
+    if (!check) throw new ThreadError("Thread state could not be rebuilt.");
+    for (const e of written) await this.store.appendEvent(e);
+    // Read the events back: they come in the log's order, with anything another window
+    // appended in between, so every window ends up with the same thread.
+    const after = await this.catchUp(id);
+    const thread = this.threads.get(id);
     if (!thread) throw new ThreadError("Thread state could not be rebuilt.");
     await this.store.saveThread(thread);
-    this.threads.set(id, thread);
-    const before = this.seen.get(id)?.count ?? 0;
-    this.seen.set(id, { count: before + written.length, size: await this.store.eventsSize(id) });
-    return { thread, events: written };
+    return { thread, events: [...before, ...after] };
   }
+
 
   /** Runs one change to a thread at a time, so its log and snapshot never interleave. */
   private serial<T>(id: string, task: () => Promise<T>): Promise<T> {

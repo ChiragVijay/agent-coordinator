@@ -17,6 +17,8 @@ const HEARTBEAT_MS = 30_000;
 const STALE_MS = 3 * 60_000;
 /** On this machine a lease lasts while its process lives; this only guards against a reused pid. */
 const STALE_SAME_HOST_MS = 24 * 60 * 60_000;
+/** A takeover lock older than this was left by a window that died holding it. */
+const LOCK_STALE_MS = 10_000;
 
 /**
  * Turn leases: while a VS Code window runs an agent turn on a thread, it holds a small file in
@@ -45,13 +47,10 @@ export class TurnLeases {
     if (this.held.has(threadId)) return null;
     await this.ensureDir();
     for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        await fs.writeFile(this.file(threadId), JSON.stringify(this.me()), { flag: "wx" });
+      if (await this.create(threadId)) {
         this.held.add(threadId);
         this.startHeartbeat();
         return null;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       }
       const owner = await this.read(threadId);
       if (owner && owner.window === this.window) {
@@ -59,8 +58,15 @@ export class TurnLeases {
         return null;
       }
       if (owner && this.alive(owner)) return owner;
-      // The window that held it is gone: take it over.
-      await fs.rm(this.file(threadId), { force: true });
+      // The window that held it is gone: take it over. Under the lock, and only if the lease is
+      // still that window's, so two windows taking it over at once cannot remove each other's.
+      const cleared = await this.locked(threadId, async () => {
+        const now = await this.read(threadId);
+        if (now && (now.window !== owner?.window || now.at !== owner.at)) return false;
+        await fs.rm(this.file(threadId), { force: true });
+        return true;
+      });
+      if (cleared !== true) break;
     }
     return (await this.read(threadId)) ?? { pid: 0, host: "", window: "", at: "" };
   }
@@ -93,7 +99,8 @@ export class TurnLeases {
   private alive(owner: LeaseOwner): boolean {
     const age = this.now().getTime() - Date.parse(owner.at);
     if (owner.host === os.hostname()) return processAlive(owner.pid) && !(age > STALE_SAME_HOST_MS);
-    return age >= 0 ? age < STALE_MS : true;
+    // A clock ahead of ours makes the age negative; the lease still lapses STALE_MS after its time.
+    return Math.abs(age) < STALE_MS;
   }
 
   private me(): LeaseOwner {
@@ -107,6 +114,56 @@ export class TurnLeases {
       return { pid: raw.pid, host: typeof raw.host === "string" ? raw.host : "", window: raw.window, at: raw.at };
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Runs `fn` while holding the thread's lock file, which only takeovers and heartbeats use.
+   * Returns false without running it when another window holds the lock. A lock left by a
+   * window that died mid-takeover is cleared after a short while.
+   */
+  private async locked<T>(threadId: string, fn: () => Promise<T>): Promise<T | undefined> {
+    const lock = `${this.file(threadId)}.lock`;
+    try {
+      await fs.writeFile(lock, this.window, { flag: "wx" });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      const stat = await fs.stat(lock).catch(() => null);
+      if (stat && Date.now() - stat.mtimeMs > LOCK_STALE_MS) await fs.rm(lock, { force: true });
+      return undefined;
+    }
+    try {
+      return await fn();
+    } finally {
+      await fs.rm(lock, { force: true });
+    }
+  }
+
+  /**
+   * Creates the lease file only if there is none, whole: it is written aside and linked into
+   * place, so no other window ever reads it half-written. Where the file system has no links,
+   * it is created exclusively and written.
+   */
+  private async create(threadId: string): Promise<boolean> {
+    const file = this.file(threadId);
+    const temp = `${file}.${this.window}.tmp`;
+    await fs.writeFile(temp, JSON.stringify(this.me()));
+    try {
+      await fs.link(temp, file);
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EEXIST") return false;
+      if (code !== "EPERM" && code !== "ENOTSUP" && code !== "EXDEV" && code !== "ENOSYS") throw err;
+    } finally {
+      await fs.rm(temp, { force: true });
+    }
+    try {
+      await fs.writeFile(file, JSON.stringify(this.me()), { flag: "wx" });
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw err;
     }
   }
 
@@ -136,15 +193,15 @@ export class TurnLeases {
   /** Exposed for tests: one heartbeat now. */
   async beat(): Promise<void> {
     for (const id of Array.from(this.held)) {
-      const owner = await this.read(id);
-      // Another window took it over (this one looked dead to it): it is theirs now.
-      if (owner && owner.window !== this.window) {
-        this.held.delete(id);
-        continue;
-      }
-      await fs.writeFile(this.file(id), JSON.stringify(this.me())).catch(() => undefined);
-      // Released while this write was under way: take the file back away.
-      if (!this.held.has(id)) await fs.rm(this.file(id), { force: true }).catch(() => undefined);
+      await this.locked(id, async () => {
+        const owner = await this.read(id);
+        // Another window took it over (this one looked dead to it): it is theirs now.
+        if (owner && owner.window !== this.window) {
+          this.held.delete(id);
+          return;
+        }
+        if (this.held.has(id)) await fs.writeFile(this.file(id), JSON.stringify(this.me()));
+      }).catch(() => undefined);
     }
   }
 }

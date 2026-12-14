@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ThreadEvent } from "@agent-coordinator/core";
 import { AgentRunner, openWorkspace, TurnLeases } from "@agent-coordinator/core/node";
 import { CodexAdapter } from "../src/index";
@@ -187,6 +187,37 @@ describe("a Codex thread end to end", () => {
       await runner.interrupt(t.id);
       await until(t.id, (x) => x.status === "idle");
       await expect.poll(() => other.elsewhere(t.id)).toBeNull();
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it("starts a fresh agent after another window ran a turn on the thread", async () => {
+    const { root, repo, threads, runner, until } = await setup();
+    try {
+      const starts = vi.spyOn(CodexAdapter.prototype, "start");
+      const t = await threads.create({ name: "Shared turn", agent: "codex" });
+      await runner.send(t.id, "hello");
+      await until(t.id, (x) => x.status === "idle" && x.usage !== null);
+
+      // Another window on the same project runs a turn of its own.
+      const ws = await openWorkspace({ root, mode: "extension", name: "app", repoRoot: repo, window: "window-b" });
+      const other = ws.threads!;
+      await other.leases.acquire(t.id);
+      await other.record(t.id, [
+        { type: "turn-started", payload: { turnId: "elsewhere" } },
+        { type: "agent-message", payload: { itemId: "b1", text: "From the other window" } },
+        { type: "turn-complete", payload: { turnId: "elsewhere", status: "completed", error: null } },
+      ]);
+      await other.leases.release(t.id);
+
+      await runner.send(t.id, "hello again");
+      await until(t.id, (x) => x.status === "idle" && x.note === null);
+      const { records } = await threads.events(t.id);
+      // This window picked up the other turn and started a new agent process for its next one.
+      expect(records.some((e) => e.type === "agent-message" && e.payload.text === "From the other window")).toBe(true);
+      expect(starts).toHaveBeenCalledTimes(2);
+      starts.mockRestore();
     } finally {
       await runner.dispose();
     }

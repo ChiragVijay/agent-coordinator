@@ -53,6 +53,25 @@ describe("TurnLeases", () => {
     expect(JSON.parse(readFileSync(path.join(dir, "t1.json"), "utf8"))).toMatchObject({ window: "b" });
   });
 
+  it("lets only one of two windows take over a closed window's lease", async () => {
+    const dir = tempDir("ac-live-");
+    for (let round = 0; round < 10; round++) {
+      writeFileSync(
+        path.join(dir, "t1.json"),
+        JSON.stringify({ pid: deadPid(), host: os.hostname(), window: `gone-${round}`, at: new Date().toISOString() }),
+      );
+      const a = new TurnLeases(dir, { window: `a-${round}` });
+      const b = new TurnLeases(dir, { window: `b-${round}` });
+      const results = await Promise.all([a.acquire("t1"), b.acquire("t1")]);
+      expect(results.filter((r) => r === null)).toHaveLength(1);
+      expect([a.holds("t1"), b.holds("t1")].filter(Boolean)).toHaveLength(1);
+      const winner = JSON.parse(readFileSync(path.join(dir, "t1.json"), "utf8")) as { window: string };
+      expect(winner.window).toBe(a.holds("t1") ? `a-${round}` : `b-${round}`);
+      await a.dispose();
+      await b.dispose();
+    }
+  });
+
   it("counts a lease from another machine until it stops being renewed", async () => {
     const dir = tempDir("ac-live-");
     const at = new Date("2026-01-01T12:00:00Z");
@@ -61,6 +80,9 @@ describe("TurnLeases", () => {
     expect(await soon.elsewhere("t1")).toMatchObject({ window: "far" });
     const later = new TurnLeases(dir, { window: "c", now: () => new Date(at.getTime() + 10 * 60_000) });
     expect(await later.elsewhere("t1")).toBeNull();
+    // A clock far behind the other machine's does not keep a dead lease alive.
+    const behind = new TurnLeases(dir, { window: "d", now: () => new Date(at.getTime() - 2 * 60 * 60_000) });
+    expect(await behind.elsewhere("t1")).toBeNull();
   });
 
   it("does not bring back a lease released during a heartbeat", async () => {

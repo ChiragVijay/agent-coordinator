@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -101,6 +101,44 @@ describe("several VS Code windows on one repository", () => {
     expect(a.has(made.id)).toBe(false);
     expect(await a.syncNew()).toEqual([made.id]);
     expect(a.get(made.id).name).toBe("Made in B");
+  });
+});
+
+describe("two windows writing to one thread", () => {
+  it("refuses to remove, archive, discard, pause or merge while another window runs the turn", async () => {
+    const { a, open } = await twoWindows();
+    const t = await a.create({ name: "Hands off", agent: "codex" });
+    const b = (await open("window-b")).threads!;
+    // Window A starts a turn after B last looked, so B's own copy still says idle.
+    await a.leases.acquire(t.id);
+    await a.record(t.id, [{ type: "turn-started", payload: { turnId: "turn-1" } }]);
+    expect(b.get(t.id).status).toBe("idle");
+    const refused = /another VS Code window/;
+    await expect(b.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true })).rejects.toThrow(refused);
+    await expect(b.archive(t.id)).rejects.toThrow(refused);
+    await expect(b.discard(t.id)).rejects.toThrow(refused);
+    await expect(b.pause(t.id)).rejects.toThrow(refused);
+    await expect(b.merge(t.id, { strategy: "squash", message: "x", removeWorktree: false, deleteBranch: false, archive: false })).rejects.toThrow(
+      refused,
+    );
+    expect(existsSync(t.worktreePath!)).toBe(true);
+  });
+
+  it("never loses an event another window wrote while this one was writing", async () => {
+    const { a, open } = await twoWindows();
+    const t = await a.create({ name: "Interleaved", agent: "codex" });
+    const b = (await open("window-b")).threads!;
+    await a.record(t.id, [{ type: "agent-message", payload: { itemId: "m1", text: "one" } }]);
+    // B writes on top of A's message without having synced; it reads A's message first.
+    const renamed = await b.rename(t.id, "Interleaved, renamed");
+    expect(renamed.name).toBe("Interleaved, renamed");
+    // A's next write hands back B's rename too, in the log's order, before A's own event.
+    const done = await a.record(t.id, [{ type: "agent-message", payload: { itemId: "m2", text: "two" } }]);
+    expect(done.events.map((e) => e.type)).toEqual(["thread-renamed", "agent-message"]);
+    expect(a.get(t.id).name).toBe("Interleaved, renamed");
+    expect(await a.sync(t.id)).toEqual([]);
+    expect((await b.sync(t.id)).map((e) => e.type)).toEqual(["agent-message"]);
+    expect(JSON.stringify(a.get(t.id))).toBe(JSON.stringify(b.get(t.id)));
   });
 });
 

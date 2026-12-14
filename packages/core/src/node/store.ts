@@ -20,6 +20,8 @@ import {
   readTextOrNull,
   writeFileAtomic,
   type JsonlRead,
+  type JsonlTail,
+  readJsonLinesFrom,
 } from "./fsutil";
 
 /**
@@ -60,8 +62,8 @@ export interface Store {
   saveThread(thread: Thread): Promise<void>;
   appendEvent(event: ThreadEvent): Promise<void>;
   readEvents(threadId: string): Promise<JsonlRead<ThreadEvent>>;
-  /** Size in bytes of the thread's log (0 when there is none), to notice another window writing to it. */
-  eventsSize(threadId: string): Promise<number>;
+  /** The log's complete lines from byte `from` on, to pick up what another window wrote. */
+  readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>>;
   readSummary(threadId: string): Promise<string | null>;
   writeSummary(threadId: string, text: string): Promise<void>;
 
@@ -217,9 +219,14 @@ export class FileStore implements Store {
     );
   }
 
-  async eventsSize(threadId: string): Promise<number> {
-    const stat = await fs.stat(this.p("threads", `${assertId(threadId)}.jsonl`)).catch(() => null);
-    return stat?.size ?? 0;
+  readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>> {
+    const file = this.p("threads", `${assertId(threadId)}.jsonl`);
+    return this.queue.run(file, () =>
+      readJsonLinesFrom(file, from, (raw) => {
+        const r = ThreadEvent.safeParse(raw);
+        return r.success ? r.data : null;
+      }),
+    );
   }
 
   readSummary(threadId: string): Promise<string | null> {
@@ -276,7 +283,7 @@ export async function copyStore(from: string, to: string): Promise<void> {
     filter: (src) => {
       const rel = path.relative(from, src);
       // Leases belong to the windows running turns now, not to a copy.
-      if (rel === "live" || rel.startsWith(`live${path.sep}`)) return false;
+      if (rel === "live" || rel.startsWith(`live${path.sep}`) || rel === "moved.txt") return false;
       return rel !== "wt" && !rel.startsWith(`wt${path.sep}`) && rel !== ".gitignore" && !/\.tmp-/.test(rel);
     },
   });
