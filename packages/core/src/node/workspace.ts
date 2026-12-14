@@ -26,6 +26,8 @@ export async function openWorkspace(opts: {
   mode: StorageMode;
   name: string;
   repoRoot: string | null;
+  /** The checkout this window opened, when it is a linked worktree; new threads branch from its branch. */
+  from?: string | undefined;
   /** Where new worktrees go. Defaults to a folder next to the repository (see `worktreeRoot`). */
   worktreeRoot?: string | undefined;
   git?: Git;
@@ -54,6 +56,7 @@ export async function openWorkspace(opts: {
     ? new ThreadService(store, {
         repoRoot: opts.repoRoot,
         worktreeRoot: opts.worktreeRoot ?? worktreeRoot(opts.repoRoot),
+        from: opts.from,
         git: opts.git ?? new Git(),
         leases: new TurnLeases(path.join(opts.root, "live"), opts.window ? { window: opts.window } : {}),
       })

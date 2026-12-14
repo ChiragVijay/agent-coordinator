@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { processAlive, TurnLeases } from "../src/node/lease";
+import { machineKey, processAlive, TurnLeases } from "../src/node/lease";
 import { tempDir } from "./helpers";
 
 /** A pid that has just ended, so no process has it. */
@@ -45,7 +45,7 @@ describe("TurnLeases", () => {
     expect(processAlive(pid)).toBe(false);
     writeFileSync(
       path.join(dir, "t1.json"),
-      JSON.stringify({ pid, host: os.hostname(), window: "gone", at: new Date().toISOString() }),
+      JSON.stringify({ pid, host: machineKey(), window: "gone", at: new Date().toISOString() }),
     );
     const b = new TurnLeases(dir, { window: "b" });
     expect(await b.elsewhere("t1")).toBeNull();
@@ -58,7 +58,7 @@ describe("TurnLeases", () => {
     for (let round = 0; round < 10; round++) {
       writeFileSync(
         path.join(dir, "t1.json"),
-        JSON.stringify({ pid: deadPid(), host: os.hostname(), window: `gone-${round}`, at: new Date().toISOString() }),
+        JSON.stringify({ pid: deadPid(), host: machineKey(), window: `gone-${round}`, at: new Date().toISOString() }),
       );
       const a = new TurnLeases(dir, { window: `a-${round}` });
       const b = new TurnLeases(dir, { window: `b-${round}` });
@@ -98,5 +98,27 @@ describe("TurnLeases", () => {
 
   it("refuses names that are not thread ids", async () => {
     await expect(new TurnLeases(tempDir("ac-live-")).acquire("../escape")).rejects.toThrow(/thread id/);
+  });
+});
+
+describe("machineKey", () => {
+  it("tells WSL apart from the Windows machine it runs on, and one distribution from another", () => {
+    const windows = machineKey("DESKTOP-1", "win32", "10.0.22631", undefined);
+    const ubuntu = machineKey("DESKTOP-1", "linux", "5.15.153.1-microsoft-standard-WSL2", "Ubuntu");
+    const debian = machineKey("DESKTOP-1", "linux", "5.15.153.1-microsoft-standard-WSL2", "Debian");
+    expect(new Set([windows, ubuntu, debian]).size).toBe(3);
+    // Found from the kernel name when the distribution's name is not in the environment.
+    expect(machineKey("DESKTOP-1", "linux", "4.4.0-19041-Microsoft", undefined)).not.toBe(windows);
+    expect(machineKey("box", "linux", "6.8.0-45-generic", undefined)).toBe(machineKey("box", "linux", "6.8.0-45-generic", undefined));
+  });
+
+  it("does not take over a WSL window's lease from Windows, even when its pid is unused here", async () => {
+    const dir = tempDir("ac-live-");
+    const at = new Date("2026-01-01T12:00:00Z");
+    const wsl = machineKey(os.hostname(), "linux", "5.15.153.1-microsoft-standard-WSL2", "Ubuntu-test");
+    writeFileSync(path.join(dir, "t1.json"), JSON.stringify({ pid: deadPid(), host: wsl, window: "wsl", at: at.toISOString() }));
+    const here = new TurnLeases(dir, { window: "win", now: () => new Date(at.getTime() + 60_000) });
+    expect(await here.elsewhere("t1")).toMatchObject({ window: "wsl" });
+    expect(await here.acquire("t1")).toMatchObject({ window: "wsl" });
   });
 });

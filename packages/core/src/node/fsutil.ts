@@ -199,3 +199,14 @@ export class KeyedQueue {
     return next;
   }
 }
+
+/**
+ * True when two paths name the same folder, following symbolic links where they exist (git
+ * prints real paths; a temp folder on macOS is reached through /var -> /private/var). Windows
+ * paths compare without case, as `path.relative` already does there.
+ */
+export async function sameFolder(a: string, b: string): Promise<boolean> {
+  const real = (p: string) => fs.realpath(p).catch(() => path.resolve(p));
+  const [x, y] = await Promise.all([real(a), real(b)]);
+  return path.relative(x, y) === "";
+}

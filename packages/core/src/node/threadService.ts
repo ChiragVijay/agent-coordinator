@@ -3,10 +3,10 @@ import { count, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { MergeResult } from "../protocol";
 import type { AgentId, MergeStrategy, Thread, ThreadEvent } from "../schema";
-import { exists, KeyedQueue } from "./fsutil";
+import { exists, KeyedQueue, sameFolder } from "./fsutil";
 import { Git, GitError } from "./git";
 import { TurnLeases } from "./lease";
-import { mergePreflight } from "./review";
+import { mergePreflight, type Preflight } from "./review";
 import type { Store } from "./store";
 
 /** `Omit` applied to each member of a union, so the result stays a discriminated union. */
@@ -40,6 +40,7 @@ export class ThreadService {
   private threads = new Map<string, Thread>();
 
   private readonly repoRoot: string;
+  private readonly from: string;
   /** Folder new worktrees are created in, one subfolder per thread. */
   readonly worktreeRoot: string;
   private readonly git: Git;
@@ -51,9 +52,18 @@ export class ThreadService {
 
   constructor(
     private readonly store: Store,
-    opts: { repoRoot: string; worktreeRoot: string; git?: Git; now?: () => Date; leases?: TurnLeases },
+    opts: {
+      repoRoot: string;
+      worktreeRoot: string;
+      /** The checkout this window opened (the main folder or a linked worktree); new threads branch from it. */
+      from?: string | undefined;
+      git?: Git;
+      now?: () => Date;
+      leases?: TurnLeases;
+    },
   ) {
     this.repoRoot = opts.repoRoot;
+    this.from = opts.from ?? opts.repoRoot;
     this.worktreeRoot = opts.worktreeRoot;
     this.git = opts.git ?? new Git();
     this.now = opts.now ?? (() => new Date());
@@ -175,7 +185,7 @@ export class ThreadService {
       if (!(await this.git.hasCommits(this.repoRoot))) {
         throw new ThreadError("This repository has no commits yet. Make a first commit, then create a thread.");
       }
-      const baseBranch = await this.git.currentBranch(this.repoRoot);
+      const baseBranch = await this.startingBranch();
       const id = await this.uniqueId(slugify(name));
       const branch = `ac/${id}`;
       const worktreePath = path.join(this.worktreeRoot, id);
@@ -371,6 +381,27 @@ export class ThreadService {
    * anything is touched; if git still stops, the merge is undone, so the base branch is left
    * exactly as it was.
    */
+  /**
+   * The branch a new thread starts from: whatever this window's checkout has checked out. A
+   * window opened on one of this project's thread worktrees starts from the main folder instead,
+   * so threads never branch off another thread.
+   */
+  async startingBranch(): Promise<string> {
+    const from = (await this.isThreadWorktree(this.from)) ? this.repoRoot : this.from;
+    return this.git.currentBranch(from);
+  }
+
+  /** The checks before a merge, and the folder it would land in. */
+  preflight(id: string): Promise<Preflight> {
+    const skip = this.list().flatMap((t) => (t.worktreePath ? [t.worktreePath] : []));
+    return mergePreflight(this.git, this.repoRoot, this.get(id), { skip });
+  }
+
+  private async isThreadWorktree(dir: string): Promise<boolean> {
+    for (const t of this.list()) if (t.worktreePath && (await sameFolder(t.worktreePath, dir))) return true;
+    return false;
+  }
+
   merge(id: string, opts: MergeOptions): Promise<{ result: MergeResult; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
       await this.assertHere(id);
@@ -379,8 +410,9 @@ export class ThreadService {
         result: { ok: false as const, message, conflicts },
         events: [] as ThreadEvent[],
       });
-      const pre = await mergePreflight(this.git, this.repoRoot, t);
-      if (pre.blocking) return fail(pre.blocking.detail ?? pre.blocking.label);
+      const pre = await this.preflight(id);
+      if (pre.blocking || !pre.target) return fail(pre.blocking?.detail ?? pre.blocking?.label ?? "There is nowhere to merge.");
+      const into = pre.target;
       if (pre.conflicts.length) return fail(`Merge stopped: ${count(pre.conflicts.length, "conflict")} with ${t.baseBranch}.`, pre.conflicts);
       const branch = t.branch as string;
       const live = t.worktreePath !== null && (await exists(t.worktreePath));
@@ -401,22 +433,22 @@ export class ThreadService {
         .filter(Boolean).length;
       const args =
         opts.strategy === "squash" ? ["merge", "--squash", branch] : ["merge", "--no-ff", "-m", opts.message, branch];
-      const merged = await this.git.exec(this.repoRoot, args);
+      const merged = await this.git.exec(into, args);
       if (merged.code !== 0) {
-        const conflicts = (await this.git.status(this.repoRoot, false).catch(() => []))
+        const conflicts = (await this.git.status(into, false).catch(() => []))
           .filter((l) => /^(UU|AA|DD|AU|UA|DU|UD) /.test(l))
           .map((l) => l.slice(3));
-        await this.git.exec(this.repoRoot, opts.strategy === "squash" ? ["reset", "--merge"] : ["merge", "--abort"]);
+        await this.git.exec(into, opts.strategy === "squash" ? ["reset", "--merge"] : ["merge", "--abort"]);
         return fail(`git stopped the merge, and it was undone: ${(merged.stderr || merged.stdout).trim()}`, conflicts);
       }
       if (opts.strategy === "squash") {
-        const committed = await this.git.exec(this.repoRoot, ["commit", "-q", "-m", opts.message]);
+        const committed = await this.git.exec(into, ["commit", "-q", "-m", opts.message]);
         if (committed.code !== 0) {
-          await this.git.exec(this.repoRoot, ["reset", "--merge"]);
+          await this.git.exec(into, ["reset", "--merge"]);
           return fail(`Could not commit the merge, and it was undone: ${(committed.stderr || committed.stdout).trim()}`);
         }
       }
-      const commit = await this.git.revParse(this.repoRoot, "HEAD");
+      const commit = await this.git.revParse(into, "HEAD");
       const events: NewEvent[] = [
         { type: "merged", payload: { commit, into: t.baseBranch, strategy: opts.strategy, files, tip } },
       ];

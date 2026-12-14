@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import * as os from "node:os";
+import { machineKey } from "../src/node/lease";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { openWorkspace, projectFolderName } from "../src/node/workspace";
@@ -63,7 +63,7 @@ describe("several VS Code windows on one repository", () => {
     // The window that ran it is gone: its lease names a process that has ended.
     const ended = spawnSync(process.execPath, ["-e", ""]).pid!;
     mkdirSync(path.join(root, "live"), { recursive: true });
-    const lease = { pid: ended, host: os.hostname(), window: "closed", at: new Date().toISOString() };
+    const lease = { pid: ended, host: machineKey(), window: "closed", at: new Date().toISOString() };
     writeFileSync(path.join(root, "live", `${t.id}.json`), JSON.stringify(lease));
 
     const b = (await open("window-b")).threads!;

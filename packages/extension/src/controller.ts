@@ -32,7 +32,6 @@ import {
   exists,
   folderSize,
   Git,
-  mergePreflight,
   openWorkspace,
   projectFolderName,
   threadDiff,
@@ -183,6 +182,13 @@ export class Controller implements vscode.Disposable {
     }
   }
 
+  /** The branch new threads start from, shown on the new-thread form. */
+  private async readBranch(): Promise<void> {
+    const threads = this.ws?.threads;
+    if (!this.repo.ok || !threads) return;
+    this.repo = { ...this.repo, branch: await threads.startingBranch().catch(() => "(no commits)") };
+  }
+
   private async loadInto(
     previous: Workspace | null,
     previousKey: string | null,
@@ -201,7 +207,7 @@ export class Controller implements vscode.Disposable {
     const top = await git.repoRoot(dir);
     const repoRoot = top ? await git.mainRoot(top) : null;
     this.repo = repoRoot
-      ? { ok: true, root: repoRoot, branch: await git.currentBranch(repoRoot).catch(() => "(no commits)") }
+      ? { ok: true, root: repoRoot, branch: "" }
       : { ok: false, reason: "This folder is not a git repository. Memory works; threads need git for their worktrees." };
 
     const config = settings(folder);
@@ -215,12 +221,13 @@ export class Controller implements vscode.Disposable {
     const worktrees = repoRoot
       ? worktreeRoot(repoRoot, config.get<string>("worktreesFolder") ?? "", os.homedir())
       : undefined;
-    const key = JSON.stringify([root, mode, repoRoot, worktrees]);
+    const key = JSON.stringify([root, mode, repoRoot, top, worktrees]);
     if (runner?.hasSessions() && previous?.threads && key === previousKey) {
       // Same project and agents at work (a refresh): keep the threads and their agents running,
       // and read everything else again.
       const opened = await openWorkspace({ root, mode, name: folder.name, repoRoot: null, git });
       this.ws = { ...opened, threads: previous.threads };
+      await this.readBranch();
       this.wsKey = key;
       this.runner = runner;
       keep();
@@ -238,10 +245,12 @@ export class Controller implements vscode.Disposable {
       mode,
       name: repoRoot ? path.basename(repoRoot) : folder.name,
       repoRoot,
+      from: top ?? undefined,
       worktreeRoot: worktrees,
       git,
       window: this.windowId,
     });
+    await this.readBranch();
     this.wsKey = key;
     this.watchMemory(this.ws.store.memoryFile);
     this.watchLogs(root);
@@ -721,9 +730,8 @@ export class Controller implements vscode.Disposable {
 
   private async postPreflight(threads: ThreadService, id: string): Promise<void> {
     if (!this.git || !this.repo.ok) throw new Error("Threads need a git repository.");
-    const t = threads.get(id);
-    const pre = await mergePreflight(this.git, this.repo.root, t);
-    this.post({ type: "mergePreflight", threadId: id, checks: pre.checks, message: defaultMergeMessage(t) });
+    const pre = await threads.preflight(id);
+    this.post({ type: "mergePreflight", threadId: id, checks: pre.checks, message: defaultMergeMessage(threads.get(id)) });
   }
 
   private async merge(threads: ThreadService, msg: Extract<WebviewMessage, { type: "mergeThread" }>): Promise<void> {
@@ -855,15 +863,22 @@ export class Controller implements vscode.Disposable {
     const target: StorageMode = ws.store.mode === "extension" ? "repo" : "extension";
     const targetRoot = await this.storageRoot(target, this.repo.ok ? this.repo.root : folder.uri.fsPath, this.repo.ok);
     if (!targetRoot) throw new Error("VS Code gave this workspace no storage folder.");
+    // Another window running a turn keeps writing to the old location; a copy taken now would
+    // miss the end of that turn, and the two would drift apart.
+    if (ws.threads && (await runningElsewhere(ws.threads)).length) {
+      throw new Error("A thread is working in another VS Code window. Switch storage once it finishes there.");
+    }
     const label = target === "repo" ? "the repo (.coordinator/)" : "extension storage (outside the repo)";
+    const others =
+      " Other VS Code windows on this repository (a subfolder or a worktree) keep using the old location until you switch them too, so their threads won't show here.";
     const choice = await vscode.window.showInformationMessage(
       `Move project memory to ${label}?`,
       {
         modal: true,
         detail:
           target === "repo"
-            ? "Memory, summaries and handoffs will sit in .coordinator/ and can be committed. Event logs stay git-ignored. Worktrees don't move. The old copy is kept."
-            : "Memory will be private to this machine. Worktrees don't move. The .coordinator/ folder is kept; delete it yourself if you no longer want it.",
+            ? `Memory, summaries and handoffs will sit in .coordinator/ and can be committed. Event logs stay git-ignored. Worktrees don't move. The old copy is kept.${others}`
+            : `Memory will be private to this machine. Worktrees don't move. The .coordinator/ folder is kept; delete it yourself if you no longer want it.${others}`,
       },
       "Move",
     );

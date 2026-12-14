@@ -163,7 +163,7 @@ describe("merge", () => {
     git(repo, "checkout", "--", "README.md");
     git(repo, "checkout", "-q", "-b", "elsewhere");
     r = await threads.merge(t.id, opts);
-    expect(r.result.ok ? "" : r.result.message).toMatch(/Switch it to main first/);
+    expect(r.result.ok ? "" : r.result.message).toMatch(/No folder has main checked out/);
   });
 
   it("refuses when there is nothing to merge", async () => {

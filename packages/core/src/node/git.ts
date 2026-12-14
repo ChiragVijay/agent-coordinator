@@ -101,6 +101,30 @@ export class Git {
   }
 
   /** Creates `branch` from `base` and checks it out in a new worktree at `dir`. */
+  /**
+   * The folders where each branch is checked out: the main checkout and every linked worktree,
+   * by branch name. A detached checkout has no branch and is left out.
+   */
+  async checkouts(cwd: string): Promise<Map<string, string>> {
+    // `-z` (git 2.36+) keeps unusual folder names intact; older git separates fields by line.
+    let out: string;
+    let sep = "\0";
+    try {
+      out = await this.run(cwd, ["worktree", "list", "--porcelain", "-z"]);
+    } catch {
+      out = await this.run(cwd, ["worktree", "list", "--porcelain"]);
+      sep = "\n";
+    }
+    const found = new Map<string, string>();
+    let dir: string | null = null;
+    for (const field of out.split(sep)) {
+      if (field.startsWith("worktree ")) dir = path.normalize(field.slice("worktree ".length));
+      else if (field.startsWith("branch refs/heads/") && dir) found.set(field.slice("branch refs/heads/".length), dir);
+      else if (field === "") dir = null;
+    }
+    return found;
+  }
+
   async addWorktree(cwd: string, dir: string, branch: string, base: string): Promise<void> {
     await this.run(cwd, ["worktree", "add", "-b", branch, dir, base]);
   }

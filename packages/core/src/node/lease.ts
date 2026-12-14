@@ -6,9 +6,25 @@ import * as path from "node:path";
 /** Who is running a thread's turn: one VS Code window, by its extension host process. */
 export interface LeaseOwner {
   pid: number;
+  /** The machine the process runs on, as `machineKey` names it; pids only mean something there. */
   host: string;
   window: string;
   at: string;
+}
+
+/**
+ * Names the machine a process runs on, for telling whether a lease's pid can be checked here.
+ * WSL shares the Windows host name but not its processes, and two WSL distributions share it
+ * too, so each counts as its own machine: their leases go by the heartbeat, like a shared folder's.
+ */
+export function machineKey(
+  host = os.hostname(),
+  platform: NodeJS.Platform = process.platform,
+  release = os.release(),
+  distro = process.env.WSL_DISTRO_NAME,
+): string {
+  const wsl = platform === "linux" && (distro !== undefined || /microsoft/i.test(release));
+  return wsl ? `${host}/wsl/${distro ?? ""}` : `${host}/${platform}`;
 }
 
 /** How often a window says it is still running its turns. */
@@ -28,6 +44,7 @@ const LOCK_STALE_MS = 10_000;
  * count, so a crash never leaves a thread locked.
  */
 export class TurnLeases {
+  private readonly machine = machineKey();
   /** This window's id, unique per extension host. */
   readonly window: string;
   private readonly held = new Set<string>();
@@ -98,13 +115,13 @@ export class TurnLeases {
 
   private alive(owner: LeaseOwner): boolean {
     const age = this.now().getTime() - Date.parse(owner.at);
-    if (owner.host === os.hostname()) return processAlive(owner.pid) && !(age > STALE_SAME_HOST_MS);
+    if (owner.host === this.machine) return processAlive(owner.pid) && !(age > STALE_SAME_HOST_MS);
     // A clock ahead of ours makes the age negative; the lease still lapses STALE_MS after its time.
     return Math.abs(age) < STALE_MS;
   }
 
   private me(): LeaseOwner {
-    return { pid: process.pid, host: os.hostname(), window: this.window, at: this.now().toISOString() };
+    return { pid: process.pid, host: this.machine, window: this.window, at: this.now().toISOString() };
   }
 
   private async read(threadId: string): Promise<LeaseOwner | null> {
