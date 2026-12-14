@@ -1,12 +1,12 @@
 import * as path from "node:path";
-import { slugify } from "../ids";
-import { applyEvent, replay } from "../reduce";
+import { count, slugify } from "../ids";
+import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { MergeResult } from "../protocol";
 import type { AgentId, MergeStrategy, Thread, ThreadEvent } from "../schema";
 import { exists, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
 import { TurnLeases } from "./lease";
-import { count, mergePreflight } from "./review";
+import { mergePreflight } from "./review";
 import type { Store } from "./store";
 
 /** `Omit` applied to each member of a union, so the result stays a discriminated union. */
@@ -86,11 +86,13 @@ export class ThreadService {
 
   /**
    * Marks interrupted every turn that no live window is running: not this one, and no other
-   * window holds its lease. Returns the threads it settled. Run on load, and again whenever a
-   * turn another window was running may have lost its window.
+   * window holds its lease. Returns each thread it settled with the events that added. Run on
+   * load, and again whenever a turn another window was running may have lost its window.
    */
-  async settleOrphans(reason = "The VS Code window running this turn closed."): Promise<string[]> {
-    const settled: string[] = [];
+  async settleOrphans(
+    reason = "The VS Code window running this turn closed.",
+  ): Promise<{ id: string; events: ThreadEvent[] }[]> {
+    const settled: { id: string; events: ThreadEvent[] }[] = [];
     for (const t of this.list()) {
       if (!hasTurnInProgress(t) || this.leases.holds(t.id)) continue;
       if (await this.leases.elsewhere(t.id)) continue;
@@ -98,11 +100,10 @@ export class ThreadService {
         // Look again inside the queue: the turn may have finished, or this window taken it, meanwhile.
         await this.catchUp(t.id);
         const now = this.threads.get(t.id);
-        if (!now || !hasTurnInProgress(now) || this.leases.holds(t.id)) return false;
-        await this.commitAll(t.id, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
-        return true;
+        if (!now || !hasTurnInProgress(now) || this.leases.holds(t.id)) return null;
+        return this.commitAll(t.id, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
       });
-      if (done) settled.push(t.id);
+      if (done) settled.push({ id: t.id, events: done.events });
     }
     return settled;
   }
@@ -534,10 +535,6 @@ export class ThreadService {
 }
 
 /** A thread whose agent is mid-turn cannot be archived or discarded. */
-function hasTurnInProgress(t: Thread): boolean {
-  return t.status === "running" || t.status === "awaiting-approval";
-}
-
 /** git's own explanation of a failure, which is what the user needs to see. */
 function gitMessage(err: unknown): string {
   if (err instanceof GitError) return err.stderr.trim();

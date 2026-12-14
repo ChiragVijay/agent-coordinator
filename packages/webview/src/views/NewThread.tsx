@@ -2,7 +2,7 @@ import { useState } from "react";
 import { type AgentStatus, KNOWN_AGENTS, slugify, type AgentId } from "@agent-coordinator/core";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
-import { ago } from "../components/time";
+import { agoPhrase } from "../components/time";
 import { send } from "../host";
 import { useStore } from "../store";
 
@@ -92,7 +92,7 @@ export function NewThread() {
         </div>
         {status(agent) && !agentReady && <AgentFix status={status(agent)!} />}
         <span className="field-help">
-          {app.agentsScannedAt ? `Looked for agents ${ago(app.agentsScannedAt)} ago. ` : "Looking for agents… "}
+          {app.agentsScannedAt ? `Looked for agents ${agoPhrase(app.agentsScannedAt)}. ` : "Looking for agents… "}
           <button type="button" className="link" onClick={() => send({ type: "rescanAgents" })}>
             Rescan
           </button>

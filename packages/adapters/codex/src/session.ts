@@ -23,11 +23,6 @@ export interface SessionOptions extends StartOptions {
   log?: (line: string) => void;
 }
 
-interface PendingApproval {
-  rpcId: RpcId;
-  kind: "command" | "file-change";
-}
-
 /**
  * One `codex app-server` process serving one thread. It starts (or resumes) a Codex thread in
  * the worktree, then carries one turn at a time.
@@ -38,7 +33,8 @@ export class CodexSession implements AgentSession {
 
   private readonly rpc: JsonRpcConnection;
   private readonly stderr: string[] = [];
-  private readonly approvals = new Map<string, PendingApproval>();
+  /** Approval requests waiting for an answer: our request id to Codex's JSON-RPC id. */
+  private readonly approvals = new Map<string, RpcId>();
   private readonly fileChanges = new Map<string, string[]>();
   private readonly startedTurns = new Set<string>();
   private readonly finishedTurns = new Set<string>();
@@ -144,11 +140,11 @@ export class CodexSession implements AgentSession {
   }
 
   respond(requestId: string, decision: ApprovalDecision): boolean {
-    const pending = this.approvals.get(requestId);
-    if (!pending || this.rpc.closed) return false;
+    const rpcId = this.approvals.get(requestId);
+    if (rpcId === undefined || this.rpc.closed) return false;
     this.approvals.delete(requestId);
     const answer = decision === "allow" ? "accept" : decision === "allow-always" ? "acceptForSession" : "decline";
-    this.rpc.respond(pending.rpcId, { decision: answer });
+    this.rpc.respond(rpcId, { decision: answer });
     return true;
   }
 
@@ -257,7 +253,7 @@ export class CodexSession implements AgentSession {
     switch (method) {
       case "item/commandExecution/requestApproval": {
         const requestId = this.approvalId();
-        this.approvals.set(requestId, { rpcId: id, kind: "command" });
+        this.approvals.set(requestId, id);
         this.emit({
           type: "approval-request",
           payload: {
@@ -279,7 +275,7 @@ export class CodexSession implements AgentSession {
           return;
         }
         const requestId = this.approvalId();
-        this.approvals.set(requestId, { rpcId: id, kind: "file-change" });
+        this.approvals.set(requestId, id);
         this.emit({
           type: "approval-request",
           payload: {

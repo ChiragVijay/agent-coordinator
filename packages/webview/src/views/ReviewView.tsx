@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { type DiffFile, diffStats, type MergeStrategy, type Thread } from "@agent-coordinator/core";
-import { plural } from "../components/format";
+import { count, type DiffFile, diffStats, type MergeStrategy, type Thread } from "@agent-coordinator/core";
 import { Icon } from "../components/Icon";
 import { send } from "../host";
 import { useStore } from "../store";
@@ -45,7 +44,7 @@ export function ReviewView({ id }: { id: string }) {
         ) : (
           <>
             <p className="review-summary">
-              <strong>What changed:</strong> {plural(stats.files, "file")}{" "}
+              <strong>What changed:</strong> {count(stats.files, "file")}{" "}
               <span className="mono">
                 <span className="add">+{stats.added}</span> <span className="del">−{stats.removed}</span>
               </span>{" "}

@@ -21,8 +21,8 @@ export class GitError extends Error {
 export class Git {
   constructor(private readonly gitPath = "git") {}
 
-  async run(cwd: string, args: readonly string[]): Promise<string> {
-    const r = await this.exec(cwd, args);
+  async run(cwd: string, args: readonly string[], env: Record<string, string> = {}): Promise<string> {
+    const r = await this.exec(cwd, args, env);
     if (r.code !== 0) throw new GitError(args, r.stderr || r.stdout, r.code);
     return r.stdout;
   }
@@ -205,11 +205,7 @@ export class Git {
       GIT_COMMITTER_NAME: "Agent Coordinator",
       GIT_COMMITTER_EMAIL: "agent-coordinator@localhost",
     };
-    const step = async (args: string[]) => {
-      const r = await this.exec(cwd, args, env);
-      if (r.code !== 0) throw new GitError(args, r.stderr || r.stdout, r.code);
-      return r.stdout.trim();
-    };
+    const step = async (args: string[]) => (await this.run(cwd, args, env)).trim();
     try {
       // Start from a copy of the real index, whose file timestamps spare re-reading every file.
       const real = path.resolve(cwd, (await this.run(cwd, ["rev-parse", "--git-path", "index"])).trim());

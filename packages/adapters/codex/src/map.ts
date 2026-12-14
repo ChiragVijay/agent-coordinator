@@ -193,31 +193,29 @@ function tokens(t: CodexTokens): Tokens {
   };
 }
 
+/** Each count in `a` minus the same count in `b`, never below zero. */
+function minus(a: CodexTokens, b: CodexTokens): CodexTokens {
+  const sub = (x: number, y: number) => Math.max(0, x - y);
+  return {
+    totalTokens: sub(a.totalTokens, b.totalTokens),
+    inputTokens: sub(a.inputTokens, b.inputTokens),
+    cachedInputTokens: sub(a.cachedInputTokens, b.cachedInputTokens),
+    outputTokens: sub(a.outputTokens, b.outputTokens),
+    reasoningOutputTokens: sub(a.reasoningOutputTokens, b.reasoningOutputTokens),
+  };
+}
+
+/** The running totals as they stood before the latest request. */
+export function before(u: CodexTokenUsage): CodexTokens {
+  return minus(u.total, u.last);
+}
+
 /**
  * The thread's usage after a turn. Codex reports running totals and the last model call;
  * the turn's own share is the total now minus the total when the turn began.
  */
-/** The running totals as they stood before the latest request. */
-export function before(u: CodexTokenUsage): CodexTokens {
-  const minus = (a: number, b: number) => Math.max(0, a - b);
-  return {
-    totalTokens: minus(u.total.totalTokens, u.last.totalTokens),
-    inputTokens: minus(u.total.inputTokens, u.last.inputTokens),
-    cachedInputTokens: minus(u.total.cachedInputTokens, u.last.cachedInputTokens),
-    outputTokens: minus(u.total.outputTokens, u.last.outputTokens),
-    reasoningOutputTokens: minus(u.total.reasoningOutputTokens, u.last.reasoningOutputTokens),
-  };
-}
-
 export function usage(u: CodexTokenUsage, before: CodexTokens | null): ThreadUsage {
-  const b = before ?? { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
-  const turn: CodexTokens = {
-    totalTokens: Math.max(0, u.total.totalTokens - b.totalTokens),
-    inputTokens: Math.max(0, u.total.inputTokens - b.inputTokens),
-    cachedInputTokens: Math.max(0, u.total.cachedInputTokens - b.cachedInputTokens),
-    outputTokens: Math.max(0, u.total.outputTokens - b.outputTokens),
-    reasoningOutputTokens: Math.max(0, u.total.reasoningOutputTokens - b.reasoningOutputTokens),
-  };
+  const turn = before ? minus(u.total, before) : u.total;
   return {
     lastTurn: tokens(turn),
     total: tokens(u.total),

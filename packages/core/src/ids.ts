@@ -18,3 +18,8 @@ export function slugify(name: string): string {
   if (!slug) return "thread";
   return WINDOWS_RESERVED.test(slug) ? `${slug}-thread` : slug;
 }
+
+/** "1 file", "3 files". */
+export function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}

@@ -153,9 +153,6 @@ export const useStore = create<UiStore>((set, get) => ({
       case "cleanup":
         set({ cleanup: msg.candidates });
         return;
-      case "openReview":
-        get().openReview(msg.id);
-        return;
       case "openCleanup":
         get().openCleanup();
         return;

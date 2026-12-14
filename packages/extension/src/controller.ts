@@ -9,6 +9,7 @@ import {
   AppState,
   type CleanupPolicy,
   diffStats,
+  hasTurnInProgress,
   type DiffStats,
   type HostMessage,
   type MemoryView,
@@ -434,9 +435,11 @@ export class Controller implements vscode.Disposable {
   private watchLogs(root: string): void {
     const pattern = new vscode.RelativePattern(vscode.Uri.file(path.join(root, "threads")), "*.jsonl");
     this.logWatcher = vscode.workspace.createFileSystemWatcher(pattern);
-    const changed = () => this.scheduleSync(300);
-    this.logWatcher.onDidChange(changed);
-    this.logWatcher.onDidCreate(changed);
+    this.logWatcher.onDidChange((uri) => {
+      // This window's own writes (a turn it is running) are already read.
+      if (!this.ws?.threads?.leases.holds(path.basename(uri.fsPath, ".jsonl"))) this.scheduleSync(300);
+    });
+    this.logWatcher.onDidCreate(() => this.scheduleSync(300));
   }
 
   private scheduleSync(delay: number): void {
@@ -480,10 +483,9 @@ export class Controller implements vscode.Disposable {
     }
     for (const id of await threads.syncNew()) touched.push(id);
     // A window that was running a turn may have closed: its turn ends here as interrupted.
-    for (const id of await threads.settleOrphans()) {
+    for (const { id, events } of await threads.settleOrphans()) {
       touched.push(id);
-      const { records } = await threads.events(id);
-      this.post({ type: "appendEvents", threadId: id, events: records.slice(-1) });
+      this.post({ type: "appendEvents", threadId: id, events });
     }
     const elsewhere = new Set(await runningElsewhere(threads));
     const changed = touched.length > 0 || !sameSet(elsewhere, this.elsewhere);
@@ -806,7 +808,7 @@ export class Controller implements vscode.Disposable {
   /** Refuses before anything is stopped, so a refused action never cuts a turn short. */
   private assertNotWorking(threads: ThreadService, id: string, action: string): void {
     const t = threads.get(id);
-    if (t.status === "running" || t.status === "awaiting-approval" || this.runner?.isBusy(id)) {
+    if (hasTurnInProgress(t) || this.runner?.isBusy(id)) {
       throw new Error(`${t.name} is working. Stop its turn before ${action}.`);
     }
   }

@@ -96,6 +96,11 @@ export async function readJsonLines<T>(file: string, validate: (raw: unknown) =>
     if (isNotFound(err)) return { records: [], skipped: 0 };
     throw err;
   }
+  return parseJsonLines(text, validate);
+}
+
+/** Parses JSONL text, counting lines that are not JSON or fail validation instead of throwing. */
+function parseJsonLines<T>(text: string, validate: (raw: unknown) => T | null): JsonlRead<T> {
   const records: T[] = [];
   let skipped = 0;
   for (const line of text.split("\n")) {
@@ -151,22 +156,7 @@ export async function readJsonLinesFrom<T>(
     }
     const lastNewline = buf.lastIndexOf(0x0a, got - 1);
     if (lastNewline < 0) return { records: [], skipped: 0, end: start, reset };
-    const records: T[] = [];
-    let skipped = 0;
-    for (const line of buf.toString("utf8", 0, lastNewline).split("\n")) {
-      if (!line.trim()) continue;
-      let raw: unknown;
-      try {
-        raw = JSON.parse(line);
-      } catch {
-        skipped++;
-        continue;
-      }
-      const v = validate(raw);
-      if (v === null) skipped++;
-      else records.push(v);
-    }
-    return { records, skipped, end: start + lastNewline + 1, reset };
+    return { ...parseJsonLines(buf.toString("utf8", 0, lastNewline), validate), end: start + lastNewline + 1, reset };
   } finally {
     await handle.close();
   }

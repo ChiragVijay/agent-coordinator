@@ -1,6 +1,7 @@
 import { open } from "node:fs/promises";
 import * as path from "node:path";
 import { addedFileDiff, parseUnifiedDiff, type ThreadDiff } from "../diff";
+import { count } from "../ids";
 import type { MergeCheck } from "../protocol";
 import type { Thread } from "../schema";
 import { exists } from "./fsutil";
@@ -86,7 +87,7 @@ export async function mergePreflight(git: Git, repoRoot: string, thread: Thread)
     detail: mainChanges.length === 0 ? null : `${count(mainChanges.length, "file")} changed in the main folder. Commit or stash them first.`,
   });
 
-  const dirty = live && thread.worktreePath ? (await git.status(thread.worktreePath, true)).length > 0 : false;
+  const dirty = live && thread.worktreePath ? await git.isDirty(thread.worktreePath) : false;
   const ahead = branchOk && thread.branch ? await git.commitsAhead(repoRoot, base, thread.branch).catch(() => 0) : 0;
   checks.push({
     label: "There are changes to merge",
@@ -133,9 +134,6 @@ export async function mergePreflight(git: Git, repoRoot: string, thread: Thread)
   return { checks, blocking, conflicts, dirty };
 }
 
-export function count(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
-}
 
 /** The commit message the merge sheet starts with: the thread's name. (M3 drafts a fuller one.) */
 export function defaultMergeMessage(thread: Thread): string {

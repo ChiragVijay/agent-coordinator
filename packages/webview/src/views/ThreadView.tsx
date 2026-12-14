@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { agentLabel, type AgentStatus, type DiffStats, type Thread } from "@agent-coordinator/core";
-import { formatBytes, formatTokens, plural } from "../components/format";
+import { agentLabel, type AgentStatus, count, type DiffStats, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
+import { formatBytes, formatTokens } from "../components/format";
 import { Icon } from "../components/Icon";
 import { LABELS, Ring } from "../components/Ring";
 import { send } from "../host";
@@ -172,7 +172,7 @@ function Composer({ thread: t, agent }: { thread: Thread; agent: AgentStatus | u
       setSending(false);
     } else if (errorSeq > sentAt.current.errorSeq) setSending(false);
   }, [asked, errorSeq, sending]);
-  const working = t.status === "running" || t.status === "awaiting-approval";
+  const working = hasTurnInProgress(t);
   const ready = agent?.state === "ready";
   const label = agentLabel(t.agent);
   const canSend = ready && t.status === "idle" && !sending && text.trim().length > 0;
@@ -239,7 +239,7 @@ function DiffBar({ thread: t, stats, onReview }: { thread: Thread; stats: DiffSt
     <div className="diff-bar">
       <Icon name="branch" size={12} />
       <span className="grow">
-        {plural(stats.files, "file")}{" "}
+        {count(stats.files, "file")}{" "}
         <span className="mono small">
           <span className="add">+{stats.added}</span> <span className="del">−{stats.removed}</span>
         </span>

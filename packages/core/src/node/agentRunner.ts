@@ -1,3 +1,4 @@
+import { hasTurnInProgress } from "../reduce";
 import type { AgentEvent, AgentId, ApprovalDecision, Thread, ThreadEvent } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
 import { type NewEvent, ThreadError, type ThreadService } from "./threadService";
@@ -129,7 +130,7 @@ export class AgentRunner {
       // Nothing is running, but the thread thinks so (the agent process died quietly): settle it.
       await this.free(threadId);
       const t = this.threads.get(threadId);
-      if (t.status === "running" || t.status === "awaiting-approval") {
+      if (hasTurnInProgress(t)) {
         await this.store(threadId, [
           { type: "turn-complete", payload: { turnId: null, status: "interrupted", error: null } },
         ]);
@@ -157,18 +158,15 @@ export class AgentRunner {
    * with `reason` as the note, so the thread never shows as working with no agent behind it.
    */
   async stop(threadId: string, reason: string | null = null): Promise<void> {
-    const live = this.live.get(threadId);
-    this.live.delete(threadId);
     const ours = this.busy.has(threadId) || this.threads.leases.holds(threadId);
-    if (live) {
-      const session = live.session ?? (await live.starting?.catch(() => null));
-      await session?.dispose().catch(() => undefined);
+    if (this.live.has(threadId)) {
+      await this.close(threadId);
       this.hooks.activity(threadId, null);
     }
     const t = this.threads.has(threadId) ? this.threads.get(threadId) : null;
     // A turn another window is running is that window's to end.
     const elsewhere = !ours && (await this.threads.leases.elsewhere(threadId).catch(() => null));
-    if (t && !elsewhere && (t.status === "running" || t.status === "awaiting-approval")) {
+    if (t && !elsewhere && hasTurnInProgress(t)) {
       await this.store(threadId, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
     }
     await this.free(threadId);
@@ -234,10 +232,10 @@ export class AgentRunner {
     return entry.starting;
   }
 
-  /** Stores events in order; reports a failure to store instead of throwing from a callback. */
   /** Writes still under way; dispose waits for them so none lands after the project closes. */
   private readonly writing = new Set<Promise<void>>();
 
+  /** Stores events in order; reports a failure to store instead of throwing from a callback. */
   private store(threadId: string, events: NewEvent[]): Promise<void> {
     const write = this.storeNow(threadId, events).finally(() => this.writing.delete(write));
     this.writing.add(write);

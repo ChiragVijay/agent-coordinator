@@ -130,7 +130,6 @@ export const HostMessage = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("mergeResult"), threadId: z.string(), result: MergeResult }),
   z.object({ type: z.literal("cleanup"), candidates: z.array(CleanupCandidate) }),
-  z.object({ type: z.literal("openReview"), id: z.string() }),
   z.object({ type: z.literal("openCleanup") }),
 ]);
 export type HostMessage = z.infer<typeof HostMessage>;

@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { agentLabel, type Thread, type ThreadEvent } from "@agent-coordinator/core";
+import { agentLabel, count, type Thread, type ThreadEvent } from "@agent-coordinator/core";
 import { Icon } from "../components/Icon";
-import { plural } from "../components/format";
 import { ago } from "../components/time";
 import { send } from "../host";
 import type { Live } from "../store";
@@ -125,9 +124,9 @@ function Steps({ steps }: { steps: Step[] }) {
     }
   }
   const parts = [
-    commands && `ran ${plural(commands, "command")}`,
-    files.size && `edited ${plural(files.size, "file")}`,
-    tools && `used ${plural(tools, "tool")}`,
+    commands && `ran ${count(commands, "command")}`,
+    files.size && `edited ${count(files.size, "file")}`,
+    tools && `used ${count(tools, "tool")}`,
   ].filter(Boolean) as string[];
   const summary = parts.join(", ") || "did some work";
   const failed = steps.some((s) => s.payload.status === "failed");
@@ -342,7 +341,7 @@ function describe(e: ThreadEvent, agent: string): string | null {
     case "session-started":
       return e.payload.resumed ? `${agent} picked up its earlier session.` : `${agent} started a new session.`;
     case "merged":
-      return `Merged into ${e.payload.into} as ${e.payload.commit.slice(0, 7)} (${e.payload.strategy === "squash" ? "squash" : "merge commit"}, ${plural(e.payload.files, "file")}).`;
+      return `Merged into ${e.payload.into} as ${e.payload.commit.slice(0, 7)} (${e.payload.strategy === "squash" ? "squash" : "merge commit"}, ${count(e.payload.files, "file")}).`;
     default:
       return null;
   }

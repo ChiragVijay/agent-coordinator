@@ -1,5 +1,5 @@
-import { agentLabel, type DiffStats, type Thread } from "@agent-coordinator/core";
-import { formatBytes, plural } from "../components/format";
+import { agentLabel, count, type DiffStats, type Thread } from "@agent-coordinator/core";
+import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
 import { Ring } from "../components/Ring";
 import { ago } from "../components/time";
@@ -102,7 +102,7 @@ function UsageFooter() {
     <footer className="list-foot" data-warn={warn}>
       <Icon name="folder" size={12} />
       <span className="grow">
-        {u.count} of {plural(u.maxCount, "worktree")} · {formatBytes(u.bytes)} of {formatBytes(u.maxBytes)}
+        {u.count} of {count(u.maxCount, "worktree")} · {formatBytes(u.bytes)} of {formatBytes(u.maxBytes)}
       </span>
       <button type="button" className="link" onClick={openCleanup}>
         Clean up…
@@ -151,7 +151,7 @@ function subtitle(t: Thread, stats: DiffStats | undefined): string {
   if (t.discarded) return "Discarded";
   if (t.keptReason) return "Archived, worktree kept";
   if (t.note && t.status !== "archived") return t.note;
-  const changes = stats ? `${plural(stats.files, "file")} · +${stats.added} −${stats.removed}` : null;
+  const changes = stats ? `${count(stats.files, "file")} · +${stats.added} −${stats.removed}` : null;
   switch (t.status) {
     case "paused":
       return changes ? `Paused · ${changes}` : "Paused";

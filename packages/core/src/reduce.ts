@@ -78,3 +78,8 @@ export function replay(events: readonly ThreadEvent[]): Thread | null {
   for (const e of events) thread = applyEvent(thread, e);
   return thread;
 }
+
+/** A turn is under way: the agent is working, or waiting for an approval. */
+export function hasTurnInProgress(t: Pick<Thread, "status">): boolean {
+  return t.status === "running" || t.status === "awaiting-approval";
+}

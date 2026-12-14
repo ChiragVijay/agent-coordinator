@@ -3,7 +3,8 @@ import * as path from "node:path";
 import type { CleanupCandidate, CleanupPolicy } from "../protocol";
 import type { Thread } from "../schema";
 import type { Git } from "./git";
-import { count } from "./review";
+import { count } from "../ids";
+import { hasTurnInProgress } from "../reduce";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -19,7 +20,7 @@ export async function cleanupCandidates(
 ): Promise<CleanupCandidate[]> {
   const out: CleanupCandidate[] = [];
   for (const t of threads) {
-    if (!t.worktreePath || t.status === "running" || t.status === "awaiting-approval") continue;
+    if (!t.worktreePath || hasTurnInProgress(t)) continue;
     if (!(await opts.exists(t.worktreePath))) continue;
     const reason = whyRemovable(t, opts.idleDays, opts.now);
     if (!reason) continue;
@@ -53,7 +54,7 @@ export function whyRemovable(t: Thread, idleDays: number, now: Date): string | n
 export function autoCleanupIds(threads: readonly Thread[], policy: CleanupPolicy, idleDays: number, now: Date): string[] {
   if (policy !== "idle") return [];
   return threads
-    .filter((t) => t.worktreePath && t.status !== "running" && t.status !== "awaiting-approval")
+    .filter((t) => t.worktreePath && !hasTurnInProgress(t))
     .filter((t) => whyRemovable(t, idleDays, now) !== null && !t.keptReason)
     .map((t) => t.id);
 }

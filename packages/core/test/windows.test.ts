@@ -81,7 +81,7 @@ describe("several VS Code windows on one repository", () => {
     expect(await b.settleOrphans()).toEqual([]);
     // Window A goes away without finishing the turn.
     await a.leases.dispose();
-    expect(await b.settleOrphans()).toEqual([t.id]);
+    expect((await b.settleOrphans()).map((s) => s.id)).toEqual([t.id]);
     expect(b.get(t.id).status).toBe("idle");
     expect(await b.settleOrphans()).toEqual([]);
   });

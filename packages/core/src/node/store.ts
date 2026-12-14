@@ -82,6 +82,12 @@ export class NewerSchemaError extends Error {
 
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
+/** A log line as an event, or null when it is not one (a damaged or unknown line). */
+function validEvent(raw: unknown): ThreadEvent | null {
+  const r = ThreadEvent.safeParse(raw);
+  return r.success ? r.data : null;
+}
+
 function assertId(id: string): string {
   if (!ID.test(id)) throw new Error(`Invalid id: ${JSON.stringify(id)}`);
   return id;
@@ -212,20 +218,14 @@ export class FileStore implements Store {
   readEvents(threadId: string): Promise<JsonlRead<ThreadEvent>> {
     const file = this.p("threads", `${assertId(threadId)}.jsonl`);
     return this.queue.run(file, () =>
-      readJsonLines(file, (raw) => {
-        const r = ThreadEvent.safeParse(raw);
-        return r.success ? r.data : null;
-      }),
+      readJsonLines(file, validEvent),
     );
   }
 
   readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>> {
     const file = this.p("threads", `${assertId(threadId)}.jsonl`);
     return this.queue.run(file, () =>
-      readJsonLinesFrom(file, from, (raw) => {
-        const r = ThreadEvent.safeParse(raw);
-        return r.success ? r.data : null;
-      }),
+      readJsonLinesFrom(file, from, validEvent),
     );
   }
 

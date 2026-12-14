@@ -1,5 +1,6 @@
+import { count } from "@agent-coordinator/core";
 import { useEffect, useState } from "react";
-import { formatBytes, plural } from "../components/format";
+import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
 import { send } from "../host";
 import { useStore } from "../store";
@@ -40,7 +41,7 @@ export function CleanupView() {
         <section className="card">
           <div className="card-title">
             <Icon name="folder" />
-            {formatBytes(u.bytes)} of {formatBytes(u.maxBytes)} · {u.count} of {plural(u.maxCount, "worktree")}
+            {formatBytes(u.bytes)} of {formatBytes(u.maxBytes)} · {u.count} of {count(u.maxCount, "worktree")}
           </div>
           <Meter value={u.bytes ?? 0} max={u.maxBytes} />
           <p className="small muted">
