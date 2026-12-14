@@ -84,7 +84,9 @@ export async function mergePreflight(
   // the thread was started from. Never a thread's own worktree, which would bury the merge there.
   const found = (await git.checkouts(repoRoot).catch(() => new Map<string, string>())).get(base) ?? null;
   const skipped = found !== null && (await isAmong(found, [thread.worktreePath, ...(opts.skip ?? [])]));
-  const target = skipped ? null : found;
+  // git keeps listing a worktree whose folder was deleted until it is pruned.
+  const gone = found !== null && !skipped && !(await exists(found));
+  const target = skipped || gone ? null : found;
   const inMain = target !== null && (await sameFolder(target, repoRoot));
   const where = inMain ? "the main folder" : target ?? "";
   checks.push({
@@ -93,8 +95,10 @@ export async function mergePreflight(
     detail: target
       ? null
       : skipped
-        ? `${base} is checked out only in a thread's worktree. Switch that worktree back to its own branch, then check ${base} out in the main folder.`
-        : `No folder has ${base} checked out. Check it out in the main folder first.`,
+        ? `${base} is checked out only in a thread's worktree (${found}), where a merge can't land. Switch that worktree to another branch, check ${base} out in the main folder, then merge.`
+        : gone
+          ? `git still lists ${found} for ${base}, but that folder is gone. Run "git worktree prune", check ${base} out again, then merge.`
+          : `No folder has ${base} checked out. Check it out in the main folder first.`,
   });
 
   const targetChanges = target ? await git.status(target, false).catch(() => []) : [];

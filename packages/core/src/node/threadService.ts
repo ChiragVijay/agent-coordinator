@@ -186,6 +186,9 @@ export class ThreadService {
         throw new ThreadError("This repository has no commits yet. Make a first commit, then create a thread.");
       }
       const baseBranch = await this.startingBranch();
+      if (!baseBranch) {
+        throw new ThreadError("This folder is on a detached commit, not a branch. Check out a branch, then create a thread.");
+      }
       const id = await this.uniqueId(slugify(name));
       const branch = `ac/${id}`;
       const worktreePath = path.join(this.worktreeRoot, id);
@@ -376,19 +379,14 @@ export class ThreadService {
   }
 
   /**
-   * Merges the thread's branch into its base branch in the main checkout. Uncommitted work in
-   * the worktree is committed to the thread's branch first. Conflicts are found before
-   * anything is touched; if git still stops, the merge is undone, so the base branch is left
-   * exactly as it was.
-   */
-  /**
    * The branch a new thread starts from: whatever this window's checkout has checked out. A
    * window opened on one of this project's thread worktrees starts from the main folder instead,
-   * so threads never branch off another thread.
+   * so threads never branch off another thread. Null when that checkout is on a detached
+   * commit, which a thread could never merge back into.
    */
-  async startingBranch(): Promise<string> {
+  async startingBranch(): Promise<string | null> {
     const from = (await this.isThreadWorktree(this.from)) ? this.repoRoot : this.from;
-    return this.git.currentBranch(from);
+    return this.git.branchName(from);
   }
 
   /** The checks before a merge, and the folder it would land in. */
@@ -402,6 +400,13 @@ export class ThreadService {
     return false;
   }
 
+  /**
+   * Merges the thread's branch into its base branch, in the folder that has the base branch
+   * checked out (the main folder, or the linked worktree the thread was started from).
+   * Uncommitted work in the worktree is committed to the thread's branch first. Conflicts are
+   * found before anything is touched; if git still stops, the merge is undone, so the base
+   * branch is left exactly as it was.
+   */
   merge(id: string, opts: MergeOptions): Promise<{ result: MergeResult; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
       await this.assertHere(id);

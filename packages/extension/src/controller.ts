@@ -186,7 +186,13 @@ export class Controller implements vscode.Disposable {
   private async readBranch(): Promise<void> {
     const threads = this.ws?.threads;
     if (!this.repo.ok || !threads) return;
-    this.repo = { ...this.repo, branch: await threads.startingBranch().catch(() => "(no commits)") };
+    let branch: string | null;
+    try {
+      branch = await threads.startingBranch();
+    } catch {
+      return; // Keep the branch read when the window opened (an empty repository has none yet).
+    }
+    this.repo = { ...this.repo, branch: branch ?? "a detached commit (check out a branch first)" };
   }
 
   private async loadInto(
@@ -207,7 +213,7 @@ export class Controller implements vscode.Disposable {
     const top = await git.repoRoot(dir);
     const repoRoot = top ? await git.mainRoot(top) : null;
     this.repo = repoRoot
-      ? { ok: true, root: repoRoot, branch: "" }
+      ? { ok: true, root: repoRoot, branch: await git.currentBranch(top ?? repoRoot).catch(() => "(no commits)") }
       : { ok: false, reason: "This folder is not a git repository. Memory works; threads need git for their worktrees." };
 
     const config = settings(folder);
@@ -865,9 +871,13 @@ export class Controller implements vscode.Disposable {
     if (!targetRoot) throw new Error("VS Code gave this workspace no storage folder.");
     // Another window running a turn keeps writing to the old location; a copy taken now would
     // miss the end of that turn, and the two would drift apart.
-    if (ws.threads && (await runningElsewhere(ws.threads)).length) {
-      throw new Error("A thread is working in another VS Code window. Switch storage once it finishes there.");
-    }
+    // Checked again after the dialog, in case a turn started while it was open.
+    const assertNoneElsewhere = async () => {
+      if (ws.threads && (await runningElsewhere(ws.threads)).length) {
+        throw new Error("A thread is working in another VS Code window. Switch storage once it finishes there.");
+      }
+    };
+    await assertNoneElsewhere();
     const label = target === "repo" ? "the repo (.coordinator/)" : "extension storage (outside the repo)";
     const others =
       " Other VS Code windows on this repository (a subfolder or a worktree) keep using the old location until you switch them too, so their threads won't show here.";
@@ -883,6 +893,7 @@ export class Controller implements vscode.Disposable {
       "Move",
     );
     if (choice !== "Move") return;
+    await assertNoneElsewhere();
     await copyStore(ws.store.root, targetRoot);
     await settings(folder).update("storage", target, vscode.ConfigurationTarget.WorkspaceFolder);
     // The configuration listener reloads from the new root.

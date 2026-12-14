@@ -144,3 +144,28 @@ describe("a window opened on a linked worktree", () => {
     expect(result.ok).toBe(false);
   });
 });
+
+describe("a window on a detached checkout or a deleted worktree", () => {
+  it("refuses to start a thread from a detached commit, which it could never merge back into", async () => {
+    const r = tempRepo();
+    const detached = path.join(tempDir(), "detached");
+    git(r, "worktree", "add", "-q", "--detach", detached);
+    const threads = (await openWorkspace({ root: tempDir("ac-store-"), mode: "extension", name: "demo", repoRoot: r, from: detached })).threads!;
+    expect(await threads.startingBranch()).toBeNull();
+    await expect(threads.create({ name: "Notes", agent: "codex" })).rejects.toThrow(/detached commit/);
+  });
+
+  it("stops a merge into a worktree whose folder was deleted but not pruned", async () => {
+    const r = tempRepo();
+    const linked = path.join(tempDir(), "feature");
+    git(r, "worktree", "add", "-q", "-b", "feature", linked);
+    const threads = (await openWorkspace({ root: tempDir("ac-store-"), mode: "extension", name: "demo", repoRoot: r, from: linked })).threads!;
+    const t = await threads.create({ name: "Notes", agent: "codex" });
+    writeFileSync(path.join(t.worktreePath!, "notes.md"), "notes\n");
+    rmSync(linked, { recursive: true, force: true });
+    const pre = await threads.preflight(t.id);
+    expect(pre.target).toBeNull();
+    expect(pre.blocking?.detail).toMatch(/git worktree prune/);
+    expect((await threads.merge(t.id, { strategy: "squash", message: "x", removeWorktree: false, deleteBranch: false, archive: false })).result.ok).toBe(false);
+  });
+});

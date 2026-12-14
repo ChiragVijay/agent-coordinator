@@ -82,6 +82,12 @@ export class Git {
     return name === "HEAD" ? (await this.run(cwd, ["rev-parse", "--short", "HEAD"])).trim() : name;
   }
 
+  /** The branch checked out in `cwd`, or null when its HEAD is detached. */
+  async branchName(cwd: string): Promise<string | null> {
+    const r = await this.exec(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]);
+    return r.code === 0 ? r.stdout.trim() || null : null;
+  }
+
   async hasCommits(cwd: string): Promise<boolean> {
     try {
       await this.run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -100,7 +106,6 @@ export class Git {
     }
   }
 
-  /** Creates `branch` from `base` and checks it out in a new worktree at `dir`. */
   /**
    * The folders where each branch is checked out: the main checkout and every linked worktree,
    * by branch name. A detached checkout has no branch and is left out.
@@ -125,6 +130,7 @@ export class Git {
     return found;
   }
 
+  /** Creates `branch` from `base` and checks it out in a new worktree at `dir`. */
   async addWorktree(cwd: string, dir: string, branch: string, base: string): Promise<void> {
     await this.run(cwd, ["worktree", "add", "-b", branch, dir, base]);
   }
