@@ -13,6 +13,10 @@ export function NewThread() {
   const openCleanup = useStore((s) => s.openCleanup);
   const [name, setName] = useState("");
   const [agent, setAgent] = useState<AgentId>("codex");
+  // Set on submit to the error count at that moment; a new error means the create was refused.
+  const errorSeq = useStore((s) => s.errorSeq);
+  const [sentAt, setSentAt] = useState<number | null>(null);
+  const creating = sentAt === errorSeq;
   const status = (id: AgentId) => app.agents.find((a) => a.agent === id);
 
   const folder = app.project?.worktrees;
@@ -32,10 +36,11 @@ export function NewThread() {
   const agentReady = status(agent)?.state === "ready";
   const valid = name.trim().length > 0 && agentReady && !atLimit;
 
+  // The form stays until the host opens the new thread, so a refused create keeps what was typed.
   const create = () => {
-    if (!valid || busy) return;
+    if (!valid || busy || creating) return;
+    setSentAt(errorSeq);
     send({ type: "createThread", name: name.trim(), agent });
-    go({ newThread: false });
   };
 
   return (
@@ -148,7 +153,7 @@ export function NewThread() {
       )}
 
       <div className="row">
-        <button type="submit" className="btn" disabled={!valid || !!busy}>
+        <button type="submit" className="btn" disabled={!valid || !!busy || creating}>
           <Icon name="plus" />
           Create thread
         </button>

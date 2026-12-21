@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { agentLabel, count, type Thread, type ThreadEvent } from "@agent-coordinator/core";
 import { Icon } from "../components/Icon";
 import { ago } from "../components/time";
@@ -228,6 +228,13 @@ function ApprovalButtons({
   setAlways: (v: boolean) => void;
   answer: (decision: "allow" | "allow-always" | "deny") => void;
 }) {
+  const allow = useRef<HTMLButtonElement>(null);
+  // Ready for the keyboard, but never taken from a field being typed in: a keystroke meant
+  // for the composer must not land on Allow.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body) allow.current?.focus();
+  }, []);
   return (
     <>
       {command && (
@@ -237,7 +244,7 @@ function ApprovalButtons({
         </label>
       )}
       <div className="row">
-        <button type="button" className="btn" autoFocus onClick={() => answer(always ? "allow-always" : "allow")}>
+        <button type="button" className="btn" ref={allow} onClick={() => answer(always ? "allow-always" : "allow")}>
           <Icon name="check" />
           Allow
         </button>

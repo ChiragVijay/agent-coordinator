@@ -21,8 +21,11 @@ export function ThreadView({ id }: { id: string }) {
   const [renaming, setRenaming] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
   const count = (log?.events.length ?? 0) + Object.values(live?.text ?? {}).join("").length;
-  // Follow the conversation as it grows.
-  useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [count]);
+  // Follow the conversation as it grows. A block body on purpose: newer Chromium returns a
+  // Promise from scrollIntoView, and React would call a returned value as the effect's cleanup.
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: "end" });
+  }, [count]);
 
   if (!thread) return null;
   const t = thread;
@@ -325,7 +328,9 @@ function RenameField({ thread, onDone }: { thread: Thread; onDone: () => void })
   // Enter, Escape and blur can each end the edit, and removing the field can fire a blur of
   // its own. Only the first one counts, so Escape never turns into a rename.
   const finished = useRef(false);
-  useEffect(() => ref.current?.select(), []);
+  useEffect(() => {
+    ref.current?.select();
+  }, []);
   const finish = (save: boolean) => {
     if (finished.current) return;
     finished.current = true;

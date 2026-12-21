@@ -48,6 +48,7 @@ const state: AppState = {
     thread("worktree-manager", "Worktree manager", {
       status: "awaiting-approval",
       note: "Wants to run pnpm test",
+      pendingApprovals: ["r1"],
       usage,
       updatedAt: min(0),
     }),

@@ -154,8 +154,8 @@
           "default": "extension",
           "scope": "resource",
           "enumDescriptions": [
-            "Private to this machine, in VS Code's storage for this workspace. Nothing shows in git status.",
-            "In .coordinator/ at the workspace root, so memory travels with the code. Event logs are git-ignored."
+            "Private to this machine, in VS Code's storage for this repository. Nothing shows in git status.",
+            "In .coordinator/ at the repository root, so memory travels with the code. Event logs are git-ignored."
           ],
           "markdownDescription": "Where project memory and threads are kept. Use **Agent Coordinator: Switch Memory Storage** to move existing data. Worktrees have their own setting, `#agentCoordinator.worktreesFolder#`."
         },

@@ -573,7 +573,6 @@ export class ThreadService {
   }
 }
 
-/** A thread whose agent is mid-turn cannot be archived or discarded. */
 /** git's own explanation of a failure, which is what the user needs to see. */
 function gitMessage(err: unknown): string {
   if (err instanceof GitError) return err.stderr.trim();
