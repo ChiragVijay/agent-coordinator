@@ -19,6 +19,9 @@ export class GitError extends Error {
  * from the UI can never be interpreted as shell syntax.
  */
 export class Git {
+  /** Whether `git worktree list -z` works here (git 2.36+); turned off after it first fails. */
+  private worktreeListZ = true;
+
   constructor(private readonly gitPath = "git") {}
 
   async run(cwd: string, args: readonly string[], env: Record<string, string> = {}): Promise<string> {
@@ -82,6 +85,12 @@ export class Git {
     return name === "HEAD" ? (await this.run(cwd, ["rev-parse", "--short", "HEAD"])).trim() : name;
   }
 
+  /** The branch checked out in `cwd`, or null when its HEAD is detached. */
+  async branchName(cwd: string): Promise<string | null> {
+    const r = await this.exec(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]);
+    return r.code === 0 ? r.stdout.trim() || null : null;
+  }
+
   async hasCommits(cwd: string): Promise<boolean> {
     try {
       await this.run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -98,6 +107,29 @@ export class Git {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * The folders where each branch is checked out: the main checkout and every linked worktree,
+   * by branch name. A detached checkout has no branch and is left out.
+   */
+  async checkouts(cwd: string): Promise<Map<string, string>> {
+    // `-z` (git 2.36+) keeps unusual folder names intact; older git separates fields by line.
+    // Once `-z` has failed where the plain form works, this git is too old for it: skip the try.
+    let out = this.worktreeListZ ? await this.run(cwd, ["worktree", "list", "--porcelain", "-z"]).catch(() => null) : null;
+    const sep = out !== null ? "\0" : "\n";
+    if (out === null) {
+      out = await this.run(cwd, ["worktree", "list", "--porcelain"]);
+      this.worktreeListZ = false;
+    }
+    const found = new Map<string, string>();
+    let dir: string | null = null;
+    for (const field of out.split(sep)) {
+      if (field.startsWith("worktree ")) dir = path.normalize(field.slice("worktree ".length));
+      else if (field.startsWith("branch refs/heads/") && dir) found.set(field.slice("branch refs/heads/".length), dir);
+      else if (field === "") dir = null;
+    }
+    return found;
   }
 
   /** Creates `branch` from `base` and checks it out in a new worktree at `dir`. */

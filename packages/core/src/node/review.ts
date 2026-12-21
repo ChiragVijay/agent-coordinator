@@ -4,7 +4,7 @@ import { addedFileDiff, parseUnifiedDiff, type ThreadDiff } from "../diff";
 import { count } from "../ids";
 import type { MergeCheck } from "../protocol";
 import type { Thread } from "../schema";
-import { exists } from "./fsutil";
+import { exists, isAmongFolders, sameFolder } from "./fsutil";
 import type { Git } from "./git";
 
 /** Untracked files larger than this are listed without their contents. */
@@ -52,13 +52,20 @@ export interface Preflight {
   blocking: MergeCheck | null;
   conflicts: string[];
   dirty: boolean;
+  /** The folder that has the base branch checked out, where the merge lands; null when none does. */
+  target: string | null;
 }
 
 /**
  * The checks the merge sheet shows. Nothing here changes a file: conflicts are found with
  * `git merge-tree`, which works on commits only.
  */
-export async function mergePreflight(git: Git, repoRoot: string, thread: Thread): Promise<Preflight> {
+export async function mergePreflight(
+  git: Git,
+  repoRoot: string,
+  thread: Thread,
+  opts: { skip?: readonly (string | null)[] } = {},
+): Promise<Preflight> {
   const checks: MergeCheck[] = [];
   const base = thread.baseBranch;
   const live = thread.worktreePath !== null && (await exists(thread.worktreePath));
@@ -73,18 +80,33 @@ export async function mergePreflight(git: Git, repoRoot: string, thread: Thread)
     detail: branchOk ? null : "The branch was deleted, so there is nothing to merge.",
   });
 
-  const current = await git.currentBranch(repoRoot).catch(() => "");
+  // The merge lands where the base branch is checked out: the main folder, or a linked worktree
+  // the thread was started from. Never a thread's own worktree, which would bury the merge there.
+  const found = (await git.checkouts(repoRoot).catch(() => new Map<string, string>())).get(base) ?? null;
+  let target: string | null = null;
+  let missing = `No folder has ${base} checked out. Check it out in the main folder first.`;
+  if (found !== null && (await isAmongFolders(found, [thread.worktreePath, ...(opts.skip ?? [])]))) {
+    missing = `${base} is checked out only in a thread's worktree (${found}), where a merge can't land. Switch that worktree to another branch, check ${base} out in the main folder, then merge.`;
+  } else if (found !== null && !(await exists(found))) {
+    // git keeps listing a worktree whose folder was deleted until it is pruned.
+    missing = `git still lists ${found} for ${base}, but that folder is gone. Run "git worktree prune", check ${base} out again, then merge.`;
+  } else {
+    target = found;
+  }
+  const inMain = target !== null && (await sameFolder(target, repoRoot));
+  const where = inMain ? "the main folder" : target ?? "";
+  const Where = inMain ? "The main folder" : where;
   checks.push({
-    label: `${base} is checked out in the main folder`,
-    ok: current === base,
-    detail: current === base ? null : `The main folder is on ${current || "a detached commit"}. Switch it to ${base} first.`,
+    label: target ? `${base} is checked out in ${where}` : `${base} is checked out`,
+    ok: target !== null,
+    detail: target ? null : missing,
   });
 
-  const mainChanges = await git.status(repoRoot, false).catch(() => []);
+  const targetChanges = target ? await git.status(target, false).catch(() => []) : [];
   checks.push({
     label: `${base} has no uncommitted changes`,
-    ok: mainChanges.length === 0,
-    detail: mainChanges.length === 0 ? null : `${count(mainChanges.length, "file")} changed in the main folder. Commit or stash them first.`,
+    ok: targetChanges.length === 0,
+    detail: targetChanges.length === 0 ? null : `${count(targetChanges.length, "file")} changed in ${where}. Commit or stash them first.`,
   });
 
   const dirty = live && thread.worktreePath ? await git.isDirty(thread.worktreePath) : false;
@@ -100,14 +122,14 @@ export async function mergePreflight(git: Git, repoRoot: string, thread: Thread)
   let rev: string | null = branchOk ? thread.branch : null;
   if (rev && dirty && thread.worktreePath) rev = await git.snapshotCommit(thread.worktreePath).catch(() => rev);
 
-  if (rev) {
+  if (rev && target) {
     const added = await git.addedFiles(repoRoot, base, rev).catch(() => []);
-    const inTheWay = added.length ? await git.untrackedAmong(repoRoot, added).catch(() => []) : [];
+    const inTheWay = added.length ? await git.untrackedAmong(target, added).catch(() => []) : [];
     checks.push({
       label: "No untracked files in the way",
       ok: inTheWay.length === 0,
       detail: inTheWay.length
-        ? `The main folder has ${inTheWay.length === 1 ? "an untracked file" : "untracked files"} the merge would overwrite: ${inTheWay
+        ? `${Where} has ${inTheWay.length === 1 ? "an untracked file" : "untracked files"} the merge would overwrite: ${inTheWay
             .slice(0, 5)
             .join(", ")}${inTheWay.length > 5 ? ` and ${inTheWay.length - 5} more` : ""}. Move or delete ${inTheWay.length === 1 ? "it" : "them"}, then merge.`
         : null,
@@ -131,7 +153,7 @@ export async function mergePreflight(git: Git, repoRoot: string, thread: Thread)
             : null,
     });
   }
-  return { checks, blocking, conflicts, dirty };
+  return { checks, blocking, conflicts, dirty, target };
 }
 
 
