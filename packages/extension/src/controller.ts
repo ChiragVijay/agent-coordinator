@@ -509,7 +509,6 @@ export class Controller implements vscode.Disposable {
         project: null,
         repo: this.repo,
         threads: [],
-        summaries: {},
         memory: EMPTY_MEMORY,
         stats: {},
         worktreeUsage: null,
@@ -519,11 +518,6 @@ export class Controller implements vscode.Disposable {
       };
     }
     const threads = ws.threads?.list() ?? [];
-    const summaries: Record<string, string> = {};
-    for (const t of threads) {
-      const s = await ws.store.readSummary(t.id);
-      if (s) summaries[t.id] = s;
-    }
     return AppState.parse({
       project: {
         name: ws.project.name,
@@ -539,7 +533,6 @@ export class Controller implements vscode.Disposable {
       },
       repo: this.repo,
       threads,
-      summaries,
       memory: await ws.memory.view(),
       stats: ws.threads ? this.worktrees.changes(ws.threads) : {},
       worktreeUsage: ws.threads ? await this.worktrees.usage(ws.threads) : null,
@@ -812,7 +805,7 @@ export class Controller implements vscode.Disposable {
         modal: true,
         detail:
           target === "repo"
-            ? `Memory and summaries will sit in .coordinator/ and can be committed. Event logs stay git-ignored. Worktrees don't move. The old copy is kept.${others}`
+            ? `The memory will sit in .coordinator/ and can be committed. Event logs stay git-ignored. Worktrees don't move. The old copy is kept.${others}`
             : `Memory will be private to this machine. Worktrees don't move. The .coordinator/ folder is kept; delete it yourself if you no longer want it.${others}`,
       },
       "Move",

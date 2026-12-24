@@ -460,7 +460,6 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
     worktreeSettings: { cleanup: "onMerge", idleDays: 7, deleteMergedBranches: true },
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
     chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere") },
-    summaries: {},
     memory: {
       preamble: "# Project memory",
       sections: [

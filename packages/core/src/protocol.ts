@@ -95,7 +95,6 @@ export const AppState = z.object({
     .nullable(),
   repo: RepoState,
   threads: z.array(Thread),
-  summaries: z.record(z.string(), z.string()),
   memory: MemoryView,
   agents: z.array(AgentStatus),
   /** When agents were last looked for; null while the first scan runs. */

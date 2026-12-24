@@ -104,7 +104,7 @@ describe("Agent Coordinator in VS Code", () => {
     const { readFile } = promises;
     const slow = new Promise<void>((started) => {
       promises.readFile = (async (...args: Parameters<typeof readFile>) => {
-        if (String(args[0]).endsWith(".summary.md")) {
+        if (String(args[0]).endsWith("memory.md")) {
           promises.readFile = readFile;
           started();
           await new Promise((r) => setTimeout(r, 500));

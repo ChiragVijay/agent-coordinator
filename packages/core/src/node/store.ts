@@ -37,7 +37,6 @@ import {
  *   chat.jsonl               the coordinator chat, append-only; "New chat" moves it to chat-<time>.jsonl
  *   threads/<id>.json        snapshot of the thread (a cache of its log)
  *   threads/<id>.jsonl       append-only events
- *   threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
  *   live/<id>.json           the window running the thread's turn now (see TurnLeases)
  *   live/chat/               the same for the coordinator chat, apart so no thread's name can match it
  *
@@ -66,8 +65,6 @@ export interface Store {
   readEvents(threadId: string): Promise<JsonlRead<ThreadEvent>>;
   /** The log's complete lines from byte `from` on, to pick up what another window wrote. */
   readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>>;
-  readSummary(threadId: string): Promise<string | null>;
-  writeSummary(threadId: string, text: string): Promise<void>;
 
   readChat(): Promise<ChatEvent[]>;
   appendChat(event: ChatEvent): Promise<void>;
@@ -102,7 +99,7 @@ function assertId(id: string): string {
 }
 
 /** Files ignored in repo mode: logs and local snapshots stay private, memory is committed. */
-export const REPO_GITIGNORE = `# Agent Coordinator: memory and summaries are committed;
+export const REPO_GITIGNORE = `# Agent Coordinator: the project memory is committed;
 # event logs and thread snapshots (machine-local paths) are not.
 threads/*.jsonl
 threads/*.json
@@ -238,15 +235,6 @@ export class FileStore implements Store {
     return this.queue.run(file, () =>
       readJsonLinesFrom(file, from, validEvent),
     );
-  }
-
-  readSummary(threadId: string): Promise<string | null> {
-    return readTextOrNull(this.p("threads", `${assertId(threadId)}.summary.md`));
-  }
-
-  writeSummary(threadId: string, text: string): Promise<void> {
-    const file = this.p("threads", `${assertId(threadId)}.summary.md`);
-    return this.queue.run(file, () => writeFileAtomic(file, text));
   }
 
   async readChat(): Promise<ChatEvent[]> {

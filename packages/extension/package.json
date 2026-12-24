@@ -66,6 +66,11 @@
         "icon": "$(add)"
       },
       {
+        "command": "agentCoordinator.showChat",
+        "title": "Show Chat",
+        "category": "Agent Coordinator"
+      },
+      {
         "command": "agentCoordinator.showThreads",
         "title": "Show Threads",
         "category": "Agent Coordinator"
@@ -118,7 +123,7 @@
         {
           "command": "agentCoordinator.refresh",
           "when": "view == agentCoordinator.home",
-          "group": "navigation@2"
+          "group": "3_view@1"
         },
         {
           "command": "agentCoordinator.openMemoryFile",
