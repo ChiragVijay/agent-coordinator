@@ -26,7 +26,11 @@ export const AgentId = z.union([
 ]);
 export type AgentId = z.infer<typeof AgentId>;
 
-export const ThreadStatus = z.enum(["idle", "running", "awaiting-approval", "paused", "archived"]);
+/** `paused` was a status in earlier builds; a thread that still has it reads as idle. */
+export const ThreadStatus = z.preprocess(
+  (s) => (s === "paused" ? "idle" : s),
+  z.enum(["idle", "running", "awaiting-approval", "archived"]),
+);
 export type ThreadStatus = z.infer<typeof ThreadStatus>;
 
 /** Token counts for one turn or a whole thread, as the agent reports them. */

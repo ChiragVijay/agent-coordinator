@@ -8,7 +8,7 @@ const ARCS = [
 
 /**
  * The thread status ring from the logo: spinning blue while running, one amber arc that
- * pulses when it needs you, quiet grey when idle, an empty core when paused or archived.
+ * pulses when it needs you, quiet grey when idle, an empty core when archived.
  */
 export function Ring({ status, size = 16 }: { status: ThreadStatus; size?: number }) {
   const look = LOOKS[status];
@@ -34,7 +34,6 @@ const LOOKS: Record<ThreadStatus, { arcs: [string, string, string]; core: string
   running: { arcs: ["var(--ac-run)", "var(--ac-run)", "var(--ac-run)"], core: "var(--ac-run)", coreStroke: "none" },
   "awaiting-approval": { arcs: ["var(--ac-wait)", mute, mute], core: "var(--ac-wait)", coreStroke: "none" },
   idle: { arcs: [mute, mute, mute], core: "var(--ac-muted)", coreStroke: "none" },
-  paused: { arcs: [mute, mute, mute], core: "none", coreStroke: "var(--ac-muted)" },
   archived: { arcs: [mute, mute, mute], core: "none", coreStroke: mute },
 };
 
@@ -42,6 +41,5 @@ export const LABELS: Record<ThreadStatus, string> = {
   running: "Running",
   "awaiting-approval": "Needs approval",
   idle: "Idle",
-  paused: "Paused",
   archived: "Archived",
 };

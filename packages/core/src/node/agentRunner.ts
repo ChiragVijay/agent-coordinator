@@ -79,7 +79,6 @@ export class AgentRunner {
   private async sendNow(threadId: string, text: string): Promise<boolean> {
     const t = this.threads.get(threadId);
     if (t.status === "archived") throw new ThreadError("Restore the thread before sending it a message.");
-    if (t.status === "paused") throw new ThreadError("Resume the thread before sending it a message.");
     if (t.status !== "idle") throw new ThreadError("The agent is still working on the last message.");
     const ensured = await this.threads.ensureWorktree(threadId);
     if (ensured.events.length) this.hooks.changed(threadId, ensured.events);

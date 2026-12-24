@@ -54,20 +54,11 @@ const state: AppState = {
     }),
     thread("event-log-store", "Event log store", { status: "running", usage, updatedAt: min(2) }),
     thread("memory-page-ui", "Memory page UI", { usage, updatedAt: min(18) }),
-    thread("routing-evals", "Routing evals", { status: "paused", updatedAt: min(120) }),
+    thread("routing-evals", "Routing evals", { updatedAt: min(120) }),
     thread("mcp-spike", "MCP server spike", { agent: "acp:copilot", status: "archived", worktreePath: null, updatedAt: min(1500) }),
   ],
   agents: [
     { agent: "codex", state: "ready", path: "/usr/local/bin/codex", version: "0.74.0", account: "ChatGPT", fix: null, message: "Ready" },
-    {
-      agent: "acp:copilot",
-      state: "coming-later",
-      path: null,
-      version: null,
-      account: null,
-      fix: null,
-      message: "GitHub Copilot arrives in a later update.",
-    },
   ],
   agentsScannedAt: min(3),
   stats: {
@@ -84,6 +75,7 @@ const state: AppState = {
   },
   worktreeSettings: { cleanup: "onMerge", idleDays: 7, deleteMergedBranches: true },
   elsewhere: [],
+  chat: { running: false, elsewhere: false },
   summaries: { "event-log-store": "- Append and fsync done; restart test next" },
   memory: {
     preamble: "# Project memory",

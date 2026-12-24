@@ -92,10 +92,10 @@ describe("several VS Code windows on one repository", () => {
     const b = (await open("window-b")).threads!;
     await a.rename(t.id, "Shared, renamed in A");
     // B has not looked since; its change still lands on top of A's.
-    await b.pause(t.id);
-    expect(b.get(t.id)).toMatchObject({ name: "Shared, renamed in A", status: "paused" });
-    expect((await a.sync(t.id)).map((e) => e.type)).toEqual(["status-changed"]);
-    expect(a.get(t.id).status).toBe("paused");
+    await b.archive(t.id);
+    expect(b.get(t.id)).toMatchObject({ name: "Shared, renamed in A", status: "archived" });
+    expect((await a.sync(t.id)).map((e) => e.type)).toEqual(["status-changed", "worktree-removed"]);
+    expect(a.get(t.id).status).toBe("archived");
 
     const made = await b.create({ name: "Made in B", agent: "codex" });
     expect(a.has(made.id)).toBe(false);
@@ -105,7 +105,7 @@ describe("several VS Code windows on one repository", () => {
 });
 
 describe("two windows writing to one thread", () => {
-  it("refuses to remove, archive, discard, pause or merge while another window runs the turn", async () => {
+  it("refuses to remove, archive, discard or merge while another window runs the turn", async () => {
     const { a, open } = await twoWindows();
     const t = await a.create({ name: "Hands off", agent: "codex" });
     const b = (await open("window-b")).threads!;
@@ -117,7 +117,6 @@ describe("two windows writing to one thread", () => {
     await expect(b.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true })).rejects.toThrow(refused);
     await expect(b.archive(t.id)).rejects.toThrow(refused);
     await expect(b.discard(t.id)).rejects.toThrow(refused);
-    await expect(b.pause(t.id)).rejects.toThrow(refused);
     await expect(b.merge(t.id, { strategy: "squash", message: "x", removeWorktree: false, deleteBranch: false, archive: false })).rejects.toThrow(
       refused,
     );

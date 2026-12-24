@@ -334,7 +334,7 @@ function describe(e: ThreadEvent, agent: string): string | null {
       return `Renamed to “${e.payload.name}”.`;
     case "status-changed":
       return (
-        { idle: "Back to idle.", paused: "Paused.", archived: "Archived.", running: null, "awaiting-approval": null } as const
+        { idle: "Back to idle.", archived: "Archived.", running: null, "awaiting-approval": null } as const
       )[e.payload.status];
     case "worktree-removed":
       if (e.payload.discarded) return `Discarded: worktree removed${e.payload.branchDeleted ? " and branch deleted" : ""}.`;

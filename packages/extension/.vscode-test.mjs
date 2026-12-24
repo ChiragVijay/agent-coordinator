@@ -36,10 +36,16 @@ if (process.platform === "win32") {
   chmodSync(codex, 0o755);
 }
 
+// AC_VSCODE runs the tests in a VS Code already on this machine (its executable) instead of
+// downloading one. Chromium refuses its sandbox for root, which containers usually run as.
+const installed = process.env.AC_VSCODE;
+const asRoot = process.getuid?.() === 0 ? ["--no-sandbox"] : [];
+
 export default defineConfig({
   files: "out/test/**/*.test.js",
   workspaceFolder: repo,
-  launchArgs: ["--disable-extensions", "--disable-workspace-trust", `--user-data-dir=${userData}`],
+  ...(installed ? { useInstallation: { fromPath: installed } } : {}),
+  launchArgs: ["--disable-extensions", "--disable-workspace-trust", `--user-data-dir=${userData}`, ...asRoot],
   env: { AC_TEST_CODEX: codex },
   mocha: { ui: "bdd", timeout: 60_000 },
 });

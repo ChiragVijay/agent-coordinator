@@ -5,6 +5,7 @@
 export const PRODUCT_NAME = "Agent Coordinator";
 
 export * from "./schema";
+export * from "./chat";
 export * from "./reduce";
 export * from "./memory";
 export * from "./protocol";

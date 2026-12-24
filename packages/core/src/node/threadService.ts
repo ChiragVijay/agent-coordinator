@@ -230,24 +230,6 @@ export class ThreadService {
     });
   }
 
-  pause(id: string): Promise<Thread> {
-    return this.serial(id, async () => {
-      await this.assertHere(id);
-      const t = this.get(id);
-      if (t.status === "paused") return t;
-      if (t.status !== "idle") throw new ThreadError(`Only an idle thread can be paused (this one is ${t.status}).`);
-      return this.commit(id, [{ type: "status-changed", payload: { status: "paused" } }]);
-    });
-  }
-
-  resume(id: string): Promise<Thread> {
-    return this.serial(id, async () => {
-      const t = this.get(id);
-      if (t.status !== "paused") return t;
-      return this.commit(id, [{ type: "status-changed", payload: { status: "idle" } }]);
-    });
-  }
-
   /**
    * Archives a thread: keeps its log and branch, and removes its worktree only when that is
    * safe. A worktree with uncommitted changes is kept, and the thread says why.

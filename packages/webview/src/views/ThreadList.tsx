@@ -26,11 +26,11 @@ export function ThreadList() {
   const match = (t: Thread) => !q || t.name.toLowerCase().includes(q) || (t.branch ?? "").includes(q);
   const visible = app.threads.filter(match);
   const open = visible.filter((t) => t.status !== "archived");
-  const review = (t: Thread) => !t.merged && !!app.stats[t.id] && (t.status === "idle" || t.status === "paused");
+  const review = (t: Thread) => !t.merged && !!app.stats[t.id] && t.status === "idle";
   const needsYou = open.filter((t) => t.status === "awaiting-approval");
   const working = open.filter((t) => t.status === "running");
   const ready = open.filter(review);
-  const idle = open.filter((t) => (t.status === "idle" || t.status === "paused") && !review(t));
+  const idle = open.filter((t) => t.status === "idle" && !review(t));
   const archived = visible.filter((t) => t.status === "archived");
 
   if (app.threads.length === 0) {
@@ -153,8 +153,6 @@ function subtitle(t: Thread, stats: DiffStats | undefined): string {
   if (t.note && t.status !== "archived") return t.note;
   const changes = stats ? `${count(stats.files, "file")} · +${stats.added} −${stats.removed}` : null;
   switch (t.status) {
-    case "paused":
-      return changes ? `Paused · ${changes}` : "Paused";
     case "archived":
       if (t.merged) return `Merged into ${t.merged.into}`;
       return t.branch ? `Archived · ${t.branch}` : "Archived";

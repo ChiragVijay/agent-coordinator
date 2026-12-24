@@ -121,18 +121,6 @@ export function ThreadView({ id }: { id: string }) {
           )}
         </div>
         <div className="actions">
-          {t.status === "idle" && (
-            <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => send({ type: "pauseThread", id: t.id })}>
-              <Icon name="pause" />
-              Pause
-            </button>
-          )}
-          {t.status === "paused" && (
-            <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => send({ type: "resumeThread", id: t.id })}>
-              <Icon name="play" />
-              Resume
-            </button>
-          )}
           {!archived && (
             <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => send({ type: "archiveThread", id: t.id })}>
               <Icon name="archive" />
@@ -199,11 +187,9 @@ function Composer({ thread: t, agent }: { thread: Thread; agent: AgentStatus | u
             </>
           )}
         </span>
-        {agent.state !== "coming-later" && (
-          <button type="button" className="link" onClick={() => send({ type: "rescanAgents" })}>
-            Rescan
-          </button>
-        )}
+        <button type="button" className="link" onClick={() => send({ type: "rescanAgents" })}>
+          Rescan
+        </button>
       </div>
     );
   }
@@ -211,10 +197,9 @@ function Composer({ thread: t, agent }: { thread: Thread; agent: AgentStatus | u
     <div className="composer">
       <textarea
         aria-label={`Message ${label}`}
-        placeholder={t.status === "paused" ? "Resume the thread to send a message" : `Ask ${label} to…`}
+        placeholder={`Ask ${label} to…`}
         rows={Math.min(8, Math.max(2, text.split("\n").length))}
         value={text}
-        disabled={t.status === "paused"}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

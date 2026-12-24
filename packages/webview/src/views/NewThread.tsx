@@ -87,7 +87,7 @@ export function NewThread() {
                   onChange={() => setAgent(a.id)}
                 />
                 <span className="choice-title">
-                  <span className={`dot ${ready ? "dot-ok" : st?.state === "coming-later" ? "" : "dot-warn"}`} />
+                  <span className={`dot ${ready ? "dot-ok" : "dot-warn"}`} />
                   {a.label}
                 </span>
                 <span className="choice-sub">{agentLine(st)}</span>
@@ -174,15 +174,12 @@ function agentLine(st: AgentStatus | undefined): string {
       return "Not signed in";
     case "not-found":
       return "Not found";
-    case "coming-later":
-      return "Coming in a later update";
     default:
       return "Didn't start";
   }
 }
 
 function AgentFix({ status: st }: { status: AgentStatus }) {
-  if (st.state === "coming-later") return null;
   return (
     <div className="notice">
       <Icon name="info" />

@@ -70,7 +70,7 @@ export async function mergePreflight(
   const base = thread.baseBranch;
   const live = thread.worktreePath !== null && (await exists(thread.worktreePath));
 
-  const idle = thread.status === "idle" || thread.status === "paused";
+  const idle = thread.status === "idle";
   checks.push({ label: "The thread is idle", ok: idle, detail: idle ? null : "Wait for the turn to finish, or stop it." });
 
   const branchOk = thread.branch !== null && (await git.branchExists(repoRoot, thread.branch));

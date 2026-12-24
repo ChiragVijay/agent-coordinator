@@ -1,4 +1,4 @@
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { slugify } from "../src/ids";
@@ -41,16 +41,16 @@ describe("ThreadService", () => {
     const { repo, root, threads } = await setup();
     const t = await threads.create({ name: "Restart test", agent: "codex" });
     await threads.rename(t.id, "Restart test, renamed");
-    await threads.pause(t.id);
+    await threads.archive(t.id);
     rmSync(path.join(root, "threads", `${t.id}.json`));
 
     const reopened = await openWorkspace({ root, mode: "extension", name: "demo", repoRoot: repo });
     const [loaded] = reopened.threads!.list();
-    expect(loaded).toMatchObject({ id: t.id, name: "Restart test, renamed", status: "paused" });
+    expect(loaded).toMatchObject({ id: t.id, name: "Restart test, renamed", status: "archived" });
     expect(existsSync(path.join(root, "threads", `${t.id}.json`))).toBe(true);
 
     const { records } = await reopened.threads!.events(t.id);
-    expect(records.map((e) => e.type)).toEqual(["thread-created", "thread-renamed", "status-changed"]);
+    expect(records.map((e) => e.type)).toEqual(["thread-created", "thread-renamed", "status-changed", "worktree-removed"]);
   });
 
   it("archives a clean thread by removing its worktree but keeping its branch", async () => {
@@ -116,13 +116,14 @@ describe("ThreadService", () => {
     expect(records.filter((e) => e.type === "worktree-removed")).toHaveLength(1);
   });
 
-  it("only pauses an idle thread and resumes a paused one", async () => {
-    const { threads } = await setup();
+  it("reads a thread an earlier build paused as idle, so it can be used again", async () => {
+    const { repo, root, threads } = await setup();
     const t = await threads.create({ name: "P", agent: "codex" });
-    expect((await threads.pause(t.id)).status).toBe("paused");
-    expect((await threads.resume(t.id)).status).toBe("idle");
-    await threads.archive(t.id);
-    await expect(threads.pause(t.id)).rejects.toThrow(/Only an idle thread/);
+    const paused = { v: 1, ts: new Date().toISOString(), threadId: t.id, type: "status-changed", payload: { status: "paused" } };
+    appendFileSync(path.join(root, "threads", `${t.id}.jsonl`), `${JSON.stringify(paused)}\n`);
+
+    const reopened = await openWorkspace({ root, mode: "extension", name: "demo", repoRoot: repo });
+    expect(reopened.threads!.get(t.id).status).toBe("idle");
   });
 
   it("keeps worktrees out of the repository in repo mode too", async () => {

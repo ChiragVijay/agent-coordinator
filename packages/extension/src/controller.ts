@@ -13,6 +13,7 @@ import {
   type DiffStats,
   type HostMessage,
   type MemoryView,
+  nameFromTask,
   type RepoState,
   type StorageMode,
   type Thread,
@@ -51,17 +52,6 @@ const RELOAD_REASON = "The agent was stopped when the project was reloaded.";
 /** How often a window looks at threads another window is running, besides watching their logs. */
 const ELSEWHERE_POLL_MS = 5000;
 
-/** Copilot CLI runs through ACP, which arrives in M4. */
-const COPILOT_STATUS: AgentStatus = {
-  agent: "acp:copilot",
-  state: "coming-later",
-  path: null,
-  version: null,
-  account: null,
-  fix: null,
-  message: "Copilot CLI threads arrive in a later update.",
-};
-
 /** Webview messages that change one thread (and may touch git). */
 type ThreadAction = Extract<
   WebviewMessage,
@@ -69,8 +59,6 @@ type ThreadAction = Extract<
     type:
       | "createThread"
       | "renameThread"
-      | "pauseThread"
-      | "resumeThread"
       | "archiveThread"
       | "restoreThread"
       | "discardThread";
@@ -296,7 +284,7 @@ export class Controller implements vscode.Disposable {
     this.scanning ??= (async () => {
       try {
         const codex = await this.codex.detect();
-        this.agents = [codex, COPILOT_STATUS];
+        this.agents = [codex];
         this.agentsScannedAt = new Date().toISOString();
         this.log.info(`agents: codex ${codex.state}${codex.version ? ` ${codex.version}` : ""}${codex.path ? ` at ${codex.path}` : ""}`);
       } catch (err) {
@@ -581,6 +569,7 @@ export class Controller implements vscode.Disposable {
         stats: {},
         worktreeUsage: null,
         elsewhere: [],
+        chat: { running: false, elsewhere: false },
         ...agentState,
       };
     }
@@ -692,6 +681,13 @@ export class Controller implements vscode.Disposable {
         return this.postCleanup(requireThreads(ws));
       case "cleanUp":
         return this.cleanUp(requireThreads(ws), msg.ids);
+      case "loadChat":
+      case "askCoordinator":
+      case "stopCoordinator":
+      case "newChat":
+      case "takeSuggestion":
+      case "dismissSuggestion":
+        throw new Error("The coordinator is not wired up yet.");
       default:
         return this.runThreadAction(requireThreads(ws), msg);
     }
@@ -811,7 +807,7 @@ export class Controller implements vscode.Disposable {
       threadId = thread.id;
       if (msg.type === "createThread") this.post({ type: "openThread", id: thread.id });
     } finally {
-      if (msg.type !== "renameThread" && msg.type !== "pauseThread" && msg.type !== "resumeThread") this.scheduleMeasure(0);
+      if (msg.type !== "renameThread") this.scheduleMeasure(0);
       await this.pushState();
       if (threadId && threads.has(threadId)) await this.postEvents(threads, threadId);
     }
@@ -975,13 +971,9 @@ function requireThreads(ws: Workspace): ThreadService {
 function applyThreadAction(threads: ThreadService, msg: ThreadAction): Promise<Thread> {
   switch (msg.type) {
     case "createThread":
-      return threads.create({ name: msg.name, agent: msg.agent });
+      return threads.create({ name: msg.name ?? nameFromTask(msg.task ?? ""), agent: msg.agent });
     case "renameThread":
       return threads.rename(msg.id, msg.name);
-    case "pauseThread":
-      return threads.pause(msg.id);
-    case "resumeThread":
-      return threads.resume(msg.id);
     case "archiveThread":
       return threads.archive(msg.id);
     case "restoreThread":

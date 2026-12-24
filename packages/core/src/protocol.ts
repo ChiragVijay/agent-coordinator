@@ -3,6 +3,7 @@
  * every incoming message with these schemas, so drift between the two builds fails loudly.
  */
 import { z } from "zod";
+import { ChatEvent, ChatState } from "./chat";
 import { DiffStats, ThreadDiff } from "./diff";
 import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, StorageMode, Thread, ThreadEvent } from "./schema";
 
@@ -19,7 +20,7 @@ export type WorktreeFolder = z.infer<typeof WorktreeFolder>;
 /** Whether an agent can run here, found by looking on PATH and asking the agent itself. */
 export const AgentStatus = z.object({
   agent: AgentId,
-  state: z.enum(["ready", "signed-out", "not-found", "error", "coming-later"]),
+  state: z.enum(["ready", "signed-out", "not-found", "error"]),
   /** The executable that will run, and its version, when found. */
   path: z.string().nullable(),
   version: z.string().nullable(),
@@ -105,6 +106,7 @@ export const AppState = z.object({
   worktreeSettings: WorktreeSettings,
   /** Threads whose turn another VS Code window on the same repository is running now. */
   elsewhere: z.array(z.string()).default([]),
+  chat: ChatState.default({ running: false, elsewhere: false }),
 });
 export type AppState = z.infer<typeof AppState>;
 
@@ -131,19 +133,25 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mergeResult"), threadId: z.string(), result: MergeResult }),
   z.object({ type: z.literal("cleanup"), candidates: z.array(CleanupCandidate) }),
   z.object({ type: z.literal("openCleanup") }),
+  /** The coordinator chat's whole log, in answer to `loadChat` and after `newChat`. */
+  z.object({ type: z.literal("chat"), events: z.array(ChatEvent) }),
+  z.object({ type: z.literal("appendChat"), events: z.array(ChatEvent) }),
+  /** The coordinator's reply as it streams, action block included (see `splitReply`). */
+  z.object({ type: z.literal("chatDelta"), itemId: z.string(), text: z.string() }),
+  z.object({ type: z.literal("chatActivity"), text: z.string().nullable() }),
 ]);
 export type HostMessage = z.infer<typeof HostMessage>;
 
 const id = z.string().min(1);
 const name = z.string().trim().min(1).max(80);
+const message = z.string().trim().min(1).max(100_000);
 
 export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready") }),
   z.object({ type: z.literal("refresh") }),
-  z.object({ type: z.literal("createThread"), name, agent: AgentId }),
+  /** Starts a thread. With a `task`, it is the agent's first message and names the thread unless `name` does. */
+  z.object({ type: z.literal("createThread"), agent: AgentId, name: name.optional(), task: message.optional() }),
   z.object({ type: z.literal("renameThread"), id, name }),
-  z.object({ type: z.literal("pauseThread"), id }),
-  z.object({ type: z.literal("resumeThread"), id }),
   z.object({ type: z.literal("archiveThread"), id }),
   z.object({ type: z.literal("restoreThread"), id }),
   z.object({ type: z.literal("discardThread"), id }),
@@ -156,7 +164,7 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("openMemoryFile") }),
   z.object({ type: z.literal("switchStorage") }),
   z.object({ type: z.literal("openWorktreeSettings") }),
-  z.object({ type: z.literal("sendMessage"), id, text: z.string().trim().min(1).max(100_000) }),
+  z.object({ type: z.literal("sendMessage"), id, text: message }),
   z.object({ type: z.literal("interruptTurn"), id }),
   z.object({ type: z.literal("respondApproval"), id, requestId: z.string().min(1), decision: ApprovalDecision }),
   z.object({ type: z.literal("restartSession"), id }),
@@ -176,5 +184,12 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("listCleanup") }),
   z.object({ type: z.literal("cleanUp"), ids: z.array(id).min(1) }),
+  z.object({ type: z.literal("loadChat") }),
+  z.object({ type: z.literal("askCoordinator"), text: message }),
+  z.object({ type: z.literal("stopCoordinator") }),
+  /** Starts the conversation over; memory and threads stay. */
+  z.object({ type: z.literal("newChat") }),
+  z.object({ type: z.literal("takeSuggestion"), id }),
+  z.object({ type: z.literal("dismissSuggestion"), id }),
 ]);
 export type WebviewMessage = z.infer<typeof WebviewMessage>;

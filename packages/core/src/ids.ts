@@ -19,6 +19,15 @@ export function slugify(name: string): string {
   return WINDOWS_RESERVED.test(slug) ? `${slug}-thread` : slug;
 }
 
+/** A thread's name from the task it is given: its first line, cut at a word to stay short. */
+export function nameFromTask(task: string): string {
+  const line = task.split("\n").find((l) => l.trim())?.trim().replace(/[.:;,\s]+$/, "") ?? "";
+  if (line.length <= 50) return line;
+  const cut = line.slice(0, 50);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > 20 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
 /** "1 file", "3 files". */
 export function count(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
