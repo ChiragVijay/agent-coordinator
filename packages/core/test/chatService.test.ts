@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -120,7 +121,7 @@ async function windowOn(root: string, repo: string | null, agent = new FakeAgent
   };
   /** Until the turn is over and its end was heard of, which comes just after. */
   const idle = () =>
-    until(async () => heard.filter((e) => e.type === "user-message" || e.type === "turn-complete").at(-1)?.type === "turn-complete" && !(await chat.state()).running);
+    until(async () => heard.filter((e) => e.type === "user-message" || e.type === "turn-complete").at(-1)?.type === "turn-complete" && !chat.state().running);
   const file = path.join(root, "chat.jsonl");
   return { ws, chat, agent, hooks, heard, seen, until, idle, file, types: () => heard.map((e) => e.type) };
 }
@@ -175,7 +176,7 @@ describe("asking the coordinator", () => {
     w.agent.status = { ...READY, state: "signed-out", fix: "codex login", message: "Codex isn't signed in." };
     await expect(w.chat.ask("hello?")).rejects.toThrow('Codex isn\'t signed in. Run "codex login" in a terminal, then send your message again.');
     expect(existsSync(w.file)).toBe(false);
-    expect(await w.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false });
     w.agent.status = READY;
     await w.chat.ask("hello?");
     await w.idle();
@@ -281,7 +282,7 @@ describe("stopping", () => {
     await asked;
     expect(w.agent.last.sent).toEqual([]);
     expect(lastOf(w.heard, "turn-complete").payload.status).toBe("interrupted");
-    expect(await w.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false });
   });
 
   it("works on an agent that does not listen, by closing it", async () => {
@@ -362,7 +363,7 @@ describe("the chat after a restart", () => {
     expect(w.agent.last.sent[0]).not.toContain("<earlier-in-this-chat>");
     await w.chat.newChat();
     expect(w.heard).toEqual([]);
-    expect(await w.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false });
     expect(readdirSync(path.dirname(w.file)).filter((f) => f.startsWith("chat-"))).toHaveLength(2);
   });
 
@@ -408,18 +409,18 @@ describe("two windows on one project", () => {
     one.agent.onSend = () => undefined;
     await one.chat.ask("from one");
     await two.chat.sync();
-    expect(await two.chat.state()).toEqual({ running: true, elsewhere: true });
+    expect(two.chat.state()).toEqual({ running: true, elsewhere: true });
     expect(two.types()).toEqual(["user-message", "session-started"]);
     await expect(two.chat.ask("from two")).rejects.toThrow(/another VS Code window/);
     await expect(two.chat.stop()).rejects.toThrow(/another VS Code window/);
     await expect(two.chat.newChat()).rejects.toThrow(/another VS Code window/);
-    expect(await one.chat.state()).toEqual({ running: true, elsewhere: false });
+    expect(one.chat.state()).toEqual({ running: true, elsewhere: false });
     one.agent.last.say("Hello, one.");
     one.agent.last.end();
     await one.idle();
 
     await two.chat.sync();
-    expect(await two.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(two.chat.state()).toEqual({ running: false, elsewhere: false });
     expect(two.heard).toEqual(one.heard);
     // Each window's agent process only knows what was asked through it, so the next one starts afresh.
     await two.chat.ask("from two");
@@ -430,6 +431,22 @@ describe("two windows on one project", () => {
     await one.idle();
     expect(one.agent.sessions).toHaveLength(2);
     expect(one.agent.sessions[0]!.disposed).toBe(true);
+  });
+
+  it("shows the question of a window that died as open until it is closed, and closes it", async () => {
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, null, new FakeAgent(), "one");
+    const two = await windowOn(root, null, new FakeAgent(), "two");
+    one.agent.onSend = () => undefined;
+    await one.chat.ask("from one");
+    await two.chat.sync();
+    const lease = path.join(root, "live", "chat", "turn.json");
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lease, JSON.stringify({ ...JSON.parse(readFileSync(lease, "utf8")), pid: gone }));
+    expect(two.chat.state()).toEqual({ running: true, elsewhere: true });
+    await two.chat.stop();
+    expect(lastOf(two.heard, "turn-complete").payload).toMatchObject({ status: "interrupted", error: expect.stringContaining("closed before the answer") });
+    expect(two.chat.state()).toEqual({ running: false, elsewhere: false });
   });
 
   it("follows a new chat started in the other window", async () => {
@@ -463,7 +480,7 @@ describe("two windows on one project", () => {
       expect(await other.elsewhere(t.id)).toMatchObject({ window: "one" });
       await w.ws.threads!.leases.release(t.id);
     }
-    expect(await w.chat.state()).toEqual({ running: true, elsewhere: false });
+    expect(w.chat.state()).toEqual({ running: true, elsewhere: false });
   });
 });
 

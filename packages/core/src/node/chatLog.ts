@@ -30,12 +30,11 @@ export class ChatLog {
     return this.queue.run("log", () => this.read());
   }
 
-  /** Adds events. `then` runs once they are on disk, before anyone hears of them. */
+  /** Adds events. `then` runs once they are in the log, before anyone hears of them. */
   write(events: readonly NewChatEvent[], then?: () => unknown): Promise<void> {
     return this.queue.run("log", async () => {
       for (const e of events) await this.append(e);
-      await then?.();
-      await this.read();
+      await this.read(then);
     });
   }
 
@@ -87,9 +86,10 @@ export class ChatLog {
     return this.store.appendChat({ v: 1, ts: this.now().toISOString(), ...e });
   }
 
-  private async read(): Promise<void> {
+  private async read(then?: () => unknown): Promise<void> {
     const before = this.events;
     const now = (this.events = await this.store.readChat());
+    await then?.();
     const grew = now.length >= before.length && (!before[0] || JSON.stringify(now[0]) === JSON.stringify(before[0]));
     if (!grew) this.tell.replaced(now);
     else if (now.length > before.length) this.tell.changed(now.slice(before.length));

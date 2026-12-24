@@ -88,11 +88,13 @@ export class ChatService {
     this.ws = ws;
   }
 
-  async state(): Promise<ChatState> {
+  /**
+   * An open question that is not ours is another window's, and stays so until its end is in the
+   * log: `sync` writes that end for a window that died.
+   */
+  state(): ChatState {
     if (this.turn) return { running: true, elsewhere: false };
-    // The log says when a turn is over, a moment before its window lets go of the lease.
-    const elsewhere = this.log.open && (await this.leases.elsewhere(LEASE)) !== null;
-    return { running: elsewhere, elsewhere };
+    return { running: this.log.open, elsewhere: this.log.open };
   }
 
   /** Sends the whole conversation, and the reply so far when one is streaming, to a view that just opened. */
@@ -138,8 +140,9 @@ export class ChatService {
   async stop(): Promise<void> {
     const { turn } = this;
     if (!turn) {
-      if ((await this.state()).elsewhere) throw new ChatError(`${ELSEWHERE} Stop it there.`);
-      return this.sync();
+      await this.sync();
+      if (this.state().elsewhere) throw new ChatError(`${ELSEWHERE} Stop it there.`);
+      return;
     }
     if (turn.stopping) return;
     turn.stopping = true;
