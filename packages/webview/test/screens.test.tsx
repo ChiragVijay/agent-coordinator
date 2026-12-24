@@ -3,7 +3,7 @@
  * other console error fails the test, so a page that would come up blank never ships.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { click, close, nameOf, open, pass, press, problems, text, type } from "./app";
+import { click, close, nameOf, open, pass, press, problems, reopen, text, type } from "./app";
 
 afterEach(close);
 
@@ -103,6 +103,26 @@ describe("the whole way through", () => {
     await click("Merge");
     await pass(900);
     expect(text()).toContain("Merged into main as 9c3f1d2. Also removed the worktree, deleted the branch and archived the thread.");
+    check();
+  });
+
+  it("shows the reply so far, once, when the sidebar is opened again in the middle of it", async () => {
+    await open("?chat=empty");
+    await type("Message the coordinator", "What next?");
+    await click("Send");
+    await pass(1700);
+    expect(text()).toContain("Three threads are open");
+    await reopen();
+    expect(text()).toMatch(/What next\?Three threads are open and one needs you/);
+    expect(text().match(/Three threads are open/g)).toHaveLength(1);
+    await click("Threads");
+    await click("Chat");
+    await pass(200);
+    expect(text().match(/Three threads are open/g)).toHaveLength(1);
+    await pass(6000);
+    expect(text().match(/Three threads are open/g)).toHaveLength(1);
+    expect(text()).toContain("nothing covers a torn last line yet.");
+    expect(text()).toContain("Start thread");
     check();
   });
 

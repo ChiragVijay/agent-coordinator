@@ -65,6 +65,8 @@ export function installDevHost(search = location.search): void {
   const runs = new Map<string, number>();
   let answers = 0;
   let items = 0;
+  /** The coordinator's reply so far and what it is doing, for a view that opens in the middle of it. */
+  const now: { itemId: string; text: string; doing: string | null } = { itemId: "", text: "", doing: null };
 
   document.body.className = params.get("theme") === "hc" ? "vscode-high-contrast" : "";
   document.documentElement.dataset.theme = params.get("theme") ?? "dark";
@@ -83,6 +85,11 @@ export function installDevHost(search = location.search): void {
     state.threads = state.threads.map((t) => (t.id === id ? stamped.reduce((x, e) => applyEvent(x, e) ?? x, t) : t));
     post({ type: "appendEvents", threadId: id, events: stamped });
     push();
+  };
+  const doing = (activity: string | null) => post({ type: "chatActivity", text: (now.doing = activity) });
+  const reply = (itemId: string, text: string) => {
+    Object.assign(now, { itemId, text: now.text + text });
+    post({ type: "chatDelta", itemId, text });
   };
   const say = (...events: NewChat[]) => {
     const stamped = events.map((e) => ({ v: 1, ts: min(0), ...e }) as ChatEvent);
@@ -164,7 +171,6 @@ export function installDevHost(search = location.search): void {
     state.chat = { running: true, elsewhere: false };
     say({ type: "user-message", payload: { text } });
     push();
-    const doing = (activity: string | null) => post({ type: "chatActivity", text: activity });
     doing("Reading the project memory");
     await wait(500);
     if (!alive()) return;
@@ -176,14 +182,16 @@ export function installDevHost(search = location.search): void {
     const itemId = `a${++items}`;
     const suggestion: Suggestion = { type: "start-thread", id: `s${items}`, name: "Restart test", task: "Add a test that kills the event log halfway through an append, opens it again, and checks that every whole line is still there and the torn one is skipped." };
     const raw = `${ANSWER}\n\n\`\`\`coordinator\n${JSON.stringify({ suggestions: [suggestion], memory: [{ heading: "Open questions" }] }, null, 2)}\n\`\`\`\n`;
-    if (!(await stream(raw, alive, (t) => post({ type: "chatDelta", itemId, text: t })))) return;
+    if (!(await stream(raw, alive, (t) => reply(itemId, t)))) return;
+    now.text = "";
     say({ type: "agent-message", payload: { itemId, text: splitReply(raw).text, suggestions: [suggestion], memory: [{ heading: "Open questions", applied: true }] } });
     end("completed");
   };
   const end = (status: "completed" | "interrupted" | "failed", error: string | null = null) => {
     answers++;
+    now.text = "";
     state.chat = { running: false, elsewhere: false };
-    post({ type: "chatActivity", text: null });
+    doing(null);
     say({ type: "turn-complete", payload: { status, error } });
     push();
   };
@@ -344,9 +352,12 @@ export function installDevHost(search = location.search): void {
         if (is("chat", "busy") && !chat.length) {
           state.chat = { running: true, elsewhere: false };
           say({ type: "user-message", payload: { text: "What should I pick up next?" } });
-          post({ type: "chatDelta", itemId: "a0", text: ANSWER.slice(0, 180) });
-          post({ type: "chatActivity", text: "Reading packages/core/src/node/store.ts" });
+          reply("a0", ANSWER.slice(0, 180));
+          doing("Reading packages/core/src/node/store.ts");
           push();
+        } else {
+          if (now.text) post({ type: "chatDelta", itemId: now.itemId, text: now.text });
+          doing(now.doing);
         }
         return;
       case "askCoordinator":
@@ -356,6 +367,7 @@ export function installDevHost(search = location.search): void {
         return end("interrupted");
       case "newChat":
         chat.length = 0;
+        doing(null);
         return post({ type: "chat", events: [] });
       case "takeSuggestion":
         return take(msg.id, true);

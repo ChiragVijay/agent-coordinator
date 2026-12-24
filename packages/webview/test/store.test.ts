@@ -135,22 +135,28 @@ it("shows an approval at once, without waiting for the next state", () => {
   expect(store().app?.threads[0]?.status).toBe("awaiting-approval");
 });
 
-it("shows no half reply when the view opens in the middle of one", () => {
-  hear(app([]), { type: "chat", events: [chat(1, "user-message", { text: "Hi" })] });
-  hear({ type: "chatDelta", itemId: "a", text: '"suggestions": [' });
-  expect(store().chat.text).toEqual({});
-  hear({ type: "appendChat", events: [chat(2, "turn-complete", { status: "completed", error: null }), chat(3, "user-message", { text: "And?" })] });
-  hear({ type: "chatDelta", itemId: "b", text: "Well" });
-  expect(store().chat.text).toEqual({ b: "Well" });
-});
-
-it("keeps the reply so far when the chat is read again, and drops it with a new chat", () => {
+it("shows the reply so far when the view opens in the middle of one, once", () => {
   const asked = chat(1, "user-message", { text: "Hi" });
-  hear(app([]), { type: "chat", events: [] }, { type: "appendChat", events: [asked] }, { type: "chatDelta", itemId: "a", text: "Three" });
-  hear({ type: "chat", events: [asked] });
-  expect(store().chat).toMatchObject({ events: [asked], text: { a: "Three" } });
+  hear(app([]));
+  // A token that arrives before the log would be a piece from the middle.
+  hear({ type: "chatDelta", itemId: "a", text: "eads" });
+  expect(store().chat.text).toEqual({});
+  const open: HostMessage[] = [{ type: "chat", events: [asked] }, { type: "chatDelta", itemId: "a", text: "Three threads" }, { type: "chatActivity", text: "Reading" }];
+  hear(...open, { type: "chatDelta", itemId: "a", text: " are" });
+  expect(store().chat).toMatchObject({ events: [asked], text: { a: "Three threads are" }, activity: "Reading" });
+  // The host sends all of it again when another view opens.
+  hear(...open);
+  expect(store().chat.text).toEqual({ a: "Three threads" });
   hear({ type: "chat", events: [] });
   expect(store().chat).toMatchObject({ events: [], text: {}, activity: null });
+});
+
+it("shows no half message in a thread that was working when the view opened", () => {
+  const delta = (text: string): HostMessage => ({ type: "delta", threadId: "t1", itemId: "m", text });
+  hear(app([{ ...thread("t1"), status: "running" }]), delta("ts pass."));
+  expect(store().live["t1"]).toBeUndefined();
+  hear({ type: "appendEvents", threadId: "t1", events: [ev(1, "agent-message", { itemId: "l", text: "All tests pass." })] }, delta("Next"), delta(" up"));
+  expect(store().live["t1"]?.text).toEqual({ m: "Next up" });
 });
 
 it("falls back to the chat for state an older version saved", () => {

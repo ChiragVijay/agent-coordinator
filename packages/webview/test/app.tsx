@@ -31,8 +31,20 @@ export async function open(search: string): Promise<void> {
   }
   vi.spyOn(console, "info").mockImplementation(() => undefined);
   useStore.setState(useStore.getInitialState(), true);
-  onHostMessage((msg) => useStore.getState().onHost(msg));
   installDevHost(search);
+  await render();
+}
+
+/** Opens the page again while the host goes on, as when the sidebar is hidden and shown. */
+export async function reopen(): Promise<void> {
+  root?.unmount();
+  const { screen, drafts } = useStore.getState();
+  useStore.setState({ ...useStore.getInitialState(), screen, drafts }, true);
+  await render();
+}
+
+async function render(): Promise<void> {
+  onHostMessage((msg) => useStore.getState().onHost(msg));
   const el = document.createElement("div");
   document.body.replaceChildren(el);
   root = createRoot(el, { onUncaughtError: (err) => problems.push(String(err)) });
@@ -42,7 +54,7 @@ export async function open(search: string): Promise<void> {
     </StrictMode>,
   );
   send({ type: "ready" });
-  await pass(600);
+  await pass(200);
 }
 
 export async function close(): Promise<void> {

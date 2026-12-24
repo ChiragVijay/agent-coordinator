@@ -26,10 +26,10 @@ interface Log<E> {
   loaded: boolean;
 }
 
-interface Chat extends Log<ChatEvent>, Live {
-  /** False when this view opened in the middle of a reply: the first part of its text was missed. */
-  sawStart: boolean;
-}
+type Chat = Log<ChatEvent> & Live;
+
+/** Nothing streamed yet, in a thread this view has not heard from. */
+const QUIET: Live & { followed: boolean } = { text: {}, activity: null, followed: false };
 
 /** The text boxes whose contents are kept, by key (see `drafts`). */
 export const CHAT_BOX = "chat";
@@ -50,7 +50,11 @@ interface UiStore {
   /** The task a thread was just created with, until it is delivered as that thread's first message. */
   firstTask: { id: string; text: string } | null;
   events: Record<string, Log<ThreadEvent> & { skipped: number }>;
-  live: Record<string, Live>;
+  /**
+   * `followed` once an event has come in: before that, this view may have opened in the middle
+   * of a message, and the host does not send the first half of a thread's message again.
+   */
+  live: Record<string, Live & { followed: boolean }>;
   chat: Chat;
   diffs: Record<string, { diff: ThreadDiff | null; error: string | null }>;
   preflight: Record<string, { checks: MergeCheck[]; message: string }>;
@@ -80,7 +84,7 @@ interface UiStore {
 const emptyProject = () => ({
   events: {},
   live: {},
-  chat: { events: [], loaded: false, text: {}, activity: null, sawStart: false },
+  chat: { events: [], loaded: false, text: {}, activity: null },
   diffs: {},
   preflight: {},
   mergeResults: {},
@@ -140,7 +144,6 @@ export const useStore = create<UiStore>((set, get) => ({
       case "appendEvents": {
         const id = msg.threadId;
         const log = s.events[id];
-        const live = s.live[id];
         set({
           app: s.app && {
             ...s.app,
@@ -150,7 +153,7 @@ export const useStore = create<UiStore>((set, get) => ({
           },
           // A log nobody has opened is not collected: opening the thread reads all of it.
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
-          ...(live && { live: { ...s.live, [id]: settle(live, msg.events) } }),
+          live: { ...s.live, [id]: { ...settle(s.live[id] ?? QUIET, msg.events), followed: true } },
         });
         if (msg.events.some((e) => e.type === "user-message")) {
           if (s.firstTask?.id === id) set({ firstTask: null });
@@ -159,37 +162,35 @@ export const useStore = create<UiStore>((set, get) => ({
         return;
       }
       case "delta": {
-        const live = s.live[msg.threadId] ?? { text: {}, activity: null };
-        set({ live: { ...s.live, [msg.threadId]: { ...live, text: append(live.text, msg.itemId, msg.text) } } });
+        const live = s.live[msg.threadId];
+        // Half a sentence reads as nonsense: the stored message follows.
+        if (live?.followed) set({ live: { ...s.live, [msg.threadId]: { ...live, text: append(live.text, msg.itemId, msg.text) } } });
         return;
       }
       case "activity": {
-        const live = s.live[msg.threadId] ?? { text: {}, activity: null };
-        set({ live: { ...s.live, [msg.threadId]: { ...live, activity: msg.text } } });
+        set({ live: { ...s.live, [msg.threadId]: { ...(s.live[msg.threadId] ?? QUIET), activity: msg.text } } });
         return;
       }
       case "chat": {
         // Before the first load, events that crossed with it are kept; after it, this is a new chat.
         const events = s.chat.loaded ? msg.events : catchUp(msg.events, s.chat.events);
-        // The log can be read again in the middle of a reply; what has streamed so far stays then.
-        const answering = events.findLast((e) => e.type === "user-message" || e.type === "turn-complete")?.type === "user-message";
-        set({ chat: { ...s.chat, events, loaded: true, ...(!answering && { text: {}, activity: null }) } });
+        // The host follows this with all of the reply that has streamed so far, so start from none.
+        set({ chat: { events, loaded: true, text: {}, activity: null } });
         return;
       }
       case "appendChat": {
         const asked = msg.events.some((e) => e.type === "user-message");
         const ended = msg.events.some((e) => e.type === "turn-complete");
-        const sawStart = s.chat.sawStart || asked || ended || msg.events.some((e) => e.type === "agent-message");
         set({
           app: s.app && (asked || ended) ? { ...s.app, chat: { ...s.app.chat, running: !ended } } : s.app,
-          chat: { ...settle(s.chat, msg.events), events: withNew(s.chat.events, msg.events), sawStart },
+          chat: { ...settle(s.chat, msg.events), events: withNew(s.chat.events, msg.events) },
         });
         if (asked) set(delivered(get(), CHAT_BOX));
         return;
       }
       case "chatDelta":
-        // Half a reply, or half of its action block, would read as nonsense: wait for the stored one.
-        if (s.chat.sawStart) set({ chat: { ...s.chat, text: append(s.chat.text, msg.itemId, msg.text) } });
+        // Before the log is here this would be a piece from the middle; all of it comes after the log.
+        if (s.chat.loaded) set({ chat: { ...s.chat, text: append(s.chat.text, msg.itemId, msg.text) } });
         return;
       case "chatActivity":
         set({ chat: { ...s.chat, activity: msg.text } });
