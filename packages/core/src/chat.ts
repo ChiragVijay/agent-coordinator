@@ -58,21 +58,53 @@ export type ChatState = z.infer<typeof ChatState>;
 /** Opens the block at the end of a reply that carries the coordinator's suggestions as JSON. */
 export const ACTIONS_FENCE = "```coordinator";
 
+/** A reply taken apart: what the user reads, and the text of its action blocks. */
+export interface ReplyParts {
+  text: string;
+  /** The finished blocks. There should be one at most; a reply with more still shows none of them. */
+  blocks: string[];
+  /** The start of a block the reply has not closed (yet). */
+  open: string | null;
+}
+
+export function replyParts(reply: string): ReplyParts {
+  const texts: string[] = [];
+  const blocks: string[] = [];
+  let rest = reply;
+  let open: string | null = null;
+  for (let at = rest.search(BLOCK_START); at >= 0; at = rest.search(BLOCK_START)) {
+    texts.push(rest.slice(0, at));
+    const body = rest.slice(at + ACTIONS_FENCE.length);
+    const end = body.search(/^```\s*$/m);
+    if (end < 0) {
+      open = body.trim();
+      rest = "";
+      break;
+    }
+    blocks.push(body.slice(0, end).trim());
+    rest = body.slice(end).replace(/^```\s*/, "");
+  }
+  texts.push(withoutFenceStart(rest));
+  return { text: texts.map((t) => t.trim()).filter(Boolean).join("\n\n"), blocks, open };
+}
+
+const BLOCK_START = /^```coordinator\b/m;
+
+/** Drops a last line that may turn out to open an action block, while the reply still streams. */
+function withoutFenceStart(text: string): string {
+  const lastLine = text.slice(text.lastIndexOf("\n") + 1);
+  if (!lastLine || !ACTIONS_FENCE.startsWith(lastLine)) return text;
+  const before = text.slice(0, text.length - lastLine.length);
+  // An odd number of fences before the last line means a code block is open, which this line closes.
+  const inCode = (before.match(/^```/gm)?.length ?? 0) % 2 === 1;
+  return inCode ? text : before;
+}
+
 /**
  * Splits a reply into what the user reads and its action block. Works on a reply that is still
  * streaming too: the block, or the start of its fence, never shows.
  */
 export function splitReply(reply: string): { text: string; actions: string | null } {
-  const at = reply.search(/^```coordinator\b/m);
-  if (at >= 0) {
-    const rest = reply.slice(at + ACTIONS_FENCE.length);
-    const end = rest.search(/^```\s*$/m);
-    const after = end >= 0 ? rest.slice(end).replace(/^```\s*/, "") : "";
-    return { text: [reply.slice(0, at), after].map((s) => s.trim()).filter(Boolean).join("\n\n"), actions: end >= 0 ? rest.slice(0, end).trim() : null };
-  }
-  const lastLine = reply.slice(reply.lastIndexOf("\n") + 1);
-  // An odd number of fences before the last line means a code block is open, which this line closes.
-  const inCode = (reply.slice(0, reply.length - lastLine.length).match(/^```/gm)?.length ?? 0) % 2 === 1;
-  const partial = lastLine.length > 0 && !inCode && ACTIONS_FENCE.startsWith(lastLine);
-  return { text: (partial ? reply.slice(0, reply.length - lastLine.length) : reply).trim(), actions: null };
+  const { text, blocks } = replyParts(reply);
+  return { text, actions: blocks[0] ?? null };
 }
