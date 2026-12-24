@@ -55,6 +55,8 @@ let itemSeq = 0;
 let requestSeq = 1000;
 let current = null;
 let policy = "";
+/** How many more times resuming "thr_shared" finds another process still using it. */
+let releases = 2;
 const waiting = new Map();
 const totals = { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
 
@@ -229,6 +231,9 @@ rl.on("line", (line) => {
       return opened(msg.id, p);
     case "thread/resume":
       if (p.threadId === "thr_gone") return send({ id: msg.id, error: { code: -32600, message: "no rollout found" } });
+      if (p.threadId === "thr_shared" && releases-- > 0) {
+        return send({ id: msg.id, error: { code: -32600, message: "thread thr_shared already has an active writer" } });
+      }
       threadId = p.threadId;
       return opened(msg.id, p);
     case "turn/start": {

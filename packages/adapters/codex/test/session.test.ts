@@ -66,7 +66,9 @@ describe("Codex session", () => {
       const ask = await rec.next("approval-request");
       expect(ask.payload).toMatchObject({ kind: "command", title: "node -e ok", reason: "Check that node runs" });
       expect(rec.events.some((e) => e.type === "tool-call")).toBe(false);
+      expect(rec.activity.at(-1)).toBeNull();
       expect(session.respond(ask.payload.requestId, "allow")).toBe(true);
+      expect(rec.activity.at(-1)).toBe("Running node -e ok");
       // A second answer to the same request is refused.
       expect(session.respond(ask.payload.requestId, "allow")).toBe(false);
       const ran = await rec.next("tool-call");
@@ -327,5 +329,11 @@ describe("Codex session", () => {
     expect(fresh.session.sessionId).toBe("thr_new");
     expect(fresh.session.resumed).toBe(false);
     await fresh.session.dispose();
+  });
+
+  it("waits for another window to let go of the conversation", async () => {
+    const { session } = await start("thr_shared");
+    expect(session).toMatchObject({ sessionId: "thr_shared", resumed: true });
+    await session.dispose();
   });
 });

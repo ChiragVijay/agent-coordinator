@@ -15,7 +15,7 @@ import {
   script,
   usage,
 } from "./map";
-import { JsonRpcConnection, type RpcId } from "./rpc";
+import { JsonRpcConnection, RpcError, type RpcId } from "./rpc";
 
 /** Sent as `clientInfo.name`, so Codex can tell which client a session came from. */
 export const CLIENT_NAME = "agent-coordinator";
@@ -37,7 +37,15 @@ const GIT_NOTE =
   "You are working in a git worktree of your own. Leave your changes uncommitted unless the user asks for a commit: they are committed for you when the user merges this work.";
 
 const START_TIMEOUT = 60_000;
+/** How long to wait for another window to let go of the conversation. */
+const RELEASE_TIMEOUT = 15_000;
 const STDERR_LINES = 40;
+
+class InUse extends Error {
+  constructor() {
+    super("This conversation is still open in another window or in Codex itself. Close it there, then send your message again.");
+  }
+}
 
 /** Codex's notifications this client does nothing with that are frequent or large; Codex leaves them out. */
 const UNUSED = [
@@ -62,6 +70,8 @@ interface OpenedThread {
 /** A question Codex is waiting on, and how to put the user's answer in its terms. */
 interface Question {
   id: RpcId;
+  /** The item it is about, which runs once allowed. */
+  item?: CodexItem | undefined;
   reply(decision: ApprovalDecision): unknown;
 }
 
@@ -164,24 +174,37 @@ export class CodexSession implements AgentSession {
       sandbox: SANDBOX,
       developerInstructions: [GIT_NOTE, this.opts.instructions].filter(Boolean).join("\n\n"),
     };
-    if (this.opts.resumeSessionId) {
+    const threadId = this.opts.resumeSessionId;
+    if (threadId) {
       try {
         // Without the earlier turns, which can be large and are in the thread's own log anyway.
-        this.opened(
-          await this.rpc.request<OpenedThread>(
-            "thread/resume",
-            { threadId: this.opts.resumeSessionId, excludeTurns: true, ...settings },
-            START_TIMEOUT,
-          ),
-        );
+        this.opened(await this.resume({ threadId, excludeTurns: true, ...settings }));
         this.resumed = true;
         return;
       } catch (err) {
-        if (this.rpc.closed) throw err;
-        this.opts.log?.(`codex: could not resume ${this.opts.resumeSessionId}, starting fresh: ${String(err)}`);
+        if (this.rpc.closed || err instanceof InUse) throw err;
+        this.opts.log?.(`codex: could not resume ${threadId}, starting fresh: ${String(err)}`);
       }
     }
     this.opened(await this.rpc.request<OpenedThread>("thread/start", settings, START_TIMEOUT));
+  }
+
+  /**
+   * Codex lets one process at a time have a conversation. Another VS Code window that ran the
+   * last turn lets go of it when it sees this one's message, a moment after the first try here.
+   * Starting over instead would lose what was said.
+   */
+  private async resume(params: object): Promise<OpenedThread> {
+    const until = Date.now() + RELEASE_TIMEOUT;
+    for (;;) {
+      try {
+        return await this.rpc.request<OpenedThread>("thread/resume", params, START_TIMEOUT);
+      } catch (err) {
+        if (!(err instanceof RpcError) || !/active writer/i.test(err.message)) throw err;
+        if (Date.now() > until) throw new InUse();
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
   }
 
   /**
@@ -219,6 +242,7 @@ export class CodexSession implements AgentSession {
     if (!question || this.rpc.closed) return false;
     this.approvals.delete(requestId);
     this.rpc.respond(question.id, question.reply(decision));
+    if (question.item && decision !== "deny") this.opts.listener.activity(itemActivity(question.item));
     return true;
   }
 
@@ -369,16 +393,17 @@ export class CodexSession implements AgentSession {
   /** Every request gets an answer: a turn waits forever on one that does not. */
   private onRequest(id: RpcId, method: string, p: Record<string, unknown>): void {
     const text = (v: unknown) => (typeof v === "string" && v ? v : null);
+    const item = this.open.get(String(p.itemId));
     switch (method) {
       case "item/commandExecution/requestApproval": {
         const host = text((p.networkApprovalContext as { host?: unknown } | null | undefined)?.host);
         const command = text(p.command);
         const what = host && !command ? { kind: "other" as const, title: `Connect to ${host}` } : { kind: "command" as const, title: command ? script(command) : "a command" };
-        return this.ask({ id, reply: decided }, { ...what, cwd: text(p.cwd), reason: text(p.reason) });
+        return this.ask({ id, item, reply: decided }, { ...what, cwd: text(p.cwd), reason: text(p.reason) });
       }
       case "item/fileChange/requestApproval": {
         // A move writes to its destination too, so both ends count.
-        const changes = this.open.get(String(p.itemId))?.changes ?? [];
+        const changes = item?.changes ?? [];
         const paths = changes.flatMap((c) => (c.kind.move_path ? [c.path, c.kind.move_path] : [c.path]));
         const root = text(p.grantRoot);
         // With every command asking first Codex asks about every edit too; the worktree's own files need no question.
@@ -386,7 +411,7 @@ export class CodexSession implements AgentSession {
           return this.rpc.respond(id, decided("allow"));
         }
         const title = root ? `Write files under ${root}` : this.editTitle(paths);
-        return this.ask({ id, reply: decided }, { kind: "file-change", title, cwd: null, reason: text(p.reason) });
+        return this.ask({ id, item, reply: decided }, { kind: "file-change", title, cwd: null, reason: text(p.reason) });
       }
       case "mcpServer/elicitation/request": {
         const meta = p._meta as { codex_approval_kind?: unknown; tool_name?: unknown; tool_params?: unknown; tool_description?: unknown } | null | undefined;
@@ -406,6 +431,8 @@ export class CodexSession implements AgentSession {
     if (!this.turnId) return this.rpc.respond(question.id, question.reply("deny"));
     const requestId = `${this.turnId}:${this.nextApproval++}`;
     this.approvals.set(requestId, question);
+    // Codex reported the step as started, but it waits for the answer.
+    if (!this.disposing) this.opts.listener.activity(null);
     this.emit({ type: "approval-request", payload: { requestId, ...payload } });
   }
 

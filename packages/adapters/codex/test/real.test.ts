@@ -83,9 +83,11 @@ describe.skipIf(!CODEX)("the real Codex", { timeout: 60_000 }, () => {
     expect(first.rec.events.map((e) => e.type)).toEqual(["turn-started", "agent-message", "usage", "turn-complete"]);
     expect(first.rec.deltas.join("")).toBe("Hello there");
     expect((await first.rec.next("usage")).payload.usage.lastTurn).toMatchObject({ input: 1000, total: 1050 });
-    await first.session.dispose();
+    // Still open here when the second one asks for it, as in a second window.
+    const letGo = setTimeout(() => void first.session.dispose(), 1500);
 
     const second = await start(cwd, first.session.sessionId);
+    clearTimeout(letGo);
     expect(second.session).toMatchObject({ resumed: true, sessionId: first.session.sessionId });
     await second.session.send("hello again");
     const usage = (await second.rec.next("usage")).payload.usage;
