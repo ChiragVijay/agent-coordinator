@@ -18,7 +18,15 @@ export const SANDBOX = "workspace-write";
 const READ_ONLY = { approvalPolicy: "never", sandbox: "read-only" };
 
 const START_TIMEOUT = 60_000;
+/** How long another window gets to let go of the conversation before a new one is started. */
+const RELEASE_TIMEOUT = 5_000;
 const STDERR_LINES = 40;
+
+/** What `thread/start` and `thread/resume` answer, as far as it is used here. */
+interface OpenedThread {
+  thread: { id: string };
+  sandbox?: { type?: string } | null;
+}
 
 export interface SessionOptions extends StartOptions {
   clientVersion: string;
@@ -106,12 +114,7 @@ export class CodexSession implements AgentSession {
     const settings = { cwd: this.opts.cwd, ...this.limits };
     if (this.opts.resumeSessionId) {
       try {
-        const r = await this.rpc.request<{ thread: { id: string } }>(
-          "thread/resume",
-          { threadId: this.opts.resumeSessionId, ...settings },
-          START_TIMEOUT,
-        );
-        this.sessionId = r.thread.id;
+        this.opened(await this.resume({ threadId: this.opts.resumeSessionId, ...settings }));
         this.resumed = true;
         return;
       } catch (err) {
@@ -121,13 +124,40 @@ export class CodexSession implements AgentSession {
     }
     const instructions = await this.opts.instructions?.();
     const developerInstructions = instructions && [await this.ownInstructions(), instructions].filter(Boolean).join("\n\n");
-    const r = await this.rpc.request<{ thread: { id: string } }>(
-      "thread/start",
-      { ...settings, ...(developerInstructions ? { developerInstructions } : {}) },
-      START_TIMEOUT,
+    this.opened(
+      await this.rpc.request<OpenedThread>(
+        "thread/start",
+        { ...settings, ...(developerInstructions ? { developerInstructions } : {}) },
+        START_TIMEOUT,
+      ),
     );
-    this.sessionId = r.thread.id;
     this.told = instructions ?? null;
+  }
+
+  /**
+   * Codex lets one process at a time have a conversation open. Another window that had the last
+   * turn closes its own when it sees this one's message, a moment after the first try here.
+   */
+  private async resume(params: object): Promise<OpenedThread> {
+    for (const until = Date.now() + RELEASE_TIMEOUT; ; ) {
+      try {
+        return await this.rpc.request<OpenedThread>("thread/resume", params, START_TIMEOUT);
+      } catch (err) {
+        if (this.rpc.closed || Date.now() > until || !/active writer/i.test(String(err))) throw err;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+  }
+
+  /**
+   * Codex says which sandbox it will really use, which can differ from what was asked for. A
+   * session that may only read asks for nothing, so without its sandbox nothing would hold it.
+   */
+  private opened(r: OpenedThread): void {
+    if (this.opts.readOnly && r.sandbox?.type !== "readOnly") {
+      throw new Error("Codex did not confirm that it can only read here, so it was not started.");
+    }
+    this.sessionId = r.thread.id;
   }
 
   /** The `developer_instructions` in the user's Codex config, which the ones sent at the start would replace. */

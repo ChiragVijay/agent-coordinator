@@ -7,6 +7,7 @@ import { fakeCodex, recorder, tempDir } from "./helpers";
 
 afterEach(() => {
   delete process.env.FAKE_CODEX_INSTRUCTIONS;
+  delete process.env.FAKE_CODEX_SANDBOX;
 });
 
 /** Starts a session on the fake, and returns a way to ask it what it was told. */
@@ -63,6 +64,16 @@ describe("instructions", () => {
     }
   });
 
+  it("reach a conversation that another window has just let go of", async () => {
+    const s = await start({ instructions: async () => "Memory 1", resume: "thr_shared" });
+    try {
+      expect(s.session).toMatchObject({ sessionId: "thr_shared", resumed: true });
+      expect((await s.settings()).told).toEqual(["Memory 1", "show settings"]);
+    } finally {
+      await s.session.dispose();
+    }
+  });
+
   it("do not push out the user's own from their Codex config", async () => {
     process.env.FAKE_CODEX_INSTRUCTIONS = "Always answer in French.";
     const s = await start({ instructions: async () => "Memory 1" });
@@ -89,6 +100,14 @@ describe("a read-only session", () => {
         await s.session.dispose();
       }
     }
+  });
+
+  it("does not start when Codex will not hold it to that, new or resumed", async () => {
+    process.env.FAKE_CODEX_SANDBOX = "none";
+    await expect(start({ readOnly: true })).rejects.toThrow(/did not confirm that it can only read/);
+    await expect(start({ readOnly: true, resume: "thr_old" })).rejects.toThrow(/did not confirm that it can only read/);
+    // Threads ask before they run anything, so they do not depend on it.
+    await (await start()).session.dispose();
   });
 
   it("turns down edits and commands an agent asks for all the same", async () => {

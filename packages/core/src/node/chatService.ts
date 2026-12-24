@@ -61,6 +61,8 @@ export class ChatService {
   private turn: Turn | null = null;
   /** The running agent, and how many of the chat's questions it knows: another window can ask some too. */
   private live: { session: AgentSession; asked: number } | null = null;
+  /** Settled once the last agent that was closed is gone. */
+  private closed: Promise<unknown> = Promise.resolve();
   private doing: string | null = null;
   private readonly taking = new Set<string>();
   private readonly reports = new KeyedQueue();
@@ -197,6 +199,8 @@ export class ChatService {
    */
   async sync(): Promise<void> {
     await this.log.sync();
+    // Only one process at a time can have a conversation open, so let go of one that moved on elsewhere.
+    if (!this.turn && !this.knowsChat()) await this.closeAgent();
     if (this.turn || !this.log.open || (await this.leases.acquire(LEASE))) return;
     try {
       await this.settle();
@@ -388,10 +392,11 @@ export class ChatService {
     this.reports.run("agent", task).catch((err: unknown) => this.hooks.failed(err));
   }
 
+  /** Resolves once the agent is gone, also when it was already being closed: see `sync`. */
   private async closeAgent(): Promise<void> {
-    const { live } = this;
+    if (this.live) this.closed = this.live.session.dispose().catch(() => undefined);
     this.live = null;
-    await live?.session.dispose().catch(() => undefined);
+    await this.closed;
   }
 
   private activity(text: string | null): void {

@@ -46,6 +46,7 @@ class FakeSession implements AgentSession {
     if (this.agent.listens) this.end("interrupted");
   }
   async dispose(): Promise<void> {
+    await this.agent.onDispose();
     this.disposed = true;
   }
   emit(type: AgentEvent["type"], payload: unknown): void {
@@ -77,6 +78,7 @@ class FakeAgent implements AgentAdapter {
     s.say("Hello.");
     s.end();
   };
+  onDispose: () => Promise<void> = async () => undefined;
   private static n = 0;
   detect = async () => this.status;
   async start(o: StartOptions): Promise<AgentSession> {
@@ -300,6 +302,42 @@ describe("stopping", () => {
     await w.idle();
     expect(w.types().filter((t) => t === "agent-message")).toHaveLength(0);
     expect(w.agent.sessions).toHaveLength(2);
+  });
+});
+
+describe("the agent's process", () => {
+  it("is gone before the next one opens the same conversation", async () => {
+    const w = await windowOn(tempDir("ac-store-"), null, new FakeAgent(), "one", 5);
+    w.agent.listens = false;
+    w.agent.onSend = () => undefined;
+    let exit!: () => void;
+    w.agent.onDispose = () => new Promise((r) => (exit = r));
+    await w.chat.ask("one");
+    await w.chat.stop();
+    await w.idle();
+    // Told that it is over, the user asks again at once, while the old process takes its time.
+    w.agent.onSend = (s) => s.end();
+    const asked = w.chat.ask("two");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(w.agent.sessions).toHaveLength(1);
+    exit();
+    await asked;
+    expect(w.agent.sessions).toHaveLength(2);
+    expect(w.agent.last).toMatchObject({ resumed: true });
+  });
+
+  it("lets go of the conversation once another window has asked something", async () => {
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, null, new FakeAgent(), "one");
+    const two = await windowOn(root, null, new FakeAgent(), "two");
+    await one.chat.ask("one");
+    await one.idle();
+    await one.chat.sync();
+    expect(one.agent.last.disposed).toBe(false);
+    await two.chat.ask("two");
+    await one.chat.sync();
+    expect(one.agent.last.disposed).toBe(true);
+    await two.idle();
   });
 });
 
