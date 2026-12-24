@@ -2,7 +2,6 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import type { z } from "zod";
 import {
-  Handoff,
   MemoryMeta,
   MemoryProposals,
   Project,
@@ -36,7 +35,6 @@ import {
  *   threads/<id>.json        snapshot of the thread (a cache of its log)
  *   threads/<id>.jsonl       append-only events
  *   threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
- *   handoffs/<id>.json       notes from one thread (or an MCP client) to another
  *   live/<id>.json           the window running the thread's turn now (see TurnLeases)
  *
  * Worktrees are not stored here; see `worktreeRoot`.
@@ -66,9 +64,6 @@ export interface Store {
   readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>>;
   readSummary(threadId: string): Promise<string | null>;
   writeSummary(threadId: string, text: string): Promise<void>;
-
-  listHandoffs(): Promise<Handoff[]>;
-  saveHandoff(handoff: Handoff): Promise<void>;
 }
 
 /** Thrown when files on disk were written by a newer build than this one. */
@@ -94,7 +89,7 @@ function assertId(id: string): string {
 }
 
 /** Files ignored in repo mode: logs and local snapshots stay private, memory is committed. */
-export const REPO_GITIGNORE = `# Agent Coordinator: memory, summaries and handoffs are committed;
+export const REPO_GITIGNORE = `# Agent Coordinator: memory and summaries are committed;
 # event logs and thread snapshots (machine-local paths) are not.
 threads/*.jsonl
 threads/*.json
@@ -115,7 +110,6 @@ export class FileStore implements Store {
   /** Creates the root folder, and in repo mode its .gitignore, if they are missing. */
   async ensureLayout(): Promise<void> {
     await fs.mkdir(path.join(this.root, "threads"), { recursive: true });
-    await fs.mkdir(path.join(this.root, "handoffs"), { recursive: true });
     if (this.mode === "repo") {
       const ignore = path.join(this.root, ".gitignore");
       if (!(await exists(ignore))) await writeFileAtomic(ignore, REPO_GITIGNORE);
@@ -140,7 +134,7 @@ export class FileStore implements Store {
     return this.readJson(this.p("project.json"), (raw) => {
       const version = (raw as { schemaVersion?: unknown }).schemaVersion;
       if (typeof version === "number" && version > SCHEMA_VERSION) throw new NewerSchemaError(version);
-      return Project.parse(migrateProject(raw));
+      return Project.parse(raw);
     });
   }
 
@@ -237,20 +231,6 @@ export class FileStore implements Store {
     const file = this.p("threads", `${assertId(threadId)}.summary.md`);
     return this.queue.run(file, () => writeFileAtomic(file, text));
   }
-
-  async listHandoffs(): Promise<Handoff[]> {
-    const names = await listDir(this.p("handoffs"));
-    const out: Handoff[] = [];
-    for (const n of names.filter((n) => n.endsWith(".json")).sort()) {
-      const h = await this.readJsonLenient(this.p("handoffs", n), Handoff);
-      if (h) out.push(h);
-    }
-    return out;
-  }
-
-  saveHandoff(handoff: Handoff): Promise<void> {
-    return this.writeJson(this.p("handoffs", `${assertId(handoff.id)}.json`), handoff);
-  }
 }
 
 /** File names in a folder, or none when the folder does not exist yet. */
@@ -261,11 +241,6 @@ async function listDir(dir: string): Promise<string[]> {
     if (isNotFound(err)) return [];
     throw err;
   }
-}
-
-/** Upgrades older project.json shapes to the current schema. Version 1 is the first. */
-function migrateProject(raw: unknown): unknown {
-  return raw;
 }
 
 /**

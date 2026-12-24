@@ -204,7 +204,6 @@ export const ThreadEvent = z.discriminatedUnion("type", [
   agentEvent("error"),
 ]);
 export type ThreadEvent = z.infer<typeof ThreadEvent>;
-export type ThreadEventType = ThreadEvent["type"];
 
 export const Editor = z.enum(["user", "coordinator"]);
 export type Editor = z.infer<typeof Editor>;
@@ -251,13 +250,3 @@ export const MemoryView = z.object({
   proposals: z.array(MemoryProposal),
 });
 export type MemoryView = z.infer<typeof MemoryView>;
-
-export const Handoff = z.object({
-  id: z.string(),
-  from: z.string(),
-  to: z.string(),
-  body: z.string(),
-  createdAt: z.string(),
-  consumedAt: z.string().nullable(),
-});
-export type Handoff = z.infer<typeof Handoff>;
