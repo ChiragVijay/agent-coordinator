@@ -154,7 +154,12 @@ const Steps = memo(
           <Icon name="chevron" />
           <span>
             {summary.charAt(0).toUpperCase() + summary.slice(1)}
-            {failed > 0 && <span className="failed">{`, ${failed} failed`}</span>} {files.size > 0 && <DiffCount added={added} removed={removed} />}
+            {failed > 0 && (
+              <>
+                , <span className="failed">{failed} failed</span>
+              </>
+            )}{" "}
+            {files.size > 0 && <DiffCount added={added} removed={removed} />}
           </span>
         </button>
         {open && (
@@ -201,7 +206,10 @@ function StepStatus({ status, exitCode }: { status: string; exitCode: number | n
   return <span className={status === "failed" ? "failed" : "muted"}>{exitCode ? `${status}, exit ${exitCode}` : status}</span>;
 }
 
-/** A command or edit the agent may not do on its own. Nothing happens until the user answers. */
+/**
+ * Something the agent may not do on its own: it leaves its sandbox, or cannot be undone. The card
+ * says what, why in the agent's words, and exactly which command. Nothing happens until the user answers.
+ */
 function ApprovalCard({
   threadId,
   event: e,
@@ -222,7 +230,10 @@ function ApprovalCard({
     const active = document.activeElement;
     if (document.hasFocus() && (!active || active === document.body || active.matches("main"))) card.current?.focus();
   }, []);
-  const command = e.payload.kind === "command";
+  const { kind, title, reason } = e.payload;
+  const command = kind === "command";
+  // "Use github · create_issue with {...}": what goes with the request can be long, and reads as code.
+  const [ask, input] = command ? ["run this command", title] : split(title);
   const answer = (decision: "allow" | "allow-always" | "deny") => {
     if (elsewhere || answering) return;
     start();
@@ -233,7 +244,7 @@ function ApprovalCard({
   return (
     <section
       ref={card}
-      className="card approval"
+      className="card"
       aria-label="Approval needed"
       tabIndex={-1}
       data-autofocus=""
@@ -243,16 +254,19 @@ function ApprovalCard({
     >
       <div className="card-head">
         <Ring mark="needs-you" />
-        <strong>{command ? "Run this command?" : "Allow this change?"}</strong>
+        <strong className="grow">
+          {agent} wants to {ask}
+        </strong>
       </div>
-      <code className="well">{e.payload.title}</code>
-      {e.payload.reason && <p className="muted">{e.payload.reason}</p>}
+      {input && <code className="well">{input}</code>}
+      {reason && <p>{kind === "other" ? reason : `Why: ${reason}`}</p>}
+      {command && <p className="muted small">If you allow it, it can also reach the network and files outside this thread's copy.</p>}
       {!elsewhere && (
         <>
           {command && (
             <label className="check">
               <input type="checkbox" checked={always} onChange={(ev) => setAlways(ev.target.checked)} />
-              Don't ask again for commands like this until {agent} restarts
+              Don't ask again for this exact command until {agent} restarts
             </label>
           )}
           <div className="row">
@@ -269,14 +283,18 @@ function ApprovalCard({
   );
 }
 
+/** The host's description of a request, as the end of "Codex wants to ...", and what the request carries. */
+function split(title: string): [ask: string, input?: string] {
+  const at = title.indexOf(" with {");
+  const ask = title.charAt(0).toLowerCase() + title.slice(1);
+  return at < 0 ? [ask] : [ask.slice(0, at), title.slice(at + " with ".length)];
+}
+
 const Decided = memo(function Decided({ event: e, decision }: { event: Ev<"approval-request">; decision: Ev<"approval-decision"> | undefined }) {
   const d = decision?.payload.decision;
   const text = d === "deny" ? "You denied" : d === "allow-always" ? "You always allow" : d === "allow" ? "You allowed" : "Not answered:";
-  return (
-    <p className="event">
-      {text} <code title={e.payload.title}>{unwrapped(e.payload.title)}</code>
-    </p>
-  );
+  const { kind, title } = e.payload;
+  return <p className="event">{kind === "command" ? <>{text} <code title={title}>{unwrapped(title)}</code></> : `${text.replace(":", "")}: ${title}`}</p>;
 });
 
 const ErrorCard = memo(function ErrorCard({

@@ -209,6 +209,8 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
   const message = typed ?? pre?.message ?? "";
   const failed = pre?.checks.filter((c) => !c.ok) ?? [];
   const conflict = isConflict(failed);
+  // An old git cannot look ahead for conflicts; the check passes and says so.
+  const uncertain = pre?.checks.find((c) => c.ok && c.detail)?.detail;
   const ready = !!pre && failed.length === 0 && message.trim().length > 0 && !merging;
   const submit = () => {
     if (!ready) return;
@@ -236,7 +238,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
         <div>
           <h2 id="merge-title">Merge into {t.baseBranch}</h2>
           <p className="muted small" role="status">
-            {merging ? "Merging…" : !pre ? "Checking that it can merge…" : failed.length ? "Something is in the way." : `Ready. No conflicts with ${t.baseBranch}.`}
+            {merging ? "Merging…" : !pre ? "Checking that it can merge…" : conflict ? `It conflicts with ${t.baseBranch}.` : failed.length ? "Something is in the way." : `Ready. ${uncertain ?? `No conflicts with ${t.baseBranch}.`}`}
           </p>
         </div>
         {failed.length > 0 ? (
@@ -298,7 +300,8 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
               Check again
             </button>
           ) : (
-            <button type="submit" className="btn" disabled={!ready}>
+            // The sheet puts this where "Merge…" was: the second half of a double click is not a yes.
+            <button type="submit" className="btn" disabled={!ready} onClick={(e) => e.detail > 1 && e.preventDefault()}>
               {tidy ? "Merge and clean up" : "Merge"}
             </button>
           )}

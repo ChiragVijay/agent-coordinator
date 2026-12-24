@@ -154,12 +154,23 @@ it("shows the reply so far when the view opens in the middle of one, once", () =
   expect(store().chat).toMatchObject({ events: [], text: {}, activity: null });
 });
 
-it("shows no half message in a thread that was working when the view opened", () => {
-  const delta = (text: string): HostMessage => ({ type: "delta", threadId: "t1", itemId: "m", text });
-  hear(app([{ ...thread("t1"), status: "running" }]), delta("ts pass."));
-  expect(store().live["t1"]).toBeUndefined();
-  hear({ type: "appendEvents", threadId: "t1", events: [ev(1, "agent-message", { itemId: "l", text: "All tests pass." })] }, delta("Next"), delta(" up"));
-  expect(store().live["t1"]?.text).toEqual({ m: "Next up" });
+it("shows a thread's message so far when the view opens in the middle of one, once", () => {
+  const delta = (itemId: string, text: string): HostMessage => ({ type: "delta", threadId: "t1", itemId, text });
+  const said = ev(1, "agent-message", { itemId: "m", text: "All tests pass." });
+  const live = () => store().live["t1"];
+  // The host starts the message over for a page that has just opened, then goes on from there.
+  hear(app([{ ...thread("t1"), status: "running" }]), delta("m", "All tests"), { type: "activity", threadId: "t1", text: "Reading" }, delta("m", " pass"));
+  expect(live()).toEqual({ text: { m: "All tests pass" }, activity: null });
+  // Opening the thread reads its log, which leaves the text alone.
+  store().loadEvents("t1");
+  hear({ type: "events", threadId: "t1", events: [], skipped: 0 });
+  expect(live()?.text).toEqual({ m: "All tests pass" });
+  // The finished message takes the place of its text, so it is never there twice.
+  hear({ type: "appendEvents", threadId: "t1", events: [said] });
+  expect(live()?.text).toEqual({});
+  expect(store().events["t1"]?.events).toEqual([said]);
+  hear(delta("n", "Next"), { type: "appendEvents", threadId: "t1", events: [said] });
+  expect(live()?.text).toEqual({ n: "Next" });
 });
 
 it("falls back to the chat for state an older version saved", () => {

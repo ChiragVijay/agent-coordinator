@@ -24,7 +24,7 @@ export function NewThread() {
   const notReady = codex && codex.state !== "ready" ? codex : null;
   const u = app.worktreeUsage;
   const full = !!u && (u.count >= u.maxCount || (u.bytes !== null && u.bytes >= u.maxBytes));
-  const ready = task.trim().length > 0 && !notReady && !full && !creating;
+  const ready = task.trim().length > 0 && !notReady && !creating;
   const slug = slugify(name.trim() || nameFromTask(task) || "new-thread");
   const sep = folder.path.includes("\\") ? "\\" : "/";
 
@@ -67,6 +67,14 @@ export function NewThread() {
           />
         </label>
         {notReady && <AgentNotice agent={notReady} />}
+        <div className="row">
+          <button type="submit" className="btn" disabled={!ready}>
+            {creating ? "Starting…" : "Start thread"}
+          </button>
+        </div>
+        <p className="muted small">
+          Codex works freely in its own copy of {app.repo.branch}, asks before going outside it, and never merges by itself.
+        </p>
         {full && u && (
           <Notice
             actions={
@@ -75,20 +83,14 @@ export function NewThread() {
                   Clean up…
                 </button>
                 <button type="button" className="btn btn-quiet" onClick={() => send({ type: "openWorktreeSettings" })}>
-                  Raise the limit
+                  Change the limit
                 </button>
               </>
             }
           >
-            This project is at its limit of {u.maxCount} worktrees or {formatBytes(u.maxBytes)}. Make room to start another thread.
+            This project is at its limit of {u.maxCount} worktrees or {formatBytes(u.maxBytes)}. You can go on, or make room first.
           </Notice>
         )}
-        <div className="row">
-          <button type="submit" className="btn" disabled={!ready}>
-            {creating ? "Starting…" : "Start thread"}
-          </button>
-        </div>
-        <p className="muted small">Codex works in its own copy of {app.repo.branch} and asks before it goes outside it.</p>
         <details>
           <summary className="line-btn">
             <Icon name="chevron" />

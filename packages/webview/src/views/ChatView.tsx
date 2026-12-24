@@ -192,7 +192,7 @@ function MemoryLine({ changes }: { changes: readonly MemoryChange[] }) {
   const [first] = headings;
   if (!first) return null;
   return (
-    <button type="button" className="line-btn memory-line" onClick={() => go({ at: "memory", section: first })}>
+    <button type="button" className="line-btn" onClick={() => go({ at: "memory", section: first })}>
       <Icon name="book" />
       Updated {listed(headings)} in memory
     </button>
@@ -259,16 +259,15 @@ function SuggestionCard({ suggestion: s, done, canAct }: { suggestion: Suggestio
   return (
     <li className="card suggestion" ref={card}>
       <strong>{newThread ? s.name : `Message ${thread?.name ?? "a thread that is no longer here"}`}</strong>
-      <Clamp text={newThread ? s.task : s.text} lines={3} />
-      {why && <p className="muted small">{why}</p>}
-      <div className="row">
+      <Clamp text={newThread ? s.task : s.text} lines={2}>
         <button type="button" className="btn btn-secondary" disabled={!canAct || pending || !!why} onClick={() => answer("takeSuggestion")}>
           {newThread ? (taking ? "Starting…" : "Start thread") : taking ? "Sending…" : "Send message"}
         </button>
         <button type="button" className="btn btn-quiet" disabled={pending} onClick={() => answer("dismissSuggestion")}>
           Dismiss
         </button>
-      </div>
+      </Clamp>
+      {why && <p className="muted small">{why}</p>}
     </li>
   );
 }

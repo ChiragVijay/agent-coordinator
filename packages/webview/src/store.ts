@@ -29,7 +29,7 @@ interface Log<E> {
 type Chat = Log<ChatEvent> & Live;
 
 /** Nothing streamed yet, in a thread this view has not heard from. */
-const QUIET: Live & { followed: boolean } = { text: {}, activity: null, followed: false };
+const QUIET: Live = { text: {}, activity: null };
 
 /** The text boxes whose contents are kept, by key (see `drafts`). */
 export const CHAT_BOX = "chat";
@@ -50,11 +50,8 @@ interface UiStore {
   /** The task a thread was just created with, until it is delivered as that thread's first message. */
   firstTask: { id: string; text: string } | null;
   events: Record<string, Log<ThreadEvent> & { skipped: number }>;
-  /**
-   * `followed` once an event has come in: before that, this view may have opened in the middle
-   * of a message, and the host does not send the first half of a thread's message again.
-   */
-  live: Record<string, Live & { followed: boolean }>;
+  /** When this page opens in the middle of a message, the host starts that message over. */
+  live: Record<string, Live>;
   chat: Chat;
   diffs: Record<string, { diff: ThreadDiff | null; error: string | null }>;
   preflight: Record<string, { checks: MergeCheck[]; message: string }>;
@@ -153,7 +150,7 @@ export const useStore = create<UiStore>((set, get) => ({
           },
           // A log nobody has opened is not collected: opening the thread reads all of it.
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
-          live: { ...s.live, [id]: { ...settle(s.live[id] ?? QUIET, msg.events), followed: true } },
+          live: { ...s.live, [id]: settle(s.live[id] ?? QUIET, msg.events) },
         });
         if (msg.events.some((e) => e.type === "user-message")) {
           if (s.firstTask?.id === id) set({ firstTask: null });
@@ -161,12 +158,9 @@ export const useStore = create<UiStore>((set, get) => ({
         }
         return;
       }
-      case "delta": {
-        const live = s.live[msg.threadId];
-        // Half a sentence reads as nonsense: the stored message follows.
-        if (live?.followed) set({ live: { ...s.live, [msg.threadId]: { ...live, ...spoken(live, msg) } } });
+      case "delta":
+        set({ live: { ...s.live, [msg.threadId]: spoken(s.live[msg.threadId] ?? QUIET, msg) } });
         return;
-      }
       case "activity": {
         set({ live: { ...s.live, [msg.threadId]: { ...(s.live[msg.threadId] ?? QUIET), activity: msg.text } } });
         return;

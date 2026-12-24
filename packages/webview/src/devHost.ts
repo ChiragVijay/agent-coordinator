@@ -10,8 +10,9 @@
  *                                   routing-evals (idle), crash-on-start (stopped by an error),
  *                                   mcp-spike (merged), old-sketch (archived, worktree kept),
  *                                   long (3,000 events; only with threads=long)
+ *   approval=edit|network|tool      what worktree-manager waits for, instead of a command
  *   review=1                        with thread=: its changes instead of its conversation
- *   chat=empty|busy|elsewhere|failed|stopped|refused|long   (refused: every ask ends in an error)
+ *   chat=empty|busy|elsewhere|failed|stopped|refused|long|many   (many: five suggestions; refused: every ask ends in an error)
  *   codex=missing|signed-out|broken|scanning     "Check again" fixes it
  *   repo=none|closed                a folder without git, or no folder
  *   threads=none|many|elsewhere|long
@@ -543,7 +544,7 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
     ...turn(30),
     [1, asked("Run the tests.")],
     [1, started],
-    [0, { type: "approval-request", payload: { requestId: "r0", kind: "command", title: "pnpm test --filter @agent-coordinator/core", cwd: null, reason: "Runs the core tests to check the new function." } }],
+    [0, { type: "approval-request", payload: { requestId: "r0", cwd: null, ...(APPROVALS.find(([kind]) => is("approval", kind)) ?? APPROVALS[0]!)[1] } }],
   );
   add("event-log-store", "Event log store", 90, [3, asked("Make appends survive a crash halfway through a line.")], [3, session()], [3, started], [2, edited("packages/core/src/node/store.ts", 6, 2)], [2, used]);
   add("memory-page-ui", "Memory page UI", 200, ...turn(20));
@@ -584,6 +585,14 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
   return logs;
 }
 
+/** What a thread can ask, in the words the Codex adapter uses. */
+const APPROVALS: [string, { kind: "command" | "file-change" | "other"; title: string; reason: string | null }][] = [
+  ["command", { kind: "command", title: "pnpm test --filter @agent-coordinator/core", reason: "The tests write to a folder outside the repo." }],
+  ["edit", { kind: "file-change", title: "Edit .git/config, which Codex protects", reason: null }],
+  ["network", { kind: "other", title: "Connect to registry.npmjs.org", reason: "To install the packages the tests need." }],
+  ["tool", { kind: "other", title: 'Use github · create_issue with {"title":"Torn last line","labels":["bug"]}', reason: "Opens an issue on GitHub." }],
+];
+
 const ANSWER = `Three threads are open and one needs you:
 
 - **Worktree manager** wants to run the core tests. It has waited a few minutes.
@@ -605,7 +614,11 @@ function sampleChat(is: Is): ChatEvent[] {
     at(m, { type: "turn-complete", payload: { status: "completed", error: null } }),
   ];
   const long = is("chat", "long") ? Array.from({ length: 30 }, (_, i) => exchange(400 - i * 10, i + 1)).flat() : [];
-  const suggestions: Suggestion[] = is("threads", "none")
+  const suggestions: Suggestion[] = is("chat", "many")
+    ? ["Restart test", "Lease between two windows", "Say why a merge stopped", "Docs for the store", "Remove the old migration that nothing has needed since the first preview"].map(
+        (name, i) => ({ type: "start-thread", id: `s${i}`, name, task: `${name}: write it, cover it with a test and say in the summary what is still open. ${"Keep the change small. ".repeat(i * 3)}` }),
+      )
+    : is("threads", "none")
     ? [{ type: "start-thread", id: "s-new", name: "Restart test", task: "Add a test that opens the event log after a torn write." }]
     : [
         { type: "start-thread", id: "s-log", name: "Event log store", task: "Make appends survive a crash halfway through a line." },

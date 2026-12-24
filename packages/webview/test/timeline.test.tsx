@@ -62,6 +62,6 @@ it("renders an agent's text as text, whatever is in it", () => {
 
 it("renders lists, headings, code and bold that is still arriving", () => {
   expect(html("## Plan\n1. **One**\n\n2. Two\n   more\n\n```\n**raw**\n```\nend **bo")).toBe(
-    '<div class="md"><p class="md-h">Plan</p><ol start="1"><li><strong>One</strong></li><li>Two\nmore</li></ol><pre>**raw**</pre><p>end <strong>bo</strong></p></div>',
+    '<div class="md"><strong>Plan</strong><ol start="1"><li><strong>One</strong></li><li>Two\nmore</li></ol><pre class="well">**raw**</pre><p>end <strong>bo</strong></p></div>',
   );
 });

@@ -1,20 +1,25 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
-/** Text that can be long: its first lines, and all of it on request. */
-export function Clamp({ text, lines }: { text: string; lines: number }) {
+/** Text that can be long: its first lines, and all of it on request. The children share the last row with that button. */
+export function Clamp({ text, lines, children }: { text: string; lines: number; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const long = text.length > lines * 60 || text.split("\n").length > lines;
   return (
-    <div>
-      <p className={long && !open ? "task clamped" : "task"} style={long && !open ? { WebkitLineClamp: lines } : undefined}>
+    <>
+      <p className={long && !open ? "pre clamped" : "pre"} style={long && !open ? { WebkitLineClamp: lines } : undefined}>
         {text}
       </p>
-      {long && (
-        <button type="button" className="line-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? "Show less" : "Show all"}
-        </button>
+      {(long || children) && (
+        <div className="row">
+          {children}
+          {long && (
+            <button type="button" className="line-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {open ? "Show less" : "Show all"}
+            </button>
+          )}
+        </div>
       )}
-    </div>
+    </>
   );
 }
 
