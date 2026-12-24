@@ -37,7 +37,7 @@ const LOOKS: Record<ThreadStatus, { arcs: [string, string, string]; core: string
   archived: { arcs: [mute, mute, mute], core: "none", coreStroke: mute },
 };
 
-export const LABELS: Record<ThreadStatus, string> = {
+const LABELS: Record<ThreadStatus, string> = {
   running: "Running",
   "awaiting-approval": "Needs approval",
   idle: "Idle",

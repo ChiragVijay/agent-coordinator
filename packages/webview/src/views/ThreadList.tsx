@@ -1,167 +1,111 @@
-import { agentLabel, count, type DiffStats, type Thread } from "@agent-coordinator/core";
+import type { Thread } from "@agent-coordinator/core";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
-import { Ring } from "../components/Ring";
-import { ago } from "../components/time";
-import { useStore } from "../store";
+import { NoRepo } from "../components/notices";
+import { ThreadRow } from "../components/ThreadRow";
+import { readyToReview } from "../components/threads";
+import { FILTER_BOX, useStore } from "../store";
+
+/** Below this many threads, a filter box is in the way more than it helps. */
+const FILTER_FROM = 8;
 
 export function ThreadList() {
   const app = useStore((s) => s.app)!;
-  const filter = useStore((s) => s.filter);
-  const setFilter = useStore((s) => s.setFilter);
+  const go = useStore((s) => s.go);
+  const filter = useStore((s) => s.drafts[FILTER_BOX] ?? "");
+  const setDraft = useStore((s) => s.setDraft);
   const showArchived = useStore((s) => s.showArchived);
   const toggleArchived = useStore((s) => s.toggleArchived);
-  const go = useStore((s) => s.go);
 
-  if (!app.repo.ok) {
-    return (
-      <section className="empty pad">
-        <h2>Threads need a git repository</h2>
-        <p className="muted">{app.repo.reason}</p>
-      </section>
-    );
-  }
+  if (!app.repo.ok) return <NoRepo app={app} />;
 
-  const q = filter.trim().toLowerCase();
-  const match = (t: Thread) => !q || t.name.toLowerCase().includes(q) || (t.branch ?? "").includes(q);
-  const visible = app.threads.filter(match);
-  const open = visible.filter((t) => t.status !== "archived");
-  const review = (t: Thread) => !t.merged && !!app.stats[t.id] && t.status === "idle";
-  const needsYou = open.filter((t) => t.status === "awaiting-approval");
-  const working = open.filter((t) => t.status === "running");
-  const ready = open.filter(review);
-  const idle = open.filter((t) => t.status === "idle" && !review(t));
-  const archived = visible.filter((t) => t.status === "archived");
-
+  const newThread = (
+    <button type="button" className="btn" onClick={() => go({ at: "new-thread" })}>
+      <Icon name="plus" />
+      New thread
+    </button>
+  );
   if (app.threads.length === 0) {
     return (
-      <section className="empty pad">
-        <h2>No threads yet</h2>
+      <section className="empty">
+        <h1>No threads yet</h1>
         <p className="muted">
-          A thread runs one agent in its own git worktree, on its own branch, so several can work on this repo at
-          once without stepping on each other.
+          A thread is one task for Codex. Each works in its own copy of the repo (a git worktree), so several can run at once
+          without getting in each other's way.
         </p>
-        <div className="row">
-          <button type="button" className="btn" onClick={() => go({ newThread: true })}>
-            <Icon name="plus" />
-            New thread
-          </button>
-        </div>
+        <div className="row">{newThread}</div>
       </section>
     );
   }
 
+  const canFilter = app.threads.length >= FILTER_FROM;
+  const q = canFilter ? filter.trim().toLowerCase() : "";
+  const visible = app.threads.filter((t) => t.name.toLowerCase().includes(q) || (t.branch ?? "").includes(q));
+  const open = visible.filter((t) => t.status !== "archived");
+  const archived = visible.filter((t) => t.status === "archived");
+  const review = open.filter((t) => readyToReview(t, app.stats[t.id]));
+  const groups: [string, Thread[]][] = [
+    ["Needs your approval", open.filter((t) => t.status === "awaiting-approval")],
+    ["Ready to review", review],
+    ["Working", open.filter((t) => t.status === "running")],
+    ["Idle", open.filter((t) => t.status === "idle" && !review.includes(t))],
+  ];
+
   return (
-    <div className="list-page">
+    <div className="screen">
       <div className="toolbar">
-        <label className="input-wrap">
-          <Icon name="search" />
-          <input
-            placeholder="Filter threads"
-            aria-label="Filter threads"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-        </label>
-        <button type="button" className="btn" onClick={() => go({ newThread: true })}>
-          <Icon name="plus" />
-          New
-        </button>
-      </div>
-      <div className="groups">
-        {needsYou.length > 0 && <Group label="NEEDS YOU" threads={needsYou} />}
-        {working.length > 0 && <Group label="WORKING" threads={working} />}
-        {ready.length > 0 && <Group label="READY FOR REVIEW" threads={ready} />}
-        {idle.length > 0 && <Group label="IDLE" threads={idle} />}
-        {open.length === 0 && q && <p className="muted pad">No threads match “{filter}”.</p>}
-        {archived.length > 0 && (
-          <>
-            <button type="button" className="disclosure" aria-expanded={showArchived} onClick={toggleArchived}>
-              <span className={showArchived ? "chev open" : "chev"}>
-                <Icon name="chevron" size={12} />
-              </span>
-              <span className="grow">Archived</span>
-              <span className="mono muted">{archived.length}</span>
-            </button>
-            {showArchived && archived.map((t) => <Row key={t.id} thread={t} />)}
-          </>
+        {newThread}
+        {canFilter && (
+          <label className="input-wrap">
+            <Icon name="search" />
+            <input placeholder="Filter" aria-label="Filter threads" value={filter} onChange={(e) => setDraft(FILTER_BOX, e.target.value)} />
+          </label>
         )}
       </div>
-      <UsageFooter />
+      <div className="scroll groups">
+        {groups.map(
+          ([label, threads]) =>
+            threads.length > 0 && (
+              <section key={label} aria-label={label}>
+                <h2 className="label">{label}</h2>
+                {threads.map((t) => (
+                  <ThreadRow key={t.id} thread={t} to={{ at: "thread", id: t.id }} />
+                ))}
+              </section>
+            ),
+        )}
+        {visible.length === 0 && <p className="muted pad">No threads match “{filter}”.</p>}
+        {archived.length > 0 && (
+          <section aria-label="Archived">
+            <button type="button" className="disclosure" aria-expanded={showArchived || !!q} onClick={toggleArchived}>
+              <Icon name="chevron" size={12} />
+              Archived ({archived.length})
+            </button>
+            {(showArchived || q) && archived.map((t) => <ThreadRow key={t.id} thread={t} to={{ at: "thread", id: t.id }} />)}
+          </section>
+        )}
+      </div>
+      <DiskUse />
     </div>
   );
 }
 
-/** Worktree count and size; turns amber at 80% of either limit. */
-function UsageFooter() {
+/** How much room the worktrees take; it stands out once a limit is near, when new threads will soon have to wait. */
+function DiskUse() {
   const u = useStore((s) => s.app?.worktreeUsage);
-  const openCleanup = useStore((s) => s.openCleanup);
-  if (!u) return null;
-  const warn = u.count >= u.maxCount * 0.8 || (u.bytes ?? 0) >= u.maxBytes * 0.8;
+  const go = useStore((s) => s.go);
+  if (!u?.count) return null;
+  const near = u.count >= u.maxCount * 0.8 || (u.bytes ?? 0) >= u.maxBytes * 0.8;
   return (
-    <footer className="list-foot" data-warn={warn}>
-      <Icon name="folder" size={12} />
+    <footer className="disk-use" data-warn={near}>
       <span className="grow">
-        {u.count} of {count(u.maxCount, "worktree")} · {formatBytes(u.bytes)} of {formatBytes(u.maxBytes)}
+        {near ? `${u.count} of ${u.maxCount}` : u.count} {u.count === 1 && !near ? "worktree" : "worktrees"}
+        {u.bytes !== null && ` · ${formatBytes(u.bytes)}`}
+        {near && ` of ${formatBytes(u.maxBytes)}`}
       </span>
-      <button type="button" className="link" onClick={openCleanup}>
+      <button type="button" className="link" onClick={() => go({ at: "cleanup" })}>
         Clean up…
       </button>
     </footer>
   );
-}
-
-function Group({ label, threads }: { label: string; threads: Thread[] }) {
-  return (
-    <>
-      <div className="group-label">
-        {label} · {threads.length}
-      </div>
-      {threads.map((t) => (
-        <Row key={t.id} thread={t} />
-      ))}
-    </>
-  );
-}
-
-function Row({ thread: t }: { thread: Thread }) {
-  const openThread = useStore((s) => s.openThread);
-  const stats = useStore((s) => s.app?.stats[t.id]);
-  const elsewhere = useStore((s) => s.app?.elsewhere.includes(t.id) ?? false);
-  return (
-    <button type="button" className="thread-row" onClick={() => openThread(t.id)}>
-      <span className="ring-slot">
-        <Ring status={t.status} />
-      </span>
-      <span className="grow col">
-        <span className="row-top">
-          <span className="name">{t.name}</span>
-          {t.status === "awaiting-approval" && !elsewhere && <span className="pill pill-wait">Approve</span>}
-          <span className="mono muted small">{ago(t.updatedAt)}</span>
-        </span>
-        <span className="sub">
-          {agentLabel(t.agent)} · {elsewhere ? "Running in another window" : subtitle(t, stats)}
-        </span>
-      </span>
-    </button>
-  );
-}
-
-function subtitle(t: Thread, stats: DiffStats | undefined): string {
-  if (t.discarded) return "Discarded";
-  if (t.keptReason) return "Archived, worktree kept";
-  if (t.note && t.status !== "archived") return t.note;
-  const changes = stats ? `${count(stats.files, "file")} · +${stats.added} −${stats.removed}` : null;
-  switch (t.status) {
-    case "archived":
-      if (t.merged) return `Merged into ${t.merged.into}`;
-      return t.branch ? `Archived · ${t.branch}` : "Archived";
-    case "running":
-      return "Working";
-    case "awaiting-approval":
-      return "Needs your approval";
-    default:
-      if (t.merged) return `Merged into ${t.merged.into}`;
-      return changes ?? t.branch ?? "Idle";
-  }
 }

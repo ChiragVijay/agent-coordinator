@@ -4,13 +4,6 @@ export function ago(iso: string | null, now = Date.now()): string {
   return relativeAge(iso, now) ?? new Date(iso).toLocaleDateString();
 }
 
-/** The same age as a phrase for running text: "just now", "18m ago", "on 1/2/2026". */
-export function agoPhrase(iso: string, now = Date.now()): string {
-  const age = relativeAge(iso, now);
-  if (age === "now") return "just now";
-  return age ? `${age} ago` : `on ${new Date(iso).toLocaleDateString()}`;
-}
-
 /** now, 2m, 2h or 3d; null once it is a month or more old. */
 function relativeAge(iso: string, now: number): string | null {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));

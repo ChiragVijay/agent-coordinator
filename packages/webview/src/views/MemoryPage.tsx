@@ -1,92 +1,74 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { diffLines, duplicateHeadings, type MemoryProposal, type MemorySectionView } from "@agent-coordinator/core";
+import { Ago } from "../components/Ago";
 import { Icon } from "../components/Icon";
-import { ago, agoPhrase } from "../components/time";
+import { Markdown } from "../components/Markdown";
+import { NoRepo } from "../components/notices";
+import { usePending } from "../components/usePending";
 import { send } from "../host";
-import { useStore } from "../store";
+import { sectionBox, useStore } from "../store";
 
 /**
  * The memory page reads like a doc. Sections are edited in place; a coordinator change to a
  * section you edited shows up as a diff to accept or dismiss, never applied silently.
  */
-export function MemoryPage() {
+export function MemoryPage({ show }: { show: string | undefined }) {
   const app = useStore((s) => s.app)!;
   const [adding, setAdding] = useState("");
+  const page = useRef<HTMLDivElement>(null);
+  // Opened from the chat's line about a change: go to the section it is about.
+  useEffect(() => {
+    if (!show) return;
+    const box = page.current;
+    const target = box?.querySelector<HTMLElement>(`[data-section="${CSS.escape(show)}"]`);
+    if (!box || !target) return;
+    // Not scrollIntoView: that also moves the frames VS Code puts around this page, for good.
+    box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    target.focus({ preventScroll: true });
+  }, [show]);
 
-  if (!app.project) {
-    return (
-      <section className="empty pad">
-        <h2>No project open</h2>
-        <p className="muted">{app.repo.ok ? "Open a folder to keep project memory." : app.repo.reason}</p>
-      </section>
-    );
-  }
-
+  if (!app.project) return <NoRepo app={app} />;
   const { memory } = app;
-  const latest = memory.sections
-    .filter((s) => s.updatedAt)
-    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
-  const live = app.threads.filter((t) => t.status !== "archived");
   const duplicated = duplicateHeadings(memory.sections);
 
   return (
-    <div className="memory pad">
+    <div className="scroll pad memory" ref={page}>
       <header className="memory-head">
-        <div className="grow col">
+        <div className="grow">
           <h1>Project memory</h1>
-          <span className="mono muted small">
-            {app.project.storageMode === "repo" ? ".coordinator/ in the repo" : "extension storage"}
-            {latest?.updatedAt && ` · ${who(latest)}, ${agoPhrase(latest.updatedAt)}`}
-          </span>
+          <p className="muted small">
+            Every chat and thread starts with this. {app.project.storageMode === "repo" ? "Kept in the repo, in .coordinator/." : "Private to this computer."}
+          </p>
         </div>
-        <button type="button" className="btn btn-ghost" onClick={() => send({ type: "openMemoryFile" })}>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Open memory.md in the editor"
+          title="Open memory.md in the editor"
+          onClick={() => send({ type: "openMemoryFile" })}
+        >
           <Icon name="file" />
-          Open file
         </button>
       </header>
 
       {memory.proposals.map((p) => (
-        <Proposal
-          key={p.id}
-          proposal={p}
-          current={memory.sections.find((s) => s.heading === p.heading)?.body ?? ""}
-        />
+        <Proposal key={p.id} proposal={p} current={memory.sections.find((s) => s.heading === p.heading)?.body ?? ""} />
       ))}
 
       {memory.sections.map((s, i) => (
         <Section key={`${i}:${s.heading}`} section={s} duplicated={duplicated.has(s.heading)} />
       ))}
 
-      <section className="mem-section">
-        <div className="mem-head">
-          <h2 className="grow">Thread summaries</h2>
-          <span className="mono muted small">auto</span>
-        </div>
-        {live.length === 0 ? (
-          <p className="muted">Each thread's summary shows here once it has done some work.</p>
-        ) : (
-          <ul className="summaries">
-            {live.map((t) => (
-              <li key={t.id}>
-                <strong>{t.name}</strong>{" "}
-                <span className="muted">{firstLine(app.summaries[t.id]) ?? "No summary yet"}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
       <form
-        className="add-section"
+        className="row"
         onSubmit={(e) => {
           e.preventDefault();
-          const heading = adding.trim();
-          if (heading) send({ type: "addSection", heading });
+          if (adding.trim()) send({ type: "addSection", heading: adding.trim() });
           setAdding("");
         }}
       >
         <input
-          className="text-input"
+          className="text-input grow"
           placeholder="Add a section, e.g. Risks"
           aria-label="New section heading"
           maxLength={80}
@@ -101,72 +83,81 @@ export function MemoryPage() {
   );
 }
 
-function who(s: MemorySectionView): string {
-  return s.updatedBy === "user" ? "you" : "coordinator";
-}
-
-function firstLine(text: string | undefined): string | null {
-  const line = text?.split("\n").find((l) => l.trim() && !l.startsWith("#"));
-  return line ? line.replace(/^[-*]\s*/, "") : null;
-}
-
 /** A section whose heading another section shares is read-only here: a save could not say which one it meant. */
 function Section({ section: s, duplicated }: { section: MemorySectionView; duplicated: boolean }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const editing = draft !== null;
+  const box = sectionBox(s.heading);
+  const draft = useStore((st) => st.drafts[box]);
+  const saving = useStore((st) => st.sending[box] !== undefined);
+  const { setDraft, clearBox, submit } = useStore.getState();
+  const edit = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const editing = draft !== undefined && !duplicated;
   const save = () => {
-    if (draft !== null && draft.trim() !== s.body.trim()) send({ type: "saveSection", heading: s.heading, body: draft });
-    setDraft(null);
+    if (draft === undefined || saving) return;
+    if (draft.trim() === s.body.trim()) clearBox(box);
+    else submit(box, draft, { type: "saveSection", heading: s.heading, body: draft });
   };
+  // The text stays in the box until the section has changed, so a refused save loses nothing.
+  useEffect(() => {
+    if (useStore.getState().sending[box] !== undefined) clearBox(box);
+  }, [s.body, box, clearBox]);
+  // The button that was pressed is gone; the keyboard follows into the box, and back out.
+  const wasEditing = useRef(editing);
+  useEffect(() => {
+    if (wasEditing.current !== editing && document.activeElement === document.body) (editing ? input : edit).current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
   return (
-    <section className="mem-section">
+    <section className="mem-section" data-section={s.heading} tabIndex={-1} aria-label={s.heading}>
       <div className="mem-head">
         <h2 className="grow">{s.heading}</h2>
-        <span className="mono muted small">
-          {who(s)}
-          {s.updatedAt ? ` · ${ago(s.updatedAt)}` : ""}
-        </span>
+        {s.updatedAt && s.body.trim() && (
+          <span className="muted small">
+            {s.updatedBy === "user" ? "you" : "coordinator"} <Ago ts={s.updatedAt} />
+          </span>
+        )}
         {!editing && !duplicated && (
-          <button type="button" className="icon-btn reveal" aria-label={`Edit ${s.heading}`} onClick={() => setDraft(s.body)}>
+          <button type="button" ref={edit} className="icon-btn" aria-label={`Edit ${s.heading}`} title="Edit" onClick={() => setDraft(box, s.body)}>
             <Icon name="edit" size={12} />
           </button>
         )}
       </div>
       {editing ? (
-        <div className="editor">
+        <form
+          className="stack-tight"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}
+        >
           <textarea
             className="text-input"
-            autoFocus
+            ref={input}
             rows={Math.max(3, draft.split("\n").length + 1)}
             value={draft}
             aria-label={`${s.heading} text`}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => setDraft(box, e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
-              if (e.key === "Escape") setDraft(null);
+              if (e.key === "Escape" && draft === s.body) clearBox(box);
             }}
           />
           <div className="row">
-            <button type="button" className="btn" onClick={save}>
+            <button type="submit" className="btn" title="Ctrl+Enter or ⌘Enter" disabled={saving}>
               Save
             </button>
-            <button type="button" className="btn btn-ghost" onClick={() => setDraft(null)}>
+            <button type="button" className="btn btn-ghost" onClick={() => clearBox(box)}>
               Cancel
             </button>
-            <span className="muted small">Markdown. Ctrl+Enter to save.</span>
           </div>
-        </div>
-      ) : s.body || duplicated ? (
-        <Markdownish text={s.body} />
+        </form>
+      ) : s.body ? (
+        <Markdown text={s.body} />
       ) : (
-        <button type="button" className="placeholder" onClick={() => setDraft("")}>
-          Nothing here yet. Click to write.
-        </button>
+        !duplicated && <p className="muted small">Nothing here yet.</p>
       )}
       {duplicated && (
-        <p className="muted small">
-          Another section is also called “{s.heading}”. Rename one in memory.md to edit it here.
-        </p>
+        <p className="muted small">Another section is also called “{s.heading}”. Rename one in memory.md to edit it here.</p>
       )}
     </section>
   );
@@ -178,20 +169,23 @@ function Section({ section: s, duplicated }: { section: MemorySectionView; dupli
  * removed line instead of disappearing silently.
  */
 function Proposal({ proposal: p, current }: { proposal: MemoryProposal; current: string }) {
+  const [answering, answer] = usePending();
   const lines = diffLines(current, p.after).filter((l) => l.kind !== "same");
+  const reply = (type: "acceptProposal" | "dismissProposal") => {
+    answer();
+    send({ type, id: p.id });
+  };
   return (
-    <section className="proposal" aria-label={`Suggested change to ${p.heading}`}>
-      <div className="card-title">
-        <Icon name="sparkle" />
-        <span>
-          Suggested change to <strong>{p.heading}</strong>
-        </span>
+    <section className="suggestion" aria-label={`Suggested change to ${p.heading}`} data-section={p.heading} tabIndex={-1}>
+      <div className="suggestion-head">
+        <span className="muted small">The coordinator suggests a change to</span>
+        <strong>{p.heading}</strong>
       </div>
       {p.reason && <p className="muted small">{p.reason}</p>}
-      <div className="diff mono">
+      <div className="diff mono framed">
         {lines.map((l, i) => (
           <div key={i} className={`diff-${l.kind}`}>
-            <span className="diff-sign" aria-label={l.kind === "add" ? "added" : "removed"}>
+            <span className="diff-sign" role="img" aria-label={l.kind === "add" ? "added" : "removed"}>
               {l.kind === "add" ? "+" : "−"}
             </span>
             <span className="diff-text">{l.text}</span>
@@ -199,76 +193,13 @@ function Proposal({ proposal: p, current }: { proposal: MemoryProposal; current:
         ))}
       </div>
       <div className="row">
-        <button type="button" className="btn btn-secondary" onClick={() => send({ type: "acceptProposal", id: p.id })}>
-          <Icon name="check" />
+        <button type="button" className="btn" disabled={answering} onClick={() => reply("acceptProposal")}>
           Accept
         </button>
-        <button type="button" className="btn btn-ghost" onClick={() => send({ type: "dismissProposal", id: p.id })}>
+        <button type="button" className="btn btn-ghost" disabled={answering} onClick={() => reply("dismissProposal")}>
           Dismiss
         </button>
-        <span className="muted small">You edited this section</span>
       </div>
     </section>
-  );
-}
-
-/** Renders the few Markdown shapes memory uses (bullets, paragraphs, code) without HTML injection. */
-function Markdownish({ text }: { text: string }) {
-  const blocks: { kind: "ul" | "p" | "pre"; lines: string[] }[] = [];
-  let fence = false;
-  for (const line of text.split("\n")) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fence = !fence;
-      if (fence) blocks.push({ kind: "pre", lines: [] });
-      continue;
-    }
-    const last = blocks[blocks.length - 1];
-    if (fence && last) last.lines.push(line);
-    else if (/^\s*[-*]\s+/.test(line)) {
-      const item = line.replace(/^\s*[-*]\s+/, "");
-      if (last?.kind === "ul") last.lines.push(item);
-      else blocks.push({ kind: "ul", lines: [item] });
-    } else if (line.trim()) {
-      if (last?.kind === "p") last.lines.push(line);
-      else blocks.push({ kind: "p", lines: [line] });
-    } else blocks.push({ kind: "p", lines: [] });
-  }
-  return (
-    <div className="md">
-      {blocks.map((b, i) =>
-        b.kind === "ul" ? (
-          <ul key={i}>
-            {b.lines.map((l, j) => (
-              <li key={j}>
-                <Inline text={l} />
-              </li>
-            ))}
-          </ul>
-        ) : b.kind === "pre" ? (
-          <pre key={i}>{b.lines.join("\n")}</pre>
-        ) : b.lines.length ? (
-          <p key={i}>
-            <Inline text={b.lines.join(" ")} />
-          </p>
-        ) : null,
-      )}
-    </div>
-  );
-}
-
-function Inline({ text }: { text: string }) {
-  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-  return (
-    <>
-      {parts.map((p, i) =>
-        p.startsWith("`") && p.endsWith("`") && p.length > 1 ? (
-          <code key={i}>{p.slice(1, -1)}</code>
-        ) : p.startsWith("**") && p.endsWith("**") && p.length > 3 ? (
-          <strong key={i}>{p.slice(2, -2)}</strong>
-        ) : (
-          p
-        ),
-      )}
-    </>
   );
 }
