@@ -1,17 +1,18 @@
 import { create } from "zustand";
-import type {
-  AppState,
-  CleanupCandidate,
-  HostMessage,
-  MergeCheck,
-  MergeResult,
-  ThreadDiff,
-  ThreadEvent,
+import {
+  applyEvent,
+  type AppState,
+  type ChatEvent,
+  type CleanupCandidate,
+  type HostMessage,
+  type MergeCheck,
+  type MergeResult,
+  type ThreadDiff,
+  type ThreadEvent,
+  type WebviewMessage,
 } from "@agent-coordinator/core";
 import { loadUiState, saveUiState, send } from "./host";
-
-export type Tab = "chat" | "threads" | "memory";
-export type Route = { tab: Tab; threadId: string | null; newThread: boolean; review: boolean; cleanup: boolean };
+import { back, readSaved, type Screen } from "./screen";
 
 /** What an agent is doing right now: streamed text not yet stored, and its current step. */
 export interface Live {
@@ -19,13 +20,38 @@ export interface Live {
   activity: string | null;
 }
 
+/** An event log this view keeps up to date. `loaded` is false while the host is still reading it. */
+interface Log<E> {
+  events: E[];
+  loaded: boolean;
+}
+
+interface Chat extends Log<ChatEvent>, Live {
+  /** False when this view opened in the middle of a reply: the first part of its text was missed. */
+  sawStart: boolean;
+}
+
+/** The text boxes whose contents are kept, by key (see `drafts`). */
+export const CHAT_BOX = "chat";
+export const TASK_BOX = "new-thread";
+/** The optional name on the New thread page. */
+export const NAME_BOX = "new-thread-name";
+export const FILTER_BOX = "filter";
+export const threadBox = (id: string) => `thread:${id}`;
+export const mergeBox = (id: string) => `merge:${id}`;
+export const sectionBox = (heading: string) => `memory:${heading}`;
+
 interface UiStore {
   app: AppState | null;
-  route: Route;
-  events: Record<string, { events: ThreadEvent[]; skipped: number }>;
-  /** Events sent for a thread whose log was still loading. */
-  early: Record<string, ThreadEvent[]>;
+  screen: Screen;
+  drafts: Record<string, string>;
+  /** Messages handed to the host that have not shown up in their log yet, by box. */
+  sending: Record<string, string>;
+  /** The task a thread was just created with, until it is delivered as that thread's first message. */
+  firstTask: { id: string; text: string } | null;
+  events: Record<string, Log<ThreadEvent> & { skipped: number }>;
   live: Record<string, Live>;
+  chat: Chat;
   diffs: Record<string, { diff: ThreadDiff | null; error: string | null }>;
   preflight: Record<string, { checks: MergeCheck[]; message: string }>;
   mergeResults: Record<string, MergeResult>;
@@ -34,150 +60,240 @@ interface UiStore {
   error: string | null;
   /** Counts errors, so the same message twice still reads as a new error. */
   errorSeq: number;
-  filter: string;
   showArchived: boolean;
-  go(route: Partial<Route>): void;
-  openThread(id: string): void;
-  openReview(id: string): void;
-  openCleanup(): void;
-  /** Forgets the last merge checks, so the merge sheet waits for fresh ones. */
-  clearPreflight(id: string): void;
-  setFilter(f: string): void;
+  go(screen: Screen): void;
+  loadEvents(id: string): void;
+  loadChat(): void;
+  setDraft(box: string, text: string): void;
+  /** Empties a box whose text has been dealt with. */
+  clearBox(box: string): void;
+  /** Hands a box's text to the host. It stays in the box until its log shows it, so a refusal loses nothing. */
+  submit(box: string, text: string, msg: WebviewMessage): void;
+  /** Forgets the last merge checks and outcome, so the merge sheet waits for fresh ones. */
+  startMerge(id: string): void;
   toggleArchived(): void;
   dismissError(): void;
   onHost(msg: HostMessage): void;
 }
 
-const saved = loadUiState<{ route: Route }>();
-const initialRoute: Route = { tab: "threads", threadId: null, newThread: false, review: false, cleanup: false, ...saved.route };
-
-export const useStore = create<UiStore>((set, get) => ({
-  app: null,
-  route: initialRoute,
+/** Everything that belongs to one project; dropped when the window opens another. */
+const emptyProject = () => ({
   events: {},
-  early: {},
   live: {},
+  chat: { events: [], loaded: false, text: {}, activity: null, sawStart: false },
   diffs: {},
   preflight: {},
   mergeResults: {},
   cleanup: null,
+});
+
+export const useStore = create<UiStore>((set, get) => ({
+  app: null,
+  ...readSaved(loadUiState()),
+  sending: {},
+  firstTask: null,
+  ...emptyProject(),
   busy: null,
   error: null,
   errorSeq: 0,
-  filter: "",
   showArchived: false,
-  go(route) {
-    const next = { ...get().route, ...route };
-    if (route.tab && route.threadId === undefined) next.threadId = null;
-    if (route.tab && route.newThread === undefined) next.newThread = false;
-    if (route.review === undefined && (route.tab !== undefined || route.threadId !== undefined || route.newThread)) next.review = false;
-    if (route.cleanup === undefined && (route.tab !== undefined || route.threadId !== undefined || route.newThread)) next.cleanup = false;
-    saveUiState({ route: next });
-    set({ route: next });
-  },
-  openThread(id) {
-    get().go({ tab: "threads", threadId: id, newThread: false });
+  go: (screen) => set({ screen, error: null }),
+  loadEvents(id) {
+    const { events } = get();
+    // The entry is made before the log arrives, to catch events that cross with it.
+    if (!events[id]) set({ events: { ...events, [id]: { events: [], loaded: false, skipped: 0 } } });
     send({ type: "loadEvents", id });
   },
-  openReview(id) {
-    const { [id]: _old, ...mergeResults } = get().mergeResults;
-    set({ mergeResults });
-    get().go({ tab: "threads", threadId: id, newThread: false, review: true });
-    send({ type: "loadDiff", id });
+  loadChat: () => send({ type: "loadChat" }),
+  setDraft: (box, text) => set({ drafts: { ...get().drafts, [box]: text } }),
+  clearBox: (box) => set({ drafts: without(get().drafts, box), sending: without(get().sending, box) }),
+  submit(box, text, msg) {
+    set({ sending: { ...get().sending, [box]: text }, error: null });
+    send(msg);
   },
-  openCleanup() {
-    get().go({ tab: "threads", threadId: null, newThread: false, cleanup: true });
-    send({ type: "listCleanup" });
+  startMerge(id) {
+    set({ preflight: without(get().preflight, id), mergeResults: without(get().mergeResults, id) });
+    send({ type: "mergePreflight", id });
   },
-  clearPreflight(id) {
-    const { [id]: _old, ...preflight } = get().preflight;
-    set({ preflight });
-  },
-  setFilter: (filter) => set({ filter }),
   toggleArchived: () => set({ showArchived: !get().showArchived }),
   dismissError: () => set({ error: null }),
   onHost(msg) {
+    const s = get();
     switch (msg.type) {
       case "state": {
-        const { route } = get();
-        // Drop a route to a thread that no longer exists.
-        if (route.threadId && !msg.state.threads.some((t) => t.id === route.threadId)) {
-          get().go({ threadId: null });
-        }
+        const had = s.app;
         set({ app: msg.state });
+        if (had && had.project?.root !== msg.state.project?.root) set(emptyProject());
+        const { screen } = s;
+        if ("id" in screen && !msg.state.threads.some((t) => t.id === screen.id)) {
+          // Leave a thread that is gone. One the last state did not have either was only just
+          // created: the state that lists it is on its way.
+          if (!had || had.threads.some((t) => t.id === screen.id)) set({ screen: back({ ...screen, at: "thread" }) });
+        }
         return;
       }
       case "events": {
-        // Events that arrived while this read was on its way may or may not be in it.
-        const { [msg.threadId]: early = [], ...rest } = get().early;
-        const events = withNew(msg.events, early);
-        set({ events: { ...get().events, [msg.threadId]: { events, skipped: msg.skipped } }, early: rest });
+        const events = catchUp(msg.events, s.events[msg.threadId]?.events ?? []);
+        set({ events: { ...s.events, [msg.threadId]: { events, loaded: true, skipped: msg.skipped } } });
         return;
       }
       case "appendEvents": {
-        const log = get().events[msg.threadId];
-        const live = get().live[msg.threadId];
-        const patch: Partial<UiStore> = {};
-        if (log) patch.events = { ...get().events, [msg.threadId]: { ...log, events: withNew(log.events, msg.events) } };
-        else patch.early = { ...get().early, [msg.threadId]: [...(get().early[msg.threadId] ?? []), ...msg.events] };
-        if (live) {
-          // Streamed text gives way to the stored message once it arrives.
-          const text = { ...live.text };
-          for (const e of msg.events) if (e.type === "agent-message") delete text[e.payload.itemId];
-          if (msg.events.some((e) => e.type === "turn-complete")) for (const k of Object.keys(text)) delete text[k];
-          patch.live = { ...get().live, [msg.threadId]: { ...live, text } };
+        const id = msg.threadId;
+        const log = s.events[id];
+        const live = s.live[id];
+        set({
+          app: s.app && {
+            ...s.app,
+            // The next state says the same, a moment later; until then the ring, the buttons and
+            // the approval cards would lag behind the log.
+            threads: s.app.threads.map((t) => (t.id === id ? msg.events.reduce((x, e) => applyEvent(x, e) ?? x, t) : t)),
+          },
+          // A log nobody has opened is not collected: opening the thread reads all of it.
+          ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
+          ...(live && { live: { ...s.live, [id]: settle(live, msg.events) } }),
+        });
+        if (msg.events.some((e) => e.type === "user-message")) {
+          if (s.firstTask?.id === id) set({ firstTask: null });
+          set(delivered(get(), threadBox(id)));
         }
-        set(patch);
         return;
       }
       case "delta": {
-        const live = get().live[msg.threadId] ?? { text: {}, activity: null };
-        const text = { ...live.text, [msg.itemId]: (live.text[msg.itemId] ?? "") + msg.text };
-        set({ live: { ...get().live, [msg.threadId]: { ...live, text } } });
+        const live = s.live[msg.threadId] ?? { text: {}, activity: null };
+        set({ live: { ...s.live, [msg.threadId]: { ...live, text: append(live.text, msg.itemId, msg.text) } } });
         return;
       }
       case "activity": {
-        const live = get().live[msg.threadId] ?? { text: {}, activity: null };
-        set({ live: { ...get().live, [msg.threadId]: { ...live, activity: msg.text } } });
+        const live = s.live[msg.threadId] ?? { text: {}, activity: null };
+        set({ live: { ...s.live, [msg.threadId]: { ...live, activity: msg.text } } });
         return;
       }
+      case "chat": {
+        // Before the first load, events that crossed with it are kept; after it, this is a new chat.
+        const events = s.chat.loaded ? msg.events : catchUp(msg.events, s.chat.events);
+        // The log can be read again in the middle of a reply; what has streamed so far stays then.
+        const answering = events.findLast((e) => e.type === "user-message" || e.type === "turn-complete")?.type === "user-message";
+        set({ chat: { ...s.chat, events, loaded: true, ...(!answering && { text: {}, activity: null }) } });
+        return;
+      }
+      case "appendChat": {
+        const asked = msg.events.some((e) => e.type === "user-message");
+        const ended = msg.events.some((e) => e.type === "turn-complete");
+        const sawStart = s.chat.sawStart || asked || ended || msg.events.some((e) => e.type === "agent-message");
+        set({
+          app: s.app && (asked || ended) ? { ...s.app, chat: { ...s.app.chat, running: !ended } } : s.app,
+          chat: { ...settle(s.chat, msg.events), events: withNew(s.chat.events, msg.events), sawStart },
+        });
+        if (asked) set(delivered(get(), CHAT_BOX));
+        return;
+      }
+      case "chatDelta":
+        // Half a reply, or half of its action block, would read as nonsense: wait for the stored one.
+        if (s.chat.sawStart) set({ chat: { ...s.chat, text: append(s.chat.text, msg.itemId, msg.text) } });
+        return;
+      case "chatActivity":
+        set({ chat: { ...s.chat, activity: msg.text } });
+        return;
       case "diff":
-        set({ diffs: { ...get().diffs, [msg.threadId]: { diff: msg.diff, error: msg.error } } });
+        set({ diffs: { ...s.diffs, [msg.threadId]: { diff: msg.diff, error: msg.error } } });
         return;
       case "mergePreflight":
-        set({ preflight: { ...get().preflight, [msg.threadId]: { checks: msg.checks, message: msg.message } } });
+        set({ preflight: { ...s.preflight, [msg.threadId]: { checks: msg.checks, message: msg.message } } });
         return;
       case "mergeResult":
-        set({ mergeResults: { ...get().mergeResults, [msg.threadId]: msg.result } });
+        set({
+          mergeResults: { ...s.mergeResults, [msg.threadId]: msg.result },
+          drafts: msg.result.ok ? without(s.drafts, mergeBox(msg.threadId)) : s.drafts,
+        });
         return;
       case "cleanup":
         set({ cleanup: msg.candidates });
         return;
       case "openCleanup":
-        get().openCleanup();
+        s.go({ at: "cleanup" });
         return;
       case "busy":
         set({ busy: msg.busy ? (msg.label ?? "Working…") : null });
         return;
-      case "error":
-        set({ error: msg.message, errorSeq: get().errorSeq + 1, busy: null });
+      case "error": {
+        // Whatever was being sent is still in its box. A new thread's task has lost its box, so
+        // it moves to the thread's own.
+        const lost = s.firstTask && !s.events[s.firstTask.id]?.events.some((e) => e.type === "user-message") ? s.firstTask : null;
+        set({
+          error: msg.message,
+          errorSeq: s.errorSeq + 1,
+          busy: null,
+          sending: {},
+          firstTask: null,
+          drafts: lost ? { ...s.drafts, [threadBox(lost.id)]: lost.text } : s.drafts,
+          // If it was the chat that failed to load, its box still has to work.
+          chat: { ...s.chat, loaded: true },
+        });
         return;
-      case "openThread":
-        get().openThread(msg.id);
+      }
+      case "openThread": {
+        const text = s.sending[TASK_BOX];
+        if (text !== undefined) {
+          set({
+            firstTask: { id: msg.id, text },
+            sending: without(s.sending, TASK_BOX),
+            drafts: without(without(s.drafts, TASK_BOX), NAME_BOX),
+          });
+          // They have moved on while it was being created: do not pull them back.
+          if (s.screen.at !== "new-thread") return;
+        }
+        s.go({ at: "thread", id: msg.id });
         return;
+      }
       case "navigate":
-        if (msg.view === "new-thread") get().go({ tab: "threads", threadId: null, newThread: true });
-        else get().go({ tab: msg.view });
+        s.go({ at: msg.view });
         return;
     }
   },
 }));
 
+// VS Code throws the page away when the sidebar is hidden; this is what it gets back.
+useStore.subscribe((s, before) => {
+  if (s.screen !== before.screen || s.drafts !== before.drafts) saveUiState({ screen: s.screen, drafts: s.drafts });
+});
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const { [key]: _gone, ...rest } = record;
+  return rest;
+}
+
+function append(text: Record<string, string>, itemId: string, more: string): Record<string, string> {
+  return { ...text, [itemId]: (text[itemId] ?? "") + more };
+}
+
+/** A sent message showed up in its log, so it leaves its box. Anything typed after it stays. */
+function delivered(s: UiStore, box: string): Partial<UiStore> {
+  const sent = s.sending[box];
+  if (sent === undefined) return {};
+  const draft = (s.drafts[box] ?? "").trimStart();
+  const rest = draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft;
+  return { sending: without(s.sending, box), drafts: rest ? { ...s.drafts, [box]: rest } : without(s.drafts, box) };
+}
+
+/** Streamed text gives way to the stored message once it arrives, and nothing streams after a turn. */
+function settle<L extends Live>(live: L, events: readonly (ThreadEvent | ChatEvent)[]): L {
+  if (events.some((e) => e.type === "turn-complete")) return { ...live, text: {}, activity: null };
+  let { text } = live;
+  for (const e of events) if (e.type === "agent-message") text = without(text, e.payload.itemId);
+  return { ...live, text };
+}
+
 /**
  * Adds the events from `more` that `log` does not end with already. The host can send an event
- * both in a thread's history and on its own, when the two cross; it is only ever at the end.
+ * both in a log and on its own, when the two cross; it is only ever at the end.
  */
-export function withNew(log: readonly ThreadEvent[], more: readonly ThreadEvent[]): ThreadEvent[] {
+export function withNew<E>(log: readonly E[], more: readonly E[]): E[] {
   const tail = new Set(log.slice(-Math.max(more.length, 1) * 2).map((e) => JSON.stringify(e)));
   return [...log, ...more.filter((e) => !tail.has(JSON.stringify(e)))];
+}
+
+/** A log as the host read it, plus what arrived on its own while it was reading. */
+export function catchUp<E extends { ts: string }>(read: readonly E[], have: readonly E[]): E[] {
+  const end = read.at(-1)?.ts ?? "";
+  return withNew(read, have.filter((e) => e.ts >= end));
 }

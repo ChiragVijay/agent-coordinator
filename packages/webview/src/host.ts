@@ -41,9 +41,9 @@ export function setDevHost(fn: (msg: WebviewMessage) => void): void {
 
 export const isVsCode = api !== null;
 
-export function loadUiState<T>(): Partial<T> {
-  const s = api?.getState();
-  return s && typeof s === "object" ? (s as Partial<T>) : {};
+/** What this view saved before VS Code last threw its page away; unchecked, see `readSaved`. */
+export function loadUiState(): unknown {
+  return api?.getState();
 }
 
 export function saveUiState(state: unknown): void {

@@ -1,354 +1,359 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { agentLabel, count, type Thread, type ThreadEvent } from "@agent-coordinator/core";
+import { Ago } from "../components/Ago";
+import { focusComposer } from "../components/Composer";
 import { Icon } from "../components/Icon";
-import { ago } from "../components/time";
+import { Markdown } from "../components/Markdown";
+import { Activity } from "../components/notices";
+import { FilePath } from "../components/FilePath";
+import { DiffCount } from "../components/ThreadRow";
+import { usePending } from "../components/usePending";
 import { send } from "../host";
-import type { Live } from "../store";
+import { useStore } from "../store";
 
 type Ev<T extends ThreadEvent["type"]> = Extract<ThreadEvent, { type: T }>;
 type Step = Ev<"tool-call"> | Ev<"file-change">;
 
-/** Timeline items: one event, or a run of tool steps folded into one row. */
-type Item = { kind: "event"; event: ThreadEvent } | { kind: "steps"; steps: Step[] };
+/** One row: an event, or a run of tool steps folded together. `at` is where it starts in the log, which never changes. */
+type Row = { at: number; event: Exclude<ThreadEvent, Step> } | { at: number; steps: Step[] };
 
-function group(events: readonly ThreadEvent[]): Item[] {
-  const items: Item[] = [];
-  for (const e of events) {
-    if (e.type === "tool-call" || e.type === "file-change") {
-      const last = items.at(-1);
-      if (last?.kind === "steps") last.steps.push(e);
-      else items.push({ kind: "steps", steps: [e] });
-    } else {
-      items.push({ kind: "event", event: e });
-    }
-  }
-  return items;
+/** What a log says beyond its rows, gathered in one pass. */
+interface Reading {
+  rows: Row[];
+  decisions: Map<string, Ev<"approval-decision">>;
+  /** Rows of sessions that replaced an earlier one, so the agent lost what was said before. */
+  fresh: Set<number>;
+  /** The error that stopped the thread, when nothing has happened since. */
+  stoppedAt: number;
 }
 
-/** Approval requests that are still waiting: no decision yet and the turn has not ended since. */
-export function Timeline({
+export function read(events: readonly ThreadEvent[]): Reading {
+  const out: Reading = { rows: [], decisions: new Map(), fresh: new Set(), stoppedAt: -1 };
+  let sessions = 0;
+  events.forEach((e, at) => {
+    switch (e.type) {
+      case "tool-call":
+      case "file-change": {
+        const last = out.rows.at(-1);
+        if (last && "steps" in last) last.steps.push(e);
+        else out.rows.push({ at, steps: [e] });
+        return;
+      }
+      case "usage":
+        return;
+      case "turn-started":
+        out.stoppedAt = -1;
+        return;
+      case "approval-decision":
+        out.decisions.set(e.payload.requestId, e);
+        return;
+      case "session-started":
+        if (sessions++ && !e.payload.resumed) out.fresh.add(at);
+        out.stoppedAt = -1;
+        break;
+      case "user-message":
+        out.stoppedAt = -1;
+        break;
+      case "error":
+        out.stoppedAt = at;
+        break;
+      case "turn-complete": {
+        // The card above already says why the turn failed.
+        const cause = events[out.stoppedAt];
+        if (cause?.type === "error" && cause.payload.message === e.payload.error) return;
+        break;
+      }
+    }
+    out.rows.push({ at, event: e });
+  });
+  return out;
+}
+
+/** The stored history. Rows are memoised and keyed by their place in the log, so new events only add rows. */
+export const Timeline = memo(function Timeline({
   thread,
   events,
-  live,
-  elsewhere = false,
+  elsewhere,
 }: {
   thread: Thread;
   events: readonly ThreadEvent[];
-  live: Live | undefined;
   /** Another VS Code window is running this turn; its approvals are answered there. */
-  elsewhere?: boolean;
+  elsewhere: boolean;
 }) {
-  const pending = new Set(thread.pendingApprovals);
-  const decisions = new Map<string, Ev<"approval-decision">>();
-  for (const e of events) if (e.type === "approval-decision") decisions.set(e.payload.requestId, e);
-  const lastError = lastIndex(events, (e) => e.type === "error");
-  const lastTurn = lastIndex(events, (e) => e.type === "turn-started" || e.type === "user-message");
+  const log = useMemo(() => read(events), [events]);
   const agent = agentLabel(thread.agent);
+  return log.rows.map((row) => {
+    if ("steps" in row) return <Steps key={row.at} steps={row.steps} />;
+    const e = row.event;
+    if (e.type === "approval-request") {
+      const id = e.payload.requestId;
+      return thread.pendingApprovals.includes(id) ? (
+        <ApprovalCard key={row.at} threadId={thread.id} event={e} agent={agent} elsewhere={elsewhere} />
+      ) : (
+        <Decided key={row.at} event={e} decision={log.decisions.get(id)} />
+      );
+    }
+    if (e.type === "error") {
+      const latest = row.at === log.stoppedAt;
+      return (
+        <ErrorCard key={row.at} threadId={thread.id} event={e} latest={latest} canRestart={latest && thread.status === "idle" && !elsewhere} />
+      );
+    }
+    return <EventRow key={row.at} event={e} agent={agent} fresh={log.fresh.has(row.at)} />;
+  });
+});
 
+/** The reply as it arrives, and what the agent is doing. The only part that follows every token. */
+export function Streaming({ id, running, agent }: { id: string; running: boolean; agent: string }) {
+  const live = useStore((s) => s.live[id]);
+  const texts = Object.entries(live?.text ?? {});
+  const doing = live?.activity ?? (running && !texts.length ? `${agent} is working` : null);
   return (
     <>
-      {group(events).map((item, i) => {
-        if (item.kind === "steps") return <Steps key={i} steps={item.steps} />;
-        const e = item.event;
-        const index = events.indexOf(e);
-        switch (e.type) {
-          case "user-message":
-            return (
-              <div key={i} className="msg msg-user">
-                {e.payload.text}
-              </div>
-            );
-          case "agent-message":
-            return (
-              <div key={i} className="msg msg-agent">
-                {e.payload.text}
-              </div>
-            );
-          case "approval-request":
-            return pending.has(e.payload.requestId) ? (
-              <ApprovalCard key={i} thread={thread} event={e} elsewhere={elsewhere} />
-            ) : (
-              <Decided key={i} event={e} decision={decisions.get(e.payload.requestId)} />
-            );
-          case "approval-decision":
-          case "usage":
-          case "turn-started":
-            return null;
-          case "turn-complete":
-            return <TurnEnd key={i} event={e} />;
-          case "error":
-            return (
-              <ErrorCard key={i} thread={thread} event={e} agent={agent} latest={index === lastError && index > lastTurn} />
-            );
-          default: {
-            const text = describe(e, agent);
-            return text ? <EventRow key={i} event={e} text={text} /> : null;
-          }
-        }
-      })}
-      {live &&
-        Object.entries(live.text).map(([id, text]) => (
-          <div key={id} className="msg msg-agent">
-            {text}
-            <span className="caret" aria-hidden="true" />
-          </div>
-        ))}
-      {(thread.status === "running" || live?.activity) && (
-        <div className="activity" role="status">
-          <span className="spinner" aria-hidden="true" />
-          {live?.activity ?? `${agent} is working`}
+      {texts.map(([itemId, text]) => (
+        <div key={itemId} className="reply streaming">
+          <Markdown text={text} />
         </div>
-      )}
+      ))}
+      {doing && <Activity text={doing} />}
     </>
   );
 }
 
-function lastIndex<T>(list: readonly T[], test: (x: T) => boolean): number {
-  for (let i = list.length - 1; i >= 0; i--) if (test(list[i] as T)) return i;
-  return -1;
-}
-
-function Steps({ steps }: { steps: Step[] }) {
-  const [open, setOpen] = useState(false);
-  const commands = steps.filter((s) => s.type === "tool-call" && s.payload.tool === "command").length;
-  const tools = steps.filter((s) => s.type === "tool-call" && s.payload.tool !== "command").length;
-  const files = new Set<string>();
-  let added = 0;
-  let removed = 0;
-  for (const s of steps) {
-    if (s.type !== "file-change" || s.payload.status !== "completed") continue;
-    for (const f of s.payload.files) {
-      files.add(f.path);
-      added += f.added;
-      removed += f.removed;
+const Steps = memo(
+  function Steps({ steps }: { steps: Step[] }) {
+    const [open, setOpen] = useState(false);
+    const commands = steps.filter((s) => s.type === "tool-call" && s.payload.tool === "command").length;
+    const tools = steps.filter((s) => s.type === "tool-call" && s.payload.tool !== "command").length;
+    const files = new Set<string>();
+    let added = 0;
+    let removed = 0;
+    for (const s of steps) {
+      if (s.type !== "file-change" || s.payload.status !== "completed") continue;
+      for (const f of s.payload.files) {
+        files.add(f.path);
+        added += f.added;
+        removed += f.removed;
+      }
     }
-  }
-  const parts = [
-    commands && `ran ${count(commands, "command")}`,
-    files.size && `edited ${count(files.size, "file")}`,
-    tools && `used ${count(tools, "tool")}`,
-  ].filter(Boolean) as string[];
-  const summary = parts.join(", ") || "did some work";
-  const failed = steps.some((s) => s.payload.status === "failed");
+    const parts = [
+      commands && `ran ${count(commands, "command")}`,
+      files.size && `edited ${count(files.size, "file")}`,
+      tools && `used ${count(tools, "tool")}`,
+    ].filter(Boolean) as string[];
+    const summary = parts.join(", ") || "did some work";
+    const failed = steps.filter((s) => s.payload.status === "failed").length;
 
-  return (
-    <div className="steps">
-      <button type="button" className="steps-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className={open ? "chev open" : "chev"}>
+    return (
+      <div className="steps">
+        <button type="button" className="disclosure" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name="chevron" size={12} />
-        </span>
-        <span className="grow">{summary.charAt(0).toUpperCase() + summary.slice(1)}</span>
-        {files.size > 0 && (
-          <span className="mono small">
-            <span className="add">+{added}</span> <span className="del">−{removed}</span>
+          <span className="grow">
+            {summary.charAt(0).toUpperCase() + summary.slice(1)}
+            {failed > 0 && <span className="del">{`, ${failed} failed`}</span>}
           </span>
+          {files.size > 0 && <DiffCount added={added} removed={removed} />}
+        </button>
+        {open && (
+          <ul className="step-list">
+            {steps.map((s, i) => (
+              <li key={i}>
+                {s.type === "tool-call" ? (
+                  <>
+                    <div className="step-line">
+                      <Icon name={s.payload.tool === "command" ? "terminal" : "sparkle"} size={12} />
+                      <code className="grow">{s.payload.title}</code>
+                      <StepStatus status={s.payload.status} exitCode={s.payload.exitCode} />
+                    </div>
+                    {s.payload.output && <pre className="output">{s.payload.output}</pre>}
+                  </>
+                ) : (
+                  s.payload.files.map((f) => (
+                    <div key={f.path} className="step-line">
+                      <Icon name="file" size={12} />
+                      <FilePath path={f.path} />
+                      {s.payload.status === "completed" ? (
+                        <DiffCount added={f.added} removed={f.removed} />
+                      ) : (
+                        <StepStatus status={s.payload.status} exitCode={null} />
+                      )}
+                    </div>
+                  ))
+                )}
+              </li>
+            ))}
+          </ul>
         )}
-        {failed && <span className="pill pill-err">failed</span>}
-      </button>
-      {open && (
-        <ul className="step-list">
-          {steps.map((s, i) => (
-            <li key={i}>
-              {s.type === "tool-call" ? (
-                <>
-                  <div className="step-line">
-                    <Icon name={s.payload.tool === "command" ? "terminal" : "sparkle"} size={12} />
-                    <code className="grow">{s.payload.title}</code>
-                    <StepStatus status={s.payload.status} exitCode={s.payload.exitCode} />
-                  </div>
-                  {s.payload.output && <pre className="output">{s.payload.output}</pre>}
-                </>
-              ) : (
-                s.payload.files.map((f) => (
-                  <div key={f.path} className="step-line">
-                    <Icon name="file" size={12} />
-                    <code className="grow">{f.path}</code>
-                    <span className="mono small">
-                      <span className="add">+{f.added}</span> <span className="del">−{f.removed}</span>
-                    </span>
-                    {s.payload.status !== "completed" && <StepStatus status={s.payload.status} exitCode={null} />}
-                  </div>
-                ))
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
+      </div>
+    );
+  },
+  // A stored step never changes, so a run of them differs only when it grows.
+  (a, b) => a.steps.length === b.steps.length,
+);
 
 function StepStatus({ status, exitCode }: { status: string; exitCode: number | null }) {
-  if (status === "completed") return <span className="muted small mono">{exitCode === null ? "done" : `exit ${exitCode}`}</span>;
-  return <span className={status === "failed" ? "pill pill-err" : "pill"}>{status}</span>;
+  if (status === "completed") return null;
+  return <span className={status === "failed" ? "del small" : "muted small"}>{exitCode ? `${status}, exit ${exitCode}` : status}</span>;
 }
 
-function ApprovalCard({ thread, event: e, elsewhere }: { thread: Thread; event: Ev<"approval-request">; elsewhere: boolean }) {
+/** A command or edit the agent may not do on its own. Nothing happens until the user answers. */
+function ApprovalCard({
+  threadId,
+  event: e,
+  agent,
+  elsewhere,
+}: {
+  threadId: string;
+  event: Ev<"approval-request">;
+  agent: string;
+  elsewhere: boolean;
+}) {
   const [always, setAlways] = useState(false);
+  const [answering, start] = usePending();
+  const card = useRef<HTMLElement>(null);
+  // Brings the keyboard to the card, unless it is in use: a keystroke meant for a message must
+  // not answer. It goes to the card and not to Allow, so a stray space or Enter runs nothing.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (document.hasFocus() && (!active || active === document.body || active.matches("main"))) card.current?.focus();
+  }, []);
   const command = e.payload.kind === "command";
-  const answer = (decision: "allow" | "allow-always" | "deny") =>
-    send({ type: "respondApproval", id: thread.id, requestId: e.payload.requestId, decision });
+  const answer = (decision: "allow" | "allow-always" | "deny") => {
+    if (elsewhere || answering) return;
+    start();
+    send({ type: "respondApproval", id: threadId, requestId: e.payload.requestId, decision });
+    focusComposer();
+  };
+  const allow = () => answer(always ? "allow-always" : "allow");
   return (
     <section
+      ref={card}
       className="approval"
       aria-label="Approval needed"
+      tabIndex={-1}
+      data-autofocus=""
       onKeyDown={(ev) => {
-        if (!elsewhere && ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) answer(always ? "allow-always" : "allow");
+        if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) allow();
       }}
     >
-      <div className="approval-title">
-        <Icon name="shield" />
-        {command ? "Run this command?" : "Allow this edit?"}
-        {command && <span className="muted small">in worktree</span>}
-      </div>
+      <strong>{command ? "Run this command?" : "Allow this change?"}</strong>
       <code className="approval-cmd">{e.payload.title}</code>
-      {e.payload.reason && (
-        <p className="small">
-          <span className="muted">Why: </span>
-          {e.payload.reason}
-        </p>
-      )}
-      {elsewhere ? (
-        <p className="small muted">Waiting for an answer in the other VS Code window running this thread.</p>
-      ) : (
-        <ApprovalButtons command={command} always={always} setAlways={setAlways} answer={answer} />
+      {e.payload.reason && <p className="muted">{e.payload.reason}</p>}
+      {!elsewhere && (
+        <>
+          {command && (
+            <label className="check">
+              <input type="checkbox" checked={always} onChange={(ev) => setAlways(ev.target.checked)} />
+              Don't ask again for commands like this until {agent} restarts
+            </label>
+          )}
+          <div className="row">
+            <button type="button" className="btn" title="Ctrl+Enter or ⌘Enter" disabled={answering} onClick={allow}>
+              Allow
+            </button>
+            <button type="button" className="btn btn-secondary" disabled={answering} onClick={() => answer("deny")}>
+              Deny
+            </button>
+          </div>
+        </>
       )}
     </section>
   );
 }
 
-function ApprovalButtons({
-  command,
-  always,
-  setAlways,
-  answer,
-}: {
-  command: boolean;
-  always: boolean;
-  setAlways: (v: boolean) => void;
-  answer: (decision: "allow" | "allow-always" | "deny") => void;
-}) {
-  const allow = useRef<HTMLButtonElement>(null);
-  // Ready for the keyboard, but never taken from a field being typed in: a keystroke meant
-  // for the composer must not land on Allow.
-  useEffect(() => {
-    const active = document.activeElement;
-    if (!active || active === document.body) allow.current?.focus();
-  }, []);
-  return (
-    <>
-      {command && (
-        <label className="check small">
-          <input type="checkbox" checked={always} onChange={(ev) => setAlways(ev.target.checked)} />
-          Allow commands like this until the agent restarts
-        </label>
-      )}
-      <div className="row">
-        <button type="button" className="btn" ref={allow} onClick={() => answer(always ? "allow-always" : "allow")}>
-          <Icon name="check" />
-          Allow
-        </button>
-        <button type="button" className="btn btn-secondary" onClick={() => answer("deny")}>
-          <Icon name="close" size={12} />
-          Deny
-        </button>
-        <span className="muted small">Ctrl/⌘ Enter allows</span>
-      </div>
-    </>
-  );
-}
-
-function Decided({ event: e, decision }: { event: Ev<"approval-request">; decision: Ev<"approval-decision"> | undefined }) {
+const Decided = memo(function Decided({ event: e, decision }: { event: Ev<"approval-request">; decision: Ev<"approval-decision"> | undefined }) {
   const d = decision?.payload.decision;
-  const text = d === "deny" ? "Denied" : d === "allow-always" ? "Allowed for the session" : d === "allow" ? "Allowed" : "Not answered";
+  const text = d === "deny" ? "You denied" : d === "allow-always" ? "You always allow" : d === "allow" ? "You allowed" : "Not answered:";
   return (
-    <div className="event">
-      <span className={d === "deny" ? "event-dot dot-err" : "event-dot"} />
-      <span className="grow">
-        {text}: <code>{e.payload.title}</code>
-      </span>
-    </div>
+    <p className="event">
+      {text} <code>{e.payload.title}</code>
+    </p>
   );
-}
+});
 
-function TurnEnd({ event: e }: { event: Ev<"turn-complete"> }) {
-  const label =
-    e.payload.status === "completed" ? "Turn finished" : e.payload.status === "interrupted" ? "Stopped" : "Turn failed";
+const ErrorCard = memo(function ErrorCard({
+  threadId,
+  event: e,
+  latest,
+  canRestart,
+}: {
+  threadId: string;
+  event: Ev<"error">;
+  latest: boolean;
+  canRestart: boolean;
+}) {
+  const [restarting, restart] = usePending(latest);
   return (
-    <div className={`turn-end turn-${e.payload.status}`}>
-      <span>
-        {label}
-        {e.payload.error ? `: ${e.payload.error}` : ""}
-      </span>
-      <time className="mono" dateTime={e.ts} title={new Date(e.ts).toLocaleString()}>
-        {ago(e.ts)}
-      </time>
-    </div>
-  );
-}
-
-function ErrorCard({ thread, event: e, agent, latest }: { thread: Thread; event: Ev<"error">; agent: string; latest: boolean }) {
-  const canRestart = latest && thread.status !== "archived" && thread.status !== "running";
-  return (
-    <section className="stopped" aria-label={`${agent} reported a problem`}>
-      <div className="approval-title">
-        <Icon name="info" />
-        {e.payload.message}
-      </div>
+    <section className="stopped" aria-label="Problem">
+      <strong>{e.payload.message}</strong>
       {e.payload.detail && <code className="approval-cmd">{e.payload.detail}</code>}
       {latest && (
         <div className="row">
           {canRestart && (
-            <button type="button" className="btn btn-secondary" onClick={() => send({ type: "restartSession", id: thread.id })}>
-              <Icon name="refresh" />
-              Restart session
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={restarting}
+              onClick={() => {
+                restart();
+                send({ type: "restartSession", id: threadId });
+              }}
+            >
+              Restart Codex
             </button>
           )}
           <button type="button" className="btn btn-ghost" onClick={() => send({ type: "openLogs" })}>
-            <Icon name="file" />
             Open logs
           </button>
         </div>
       )}
     </section>
   );
-}
+});
 
-function EventRow({ event: e, text }: { event: ThreadEvent; text: string }) {
-  return (
-    <div className="event">
-      <span className="event-dot" />
-      <span className="grow">{text}</span>
-      <time className="mono muted small" dateTime={e.ts} title={new Date(e.ts).toLocaleString()}>
-        {ago(e.ts)}
-      </time>
-    </div>
-  );
-}
+const EventRow = memo(function EventRow({ event: e, agent, fresh }: { event: ThreadEvent; agent: string; fresh: boolean }) {
+  if (e.type === "user-message") return <div className="msg msg-user">{e.payload.text}</div>;
+  if (e.type === "agent-message") {
+    return (
+      <div className="reply">
+        <Markdown text={e.payload.text} />
+      </div>
+    );
+  }
+  if (e.type === "turn-complete") {
+    const { status, error } = e.payload;
+    const label = status === "completed" ? "Done" : status === "interrupted" ? "Stopped" : "Failed";
+    return (
+      <p className={status === "failed" ? "turn-end failed" : "turn-end"}>
+        <span>{error ? `${label}: ${error}` : label}</span>
+        <Ago ts={e.ts} />
+      </p>
+    );
+  }
+  const text = describe(e, agent, fresh);
+  return text ? <p className="event">{text}</p> : null;
+});
 
-function describe(e: ThreadEvent, agent: string): string | null {
+function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null {
   switch (e.type) {
     case "thread-created":
-      return `Created on ${e.payload.branch ?? "a new branch"} from ${e.payload.baseBranch}, in its own worktree.`;
+      return `Started from ${e.payload.baseBranch}, in its own copy of the repo.`;
     case "thread-renamed":
       return `Renamed to “${e.payload.name}”.`;
     case "status-changed":
-      return (
-        { idle: "Back to idle.", archived: "Archived.", running: null, "awaiting-approval": null } as const
-      )[e.payload.status];
-    case "worktree-removed":
-      if (e.payload.discarded) return `Discarded: worktree removed${e.payload.branchDeleted ? " and branch deleted" : ""}.`;
-      return `Worktree removed${e.payload.reason === "merged" ? " after the merge" : ""}; ${
-        e.payload.branchDeleted ? "the branch was deleted too." : "the branch is kept."
-      }`;
+      return { idle: "Restored.", archived: "Archived.", running: null, "awaiting-approval": null }[e.payload.status];
+    case "worktree-removed": {
+      if (e.payload.discarded) return `Discarded: its folder${e.payload.branchDeleted ? " and branch were" : " was"} deleted.`;
+      return e.payload.branchDeleted ? "Its folder and branch were removed." : "Its folder was removed; the branch is kept.";
+    }
     case "worktree-kept":
       return e.payload.reason;
     case "worktree-restored":
-      return "Worktree recreated from the branch.";
+      return "Its folder was created again from the branch.";
     case "session-started":
-      return e.payload.resumed ? `${agent} picked up its earlier session.` : `${agent} started a new session.`;
+      return fresh ? `${agent} started over here and does not remember the messages above.` : null;
     case "merged":
-      return `Merged into ${e.payload.into} as ${e.payload.commit.slice(0, 7)} (${e.payload.strategy === "squash" ? "squash" : "merge commit"}, ${count(e.payload.files, "file")}).`;
+      return `Merged into ${e.payload.into} as ${e.payload.commit.slice(0, 7)} (${count(e.payload.files, "file")}).`;
     default:
       return null;
   }

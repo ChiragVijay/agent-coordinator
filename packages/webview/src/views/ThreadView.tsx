@@ -1,306 +1,228 @@
 import { useEffect, useRef, useState } from "react";
-import { agentLabel, type AgentStatus, count, type DiffStats, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
+import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
+import { Composer } from "../components/Composer";
+import { Follow } from "../components/Follow";
 import { formatBytes, formatTokens } from "../components/format";
 import { Icon } from "../components/Icon";
-import { LABELS, Ring } from "../components/Ring";
+import { Menu, type MenuItem, useDismiss } from "../components/Menu";
+import { AgentNotice, Announce, Notice } from "../components/notices";
+import { Ring } from "../components/Ring";
+import { DiffCount } from "../components/ThreadRow";
+import { readyToReview } from "../components/threads";
+import { usePending } from "../components/usePending";
 import { send } from "../host";
-import { useStore } from "../store";
-import { Timeline } from "./Timeline";
+import { back, type Screen } from "../screen";
+import { threadBox, useStore } from "../store";
+import { Streaming, Timeline } from "./Timeline";
 
-export function ThreadView({ id }: { id: string }) {
+export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" | "review" }> }) {
+  const { id } = screen;
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
+  const project = useStore((s) => s.app?.project?.root);
   const log = useStore((s) => s.events[id]);
-  const live = useStore((s) => s.live[id]);
-  const stats = useStore((s) => s.app?.stats[id]);
-  const agentStatus = useStore((s) => s.app?.agents.find((a) => a.agent === thread?.agent));
-  const bytes = useStore((s) => s.app?.worktreeUsage?.perThread[id]);
+  const agent = useStore((s) => s.app?.agents.find((a) => a.agent === thread?.agent));
   const elsewhere = useStore((s) => s.app?.elsewhere.includes(id) ?? false);
-  const busy = useStore((s) => s.busy);
+  const loadEvents = useStore((s) => s.loadEvents);
   const go = useStore((s) => s.go);
-  const openReview = useStore((s) => s.openReview);
   const [renaming, setRenaming] = useState(false);
-  const bottom = useRef<HTMLDivElement>(null);
-  const count = (log?.events.length ?? 0) + Object.values(live?.text ?? {}).join("").length;
-  // Follow the conversation as it grows. A block body on purpose: newer Chromium returns a
-  // Promise from scrollIntoView, and React would call a returned value as the effect's cleanup.
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "end" });
-  }, [count]);
+    loadEvents(id);
+  }, [id, project, loadEvents]);
 
-  if (!thread) return null;
-  const t = thread;
-  const archived = t.status === "archived";
-
+  const label = thread ? agentLabel(thread.agent) : "";
+  const goBack = () => go(back(screen));
   return (
-    <div className="thread">
-      <header className="thread-head">
-        <button type="button" className="icon-btn" aria-label="Back to threads" onClick={() => go({ threadId: null })}>
+    <div className="screen">
+      <header className="page-head">
+        <button type="button" className="icon-btn" aria-label={screen.from === "chat" ? "Back to the chat" : "Back to threads"} onClick={goBack}>
           <Icon name="back" />
         </button>
-        <Ring status={t.status} />
-        {renaming ? (
-          <RenameField thread={t} onDone={() => setRenaming(false)} />
-        ) : (
-          <h1 className="thread-name" title="Double-click to rename" onDoubleClick={() => setRenaming(true)}>
-            {t.name}
-          </h1>
-        )}
-        {!renaming && (
-          <button type="button" className="icon-btn" aria-label="Rename thread" onClick={() => setRenaming(true)}>
-            <Icon name="edit" />
-          </button>
+        {thread && (
+          <>
+            <Ring status={thread.status} />
+            <div className="page-title">
+              {renaming ? <RenameField thread={thread} onDone={() => setRenaming(false)} /> : <h1 title={thread.name}>{thread.name}</h1>}
+              <span className="sub" title={thread.worktreePath ?? undefined}>
+                {label}
+                {thread.branch && ` · ${thread.branch}`}
+              </span>
+            </div>
+            <Menu label="More actions" items={actions(thread, () => setRenaming(true))} />
+          </>
         )}
       </header>
-      <div className="chips">
-        <span className="chip">{agentLabel(t.agent)}</span>
-        {t.branch && (
-          <span className="chip mono">
-            <Icon name="branch" size={12} />
-            {t.branch}
-          </span>
-        )}
-        <span className="chip">{LABELS[t.status]}</span>
-        {t.usage && <UsageChip thread={t} account={agentStatus?.account ?? null} bytes={bytes} />}
-      </div>
-
-      {t.keptReason && (
-        <div className="notice">
-          <Icon name="info" />
-          <span>{t.keptReason}</span>
-        </div>
-      )}
-
-      <section className="timeline" aria-label="Thread history">
-        {!log ? (
-          <p className="muted">Loading history…</p>
+      <Follow label="Thread history">
+        {!thread || !log?.loaded ? (
+          <p className="muted">Loading…</p>
         ) : (
           <>
             {log.skipped > 0 && (
-              <p className="muted small">
-                {log.skipped} damaged {log.skipped === 1 ? "line was" : "lines were"} skipped in this thread's log.
-              </p>
+              <p className="muted small">{count(log.skipped, "damaged line")} in this thread's log could not be read.</p>
             )}
-            <Timeline thread={t} events={log.events} live={live} elsewhere={elsewhere} />
+            {/* A box of its own, so a streamed token does not lay out the whole history again. */}
+            <div className="rows">
+              <Timeline thread={thread} events={log.events} elsewhere={elsewhere} />
+            </div>
+            <Streaming id={id} running={thread.status === "running"} agent={label} />
           </>
         )}
-        <div ref={bottom} />
-      </section>
-
-      <footer className="thread-foot">
-        {stats && !t.discarded && <DiffBar thread={t} stats={stats} onReview={() => openReview(t.id)} />}
-        {!archived &&
-          (elsewhere ? (
-            <div className="notice" role="status">
-              <Icon name="window" />
-              <span>Running in another VS Code window. Answer it, stop it or send it messages there; it shows here as it goes.</span>
-            </div>
-          ) : (
-            <Composer thread={t} agent={agentStatus} />
-          ))}
-        <div className="actions">
-          {t.worktreePath && (
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                title={t.worktreePath}
-                onClick={() => send({ type: "openWorktree", id: t.id, newWindow: true })}
-              >
-                <Icon name="window" />
-                Open worktree
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => send({ type: "openWorktree", id: t.id, newWindow: false })}
-              >
-                <Icon name="terminal" />
-                Terminal
-              </button>
-            </>
-          )}
-        </div>
-        <div className="actions">
-          {!archived && (
-            <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => send({ type: "archiveThread", id: t.id })}>
-              <Icon name="archive" />
-              Archive
-            </button>
-          )}
-          {archived && !t.discarded && (
-            <button type="button" className="btn btn-secondary" disabled={!!busy} onClick={() => send({ type: "restoreThread", id: t.id })}>
-              <Icon name="refresh" />
-              Restore
-            </button>
-          )}
-          {!t.discarded && (
-            <button type="button" className="btn btn-danger" disabled={!!busy} onClick={() => send({ type: "discardThread", id: t.id })}>
-              <Icon name="trash" />
-              Discard
-            </button>
-          )}
-        </div>
-        <p className="hint">
-          <Icon name="shield" size={12} />
-          Commands ask first. Edits stay in this worktree. Nothing merges without your click.
-        </p>
-      </footer>
+      </Follow>
+      {thread && (
+        <Announce
+          working={hasTurnInProgress(thread)}
+          now={thread.status === "running" ? `${label} is working.` : `${label} needs your approval.`}
+          then={`${label} has stopped.`}
+        />
+      )}
+      {thread && <Footer thread={thread} screen={screen} agent={agent} elsewhere={elsewhere} />}
     </div>
   );
 }
 
-function Composer({ thread: t, agent }: { thread: Thread; agent: AgentStatus | undefined }) {
-  const [text, setText] = useState("");
-  // The message stays in the box until the thread's log shows it, so a refused send loses nothing.
-  const [sending, setSending] = useState(false);
-  const asked = useStore((s) => s.events[t.id]?.events.filter((e) => e.type === "user-message").length ?? 0);
-  const errorSeq = useStore((s) => s.errorSeq);
-  const sentAt = useRef({ asked: 0, errorSeq: 0 });
-  useEffect(() => {
-    if (!sending) return;
-    if (asked > sentAt.current.asked) {
-      setText("");
-      setSending(false);
-    } else if (errorSeq > sentAt.current.errorSeq) setSending(false);
-  }, [asked, errorSeq, sending]);
-  const working = hasTurnInProgress(t);
-  const ready = agent?.state === "ready";
-  const label = agentLabel(t.agent);
-  const canSend = ready && t.status === "idle" && !sending && text.trim().length > 0;
-  const submit = () => {
-    if (!canSend) return;
-    sentAt.current = { asked, errorSeq };
-    setSending(true);
-    send({ type: "sendMessage", id: t.id, text: text.trim() });
-  };
-  if (!agent) return null;
-  if (!ready) {
-    return (
-      <div className="notice">
-        <Icon name="info" />
-        <span className="grow">
-          {agent.message ?? `${label} is not ready.`}
-          {agent.fix && (
-            <>
-              {" "}
-              Run <code>{agent.fix}</code>, then rescan.
-            </>
-          )}
-        </span>
-        <button type="button" className="link" onClick={() => send({ type: "rescanAgents" })}>
-          Rescan
-        </button>
-      </div>
+/** Everything that is not needed on every visit. */
+function actions(t: Thread, rename: () => void): MenuItem[] {
+  const items: MenuItem[] = [{ label: "Rename", icon: "edit", run: rename }];
+  if (t.worktreePath) {
+    items.push(
+      { label: "Open folder in a new window", icon: "window", run: () => send({ type: "openWorktree", id: t.id, newWindow: true }) },
+      { label: "Open a terminal here", icon: "terminal", run: () => send({ type: "openWorktree", id: t.id, newWindow: false }) },
     );
   }
+  if (t.status !== "archived") items.push({ label: "Archive", icon: "archive", run: () => send({ type: "archiveThread", id: t.id }) });
+  if (!t.discarded) {
+    items.push({ label: "Discard…", icon: "trash", danger: true, run: () => send({ type: "discardThread", id: t.id }) });
+  }
+  return items;
+}
+
+/** The changes so far with the one thing to do about them, then the message box. */
+function Footer({
+  thread: t,
+  screen,
+  agent,
+  elsewhere,
+}: {
+  thread: Thread;
+  screen: Extract<Screen, { at: "thread" | "review" }>;
+  agent: AgentStatus | undefined;
+  elsewhere: boolean;
+}) {
+  const stats = useStore((s) => s.app?.stats[t.id]);
+  const go = useStore((s) => s.go);
+  const [restoring, restore] = usePending(t.status);
+  const working = hasTurnInProgress(t);
+  const notReady = agent && agent.state !== "ready" ? agent : null;
+  const label = agentLabel(t.agent);
+  const reviewable = readyToReview(t, stats);
+  // A merge can delete the branch, and then there is nothing left to bring back.
+  const restorable = !t.discarded && t.branch !== null;
+
   return (
-    <div className="composer">
-      <textarea
-        aria-label={`Message ${label}`}
-        placeholder={`Ask ${label} to…`}
-        rows={Math.min(8, Math.max(2, text.split("\n").length))}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            submit();
-          }
-        }}
-      />
-      {working ? (
-        <button type="button" className="btn btn-secondary" onClick={() => send({ type: "interruptTurn", id: t.id })}>
-          <Icon name="pause" />
-          Stop
-        </button>
+    <footer className="foot">
+      {stats && !t.discarded && (
+        <div className="changes">
+          <span className="grow">
+            {count(stats.files, "file")} changed <DiffCount {...stats} />
+          </span>
+          <button
+            type="button"
+            className={reviewable ? "btn" : "btn btn-secondary"}
+            onClick={() => go({ ...screen, at: "review" })}
+          >
+            {t.merged || t.status === "archived" || working ? "See changes" : "Review and merge"}
+          </button>
+        </div>
+      )}
+      {t.status === "archived" ? (
+        <div className="changes">
+          <span className="grow muted">
+            {!restorable
+              ? `${t.discarded ? "Discarded" : "Cleaned up"}. Only its history is left.`
+              : `Archived. Its ${t.worktreePath ? "worktree" : "branch"} is kept.`}
+          </span>
+          {restorable && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={restoring}
+              onClick={() => {
+                restore();
+                send({ type: "restoreThread", id: t.id });
+              }}
+            >
+              {restoring ? "Restoring…" : "Restore"}
+            </button>
+          )}
+        </div>
       ) : (
-        <button type="button" className="btn" disabled={!canSend} onClick={submit}>
-          Send
-        </button>
+        <>
+          {elsewhere && <Notice icon="window">Running in another VS Code window. Answer, stop or message it there.</Notice>}
+          {notReady && !elsewhere && <AgentNotice agent={notReady} />}
+          <Composer
+            box={threadBox(t.id)}
+            who={label}
+            placeholder={`Message ${label}`}
+            message={(text) => ({ type: "sendMessage", id: t.id, text })}
+            working={working}
+            onStop={elsewhere ? undefined : () => send({ type: "interruptTurn", id: t.id })}
+            blocked={!!notReady || elsewhere}
+          >
+            {t.usage && <Usage thread={t} account={agent?.account ?? null} />}
+          </Composer>
+        </>
       )}
-    </div>
+    </footer>
   );
 }
 
-function DiffBar({ thread: t, stats, onReview }: { thread: Thread; stats: DiffStats; onReview: () => void }) {
-  return (
-    <div className="diff-bar">
-      <Icon name="branch" size={12} />
-      <span className="grow">
-        {count(stats.files, "file")}{" "}
-        <span className="mono small">
-          <span className="add">+{stats.added}</span> <span className="del">−{stats.removed}</span>
-        </span>
-        {t.merged && <span className="muted small"> · merged into {t.merged.into}</span>}
-      </span>
-      <button type="button" className="link" onClick={onReview}>
-        {t.merged ? "Changes" : "Review"}
-      </button>
-      {!t.merged && t.status !== "archived" && (
-        <button type="button" className="btn btn-secondary" onClick={onReview}>
-          Merge…
-        </button>
-      )}
-    </div>
-  );
-}
-
-function UsageChip({ thread: t, account, bytes }: { thread: Thread; account: string | null; bytes: number | undefined }) {
+/** How full the conversation is, in words, with the numbers behind it on request. */
+function Usage({ thread: t, account }: { thread: Thread; account: string | null }) {
+  const bytes = useStore((s) => s.app?.worktreeUsage?.perThread[t.id]);
   const [open, setOpen] = useState(false);
+  const root = useRef<HTMLSpanElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useDismiss(open, root, (refocus) => {
+    setOpen(false);
+    if (refocus) button.current?.focus();
+  });
   const u = t.usage;
   if (!u) return null;
-  const pct = u.contextWindow ? Math.round((u.contextTokens / u.contextWindow) * 100) : null;
+  const label = agentLabel(t.agent);
+  const percent = u.contextWindow ? Math.min(100, Math.round((u.contextTokens / u.contextWindow) * 100)) : null;
   return (
-    <span className="usage">
-      <button type="button" className="chip chip-btn mono" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {formatTokens(u.contextTokens)}
-        {pct !== null && ` · ${pct}%`}
+    <span className="menu-root" ref={root}>
+      <button type="button" ref={button} className="link quiet" data-warn={(percent ?? 0) >= 80} aria-expanded={open} onClick={() => setOpen(!open)}>
+        {percent === null ? "Usage" : `Conversation ${percent}% full`}
       </button>
       {open && (
-        <div className="popover" role="dialog" aria-label="Token use">
-          <div className="pop-row">
-            <span className="grow">Context</span>
-            <span className="mono">
-              {formatTokens(u.contextTokens)}
-              {u.contextWindow ? ` of ${formatTokens(u.contextWindow)}` : ""}
-            </span>
-          </div>
-          <table className="pop-table">
-            <thead>
-              <tr>
-                <th />
-                <th>This turn</th>
-                <th>Thread</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Input</td>
-                <td className="mono">{formatTokens(u.lastTurn.input)}</td>
-                <td className="mono">{formatTokens(u.total.input)}</td>
-              </tr>
-              <tr>
-                <td>Cached</td>
-                <td className="mono">{formatTokens(u.lastTurn.cachedInput)}</td>
-                <td className="mono">{formatTokens(u.total.cachedInput)}</td>
-              </tr>
-              <tr>
-                <td>Output</td>
-                <td className="mono">{formatTokens(u.lastTurn.output)}</td>
-                <td className="mono">{formatTokens(u.total.output)}</td>
-              </tr>
-            </tbody>
-          </table>
-          <div className="pop-row">
-            <span className="grow">Cost</span>
-            <span>{account === "ChatGPT" ? "On your ChatGPT plan" : "Not reported by the agent"}</span>
-          </div>
-          {bytes !== undefined && (
-            <div className="pop-row">
-              <span className="grow">Worktree on disk</span>
-              <span className="mono">{formatBytes(bytes)}</span>
-            </div>
+        <div className="popover" role="region" aria-label="Usage">
+          {percent !== null && (
+            <p>
+              This conversation fills {percent}% of what {label} can keep in mind. When it is full, {label} shortens the older
+              parts to go on and can lose detail. A new thread starts fresh.
+            </p>
           )}
+          <dl>
+            <dt>In mind now</dt>
+            <dd>
+              {formatTokens(u.contextTokens)}
+              {u.contextWindow ? ` of ${formatTokens(u.contextWindow)}` : ""} tokens
+            </dd>
+            <dt>Used in total</dt>
+            <dd>{formatTokens(u.total.total)} tokens</dd>
+            {account === "ChatGPT" && (
+              <>
+                <dt>Paid by</dt>
+                <dd>your ChatGPT plan</dd>
+              </>
+            )}
+            {bytes !== undefined && (
+              <>
+                <dt>Folder on disk</dt>
+                <dd>{formatBytes(bytes)}</dd>
+              </>
+            )}
+          </dl>
         </div>
       )}
     </span>
@@ -314,6 +236,7 @@ function RenameField({ thread, onDone }: { thread: Thread; onDone: () => void })
   // its own. Only the first one counts, so Escape never turns into a rename.
   const finished = useRef(false);
   useEffect(() => {
+    ref.current?.focus();
     ref.current?.select();
   }, []);
   const finish = (save: boolean) => {
@@ -333,8 +256,11 @@ function RenameField({ thread, onDone }: { thread: Thread; onDone: () => void })
       onChange={(e) => setValue(e.target.value)}
       onBlur={() => finish(true)}
       onKeyDown={(e) => {
-        if (e.key === "Enter") finish(true);
-        if (e.key === "Escape") finish(false);
+        if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+        const menu = ref.current?.closest("header")?.querySelector<HTMLElement>("[aria-haspopup]");
+        finish(e.key === "Enter");
+        // The field goes away, so the keyboard goes back to the menu it was opened from.
+        menu?.focus();
       }}
     />
   );
