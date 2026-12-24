@@ -55,14 +55,14 @@ export function Follow({ label, children }: { label: string; children: ReactNode
       {away && (
         <button
           type="button"
-          className="latest"
+          className="btn btn-secondary latest"
           onClick={() => {
             atEnd.current = true;
             toEnd();
             box.current?.focus({ preventScroll: true });
           }}
         >
-          <Icon name="down" size={12} />
+          <Icon name="down" />
           Latest
         </button>
       )}

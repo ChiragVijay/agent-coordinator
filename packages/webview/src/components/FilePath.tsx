@@ -2,9 +2,9 @@
 export function FilePath({ path, title = path }: { path: string; title?: string }) {
   const cut = path.lastIndexOf("/");
   return (
-    <span className="file-path mono" title={title}>
-      <span className="file-name">{path.slice(cut + 1)}</span>
-      {cut > 0 && <span className="muted">{path.slice(0, cut)}</span>}
+    <span className="path grow" title={title}>
+      <span className="cut">{path.slice(cut + 1)}</span>
+      {cut > 0 && <span className="muted cut">{path.slice(0, cut)}</span>}
     </span>
   );
 }

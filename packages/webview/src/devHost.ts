@@ -19,7 +19,7 @@
  *   limit=1                         at the worktree limit
  *   merge=blocked|conflict|fails    checks that fail, or a merge that stops
  *   cleanup=none                    nothing to clean up
- *   theme=light|hc                  VS Code's Light Modern or high contrast colors
+ *   theme=light|hc|hc-light         VS Code's Light Modern or high contrast colors
  *   empty=1                         a new project: threads=none, chat=empty and empty memory
  */
 import {
@@ -68,8 +68,9 @@ export function installDevHost(search = location.search): void {
   /** The coordinator's reply so far and what it is doing, for a view that opens in the middle of it. */
   const now: { itemId: string; text: string; doing: string | null } = { itemId: "", text: "", doing: null };
 
-  document.body.className = params.get("theme") === "hc" ? "vscode-high-contrast" : "";
-  document.documentElement.dataset.theme = params.get("theme") ?? "dark";
+  const theme = params.get("theme") ?? "dark";
+  document.body.className = { light: "vscode-light", hc: "vscode-high-contrast", "hc-light": "vscode-high-contrast-light vscode-high-contrast" }[theme] ?? "vscode-dark";
+  document.documentElement.dataset.theme = theme;
 
   const post = (msg: HostMessage) => {
     const copy = structuredClone(msg);

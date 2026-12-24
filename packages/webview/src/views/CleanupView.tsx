@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { WorktreeSettings } from "@agent-coordinator/core";
 import { formatBytes } from "../components/format";
-import { Icon } from "../components/Icon";
+import { PageHead } from "../components/PageHead";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { useStore } from "../store";
@@ -29,26 +29,18 @@ export function CleanupView() {
 
   return (
     <div className="screen">
-      <header className="page-head">
-        <button type="button" className="icon-btn" aria-label="Back to threads" onClick={() => go({ at: "threads" })}>
-          <Icon name="back" />
-        </button>
-        <h1>Clean up worktrees</h1>
-      </header>
+      <PageHead back="Back to threads" onBack={() => go({ at: "threads" })} title="Clean up" />
       <div className="scroll pad stack">
-        <p className="muted">
-          Each thread works in its own copy of the repo. Removing one frees the space and keeps the thread; the copy comes back if
-          you use the thread again.
-        </p>
+        <p>Removing a worktree frees its space and keeps the thread. It comes back if you use the thread again.</p>
         {candidates === null ? (
           <p className="muted">Looking…</p>
         ) : candidates.length === 0 ? (
-          <p>Nothing to clean up. Merged, archived and long-idle threads show here while they still have a copy.</p>
+          <p className="muted">Nothing to clean up. Merged, archived and long-idle threads show here while they still have a worktree.</p>
         ) : (
-          <ul className="cleanup-list">
+          <ul className="cards">
             {candidates.map((c) => (
-              <li key={c.threadId}>
-                <label className="check" data-disabled={!!c.keptBecause}>
+              <li key={c.threadId} className="card">
+                <label className="check">
                   <input
                     type="checkbox"
                     disabled={!!c.keptBecause || removing}
@@ -59,7 +51,7 @@ export function CleanupView() {
                     {c.name}
                     <span className="muted small block">{c.keptBecause ? `Kept: ${c.keptBecause}` : c.reason}</span>
                   </span>
-                  <span className="mono small">{formatBytes(c.bytes)}</span>
+                  <span className="muted count">{formatBytes(c.bytes)}</span>
                 </label>
               </li>
             ))}
@@ -81,7 +73,7 @@ export function CleanupView() {
           </div>
         )}
         <p className="muted small">
-          {u && `In use: ${u.count} of ${u.maxCount} worktrees, ${formatBytes(u.bytes)} of ${formatBytes(u.maxBytes)}. `}
+          {u && `${u.count} of ${u.maxCount} worktrees in use, ${formatBytes(u.bytes)} of ${formatBytes(u.maxBytes)}. `}
           {policy(settings)}{" "}
           <button type="button" className="link" onClick={() => send({ type: "openWorktreeSettings" })}>
             Change

@@ -3,12 +3,11 @@ import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Thread } f
 import { Composer } from "../components/Composer";
 import { Follow } from "../components/Follow";
 import { formatBytes, formatTokens } from "../components/format";
-import { Icon } from "../components/Icon";
 import { Menu, type MenuItem, useDismiss } from "../components/Menu";
 import { AgentNotice, Announce, Notice } from "../components/notices";
-import { Ring } from "../components/Ring";
+import { PageHead } from "../components/PageHead";
 import { DiffCount } from "../components/ThreadRow";
-import { readyToReview } from "../components/threads";
+import { markOf, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, type Screen } from "../screen";
@@ -18,6 +17,7 @@ import { Streaming, Timeline } from "./Timeline";
 export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" | "review" }> }) {
   const { id } = screen;
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
+  const mark = useStore((s) => (s.app && thread ? markOf(s.app, thread) : undefined));
   const project = useStore((s) => s.app?.project?.root);
   const log = useStore((s) => s.events[id]);
   const agent = useStore((s) => s.app?.agents.find((a) => a.agent === thread?.agent));
@@ -30,27 +30,17 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
   }, [id, project, loadEvents]);
 
   const label = thread ? agentLabel(thread.agent) : "";
-  const goBack = () => go(back(screen));
   return (
     <div className="screen">
-      <header className="page-head">
-        <button type="button" className="icon-btn" aria-label={screen.from === "chat" ? "Back to the chat" : "Back to threads"} onClick={goBack}>
-          <Icon name="back" />
-        </button>
-        {thread && (
-          <>
-            <Ring status={thread.status} />
-            <div className="page-title">
-              {renaming ? <RenameField thread={thread} onDone={() => setRenaming(false)} /> : <h1 title={thread.name}>{thread.name}</h1>}
-              <span className="sub" title={thread.worktreePath ?? undefined}>
-                {label}
-                {thread.branch && ` · ${thread.branch}`}
-              </span>
-            </div>
-            <Menu label="More actions" items={actions(thread, () => setRenaming(true))} />
-          </>
-        )}
-      </header>
+      <PageHead
+        back={screen.from === "chat" ? "Back to the chat" : "Back to threads"}
+        onBack={() => go(back(screen))}
+        mark={mark}
+        title={thread && renaming ? <RenameField thread={thread} onDone={() => setRenaming(false)} /> : (thread?.name ?? "")}
+        sub={thread?.branch}
+      >
+        {thread && <Menu label="More actions" items={actions(thread, () => setRenaming(true))} />}
+      </PageHead>
       <Follow label="Thread history">
         {!thread || !log?.loaded ? (
           <p className="muted">Loading…</p>
@@ -108,21 +98,21 @@ function Footer({
   elsewhere: boolean;
 }) {
   const stats = useStore((s) => s.app?.stats[t.id]);
+  const reviewable = useStore((s) => !!s.app && wants(s.app, t) === "Ready to review");
   const go = useStore((s) => s.go);
   const [restoring, restore] = usePending(t.status);
   const working = hasTurnInProgress(t);
   const notReady = agent && agent.state !== "ready" ? agent : null;
   const label = agentLabel(t.agent);
-  const reviewable = readyToReview(t, stats);
   // A merge can delete the branch, and then there is nothing left to bring back.
   const restorable = !t.discarded && t.branch !== null;
 
   return (
     <footer className="foot">
       {stats && !t.discarded && (
-        <div className="changes">
+        <div className="row">
           <span className="grow">
-            {count(stats.files, "file")} changed <DiffCount {...stats} />
+            {count(stats.files, "file")} <DiffCount {...stats} />
           </span>
           <button
             type="button"
@@ -134,7 +124,7 @@ function Footer({
         </div>
       )}
       {t.status === "archived" ? (
-        <div className="changes">
+        <div className="row">
           <span className="grow muted">
             {!restorable
               ? `${t.discarded ? "Discarded" : "Cleaned up"}. Only its history is left.`
@@ -156,7 +146,7 @@ function Footer({
         </div>
       ) : (
         <>
-          {elsewhere && <Notice icon="window">Running in another VS Code window. Answer, stop or message it there.</Notice>}
+          {elsewhere && <Notice>Running in another VS Code window. Answer, stop or message it there.</Notice>}
           {notReady && !elsewhere && <AgentNotice agent={notReady} />}
           <Composer
             box={threadBox(t.id)}
@@ -191,7 +181,7 @@ function Usage({ thread: t, account }: { thread: Thread; account: string | null 
   const percent = u.contextWindow ? Math.min(100, Math.round((u.contextTokens / u.contextWindow) * 100)) : null;
   return (
     <span className="menu-root" ref={root}>
-      <button type="button" ref={button} className="link quiet" data-warn={(percent ?? 0) >= 80} aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" ref={button} className={(percent ?? 0) >= 80 ? "line-btn warn" : "line-btn"} aria-expanded={open} onClick={() => setOpen(!open)}>
         {percent === null ? "Usage" : `Conversation ${percent}% full`}
       </button>
       {open && (

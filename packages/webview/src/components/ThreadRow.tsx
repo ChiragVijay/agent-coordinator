@@ -3,29 +3,49 @@ import type { Screen } from "../screen";
 import { useStore } from "../store";
 import { Ago } from "./Ago";
 import { Ring } from "./Ring";
-import { readyToReview, standing } from "./threads";
+import { markOf, standing, type Want, wants } from "./threads";
 
 /**
  * A thread as a link: its ring, its name and where it stands, kept live. The thread list, the
  * "needs you" strip and a suggestion that was taken all show threads this way.
  */
-export function ThreadRow({ thread: t, to, compact = false }: { thread: Thread; to: Screen; compact?: boolean }) {
+export function ThreadRow({
+  thread: t,
+  to,
+  name = t.name,
+  want,
+}: {
+  thread: Thread;
+  to: Screen;
+  name?: string;
+  /** Says only what it wants from the user, in one line. */
+  want?: Want;
+}) {
   const go = useStore((s) => s.go);
-  const stats = useStore((s) => s.app?.stats[t.id]);
-  const elsewhere = useStore((s) => s.app?.elsewhere.includes(t.id) ?? false);
+  const app = useStore((s) => s.app)!;
   const activity = useStore((s) => s.live[t.id]?.activity ?? null);
+  const stats = app.stats[t.id];
   return (
-    <button type="button" className={compact ? "thread-row compact" : "thread-row"} onClick={() => go(to)}>
-      <Ring status={t.status} />
-      <span className="thread-row-text">
-        <span className="name">{t.name}</span>
-        <span className="sub">{standing(t, stats, elsewhere, activity)}</span>
-      </span>
-      {!compact && (
-        <span className="thread-row-side">
-          <Ago ts={t.updatedAt} />
-          {stats && readyToReview(t, stats) && <DiffCount {...stats} />}
-        </span>
+    <button type="button" className="thread-row" title={name} onClick={() => go(to)}>
+      <Ring mark={markOf(app, t)} />
+      {want ? (
+        <>
+          <span className="cut grow">{name}</span>
+          <span className="muted small">{want}</span>
+        </>
+      ) : (
+        <>
+          <span className="grow">
+            <span className="sub">
+              <span className="cut grow">{name}</span>
+              <Ago ts={t.updatedAt} />
+            </span>
+            <span className="sub muted small">
+              <span className="cut grow">{standing(t, stats, app.elsewhere.includes(t.id), activity)}</span>
+              {stats && wants(app, t) === "Ready to review" && <DiffCount {...stats} />}
+            </span>
+          </span>
+        </>
       )}
     </button>
   );
@@ -34,8 +54,8 @@ export function ThreadRow({ thread: t, to, compact = false }: { thread: Thread; 
 /** Lines added and removed. A side with none is left out. */
 export function DiffCount({ added, removed }: { added: number; removed: number }) {
   return (
-    <span className="mono small">
-      {added > 0 && <span className="add">+{added}</span>} {removed > 0 && <span className="del">−{removed}</span>}
+    <span className="count">
+      {added > 0 && <span className="added">+{added}</span>} {removed > 0 && <span className="removed">−{removed}</span>}
     </span>
   );
 }

@@ -3,6 +3,7 @@ import { MAX_MESSAGE } from "../components/Composer";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
 import { AgentNotice, NoRepo, Notice } from "../components/notices";
+import { PageHead } from "../components/PageHead";
 import { send } from "../host";
 import { NAME_BOX, TASK_BOX, useStore } from "../store";
 
@@ -46,17 +47,12 @@ export function NewThread() {
         create();
       }}
     >
-      <header className="page-head">
-        <button type="button" className="icon-btn" aria-label="Back to threads" onClick={() => go({ at: "threads" })}>
-          <Icon name="back" />
-        </button>
-        <h1 id="new-thread">New thread</h1>
-      </header>
+      <PageHead back="Back to threads" onBack={() => go({ at: "threads" })} title="New thread" />
       <div className="scroll pad stack">
         <label className="field">
-          <span className="ask">What should Codex do?</span>
+          <strong>What should Codex do?</strong>
           <textarea
-            className="text-input task-input"
+            className="input"
             data-autofocus=""
             rows={4}
             maxLength={MAX_MESSAGE}
@@ -72,16 +68,19 @@ export function NewThread() {
         </label>
         {notReady && <AgentNotice agent={notReady} />}
         {full && u && (
-          <Notice>
+          <Notice
+            actions={
+              <>
+                <button type="button" className="btn btn-secondary" onClick={() => go({ at: "cleanup" })}>
+                  Clean up…
+                </button>
+                <button type="button" className="btn btn-quiet" onClick={() => send({ type: "openWorktreeSettings" })}>
+                  Raise the limit
+                </button>
+              </>
+            }
+          >
             This project is at its limit of {u.maxCount} worktrees or {formatBytes(u.maxBytes)}. Make room to start another thread.
-            <span className="row">
-              <button type="button" className="btn btn-secondary" onClick={() => go({ at: "cleanup" })}>
-                Clean up…
-              </button>
-              <button type="button" className="btn btn-ghost" onClick={() => send({ type: "openWorktreeSettings" })}>
-                Raise the limit
-              </button>
-            </span>
           </Notice>
         )}
         <div className="row">
@@ -89,32 +88,34 @@ export function NewThread() {
             {creating ? "Starting…" : "Start thread"}
           </button>
         </div>
-        <p className="muted small">
-          Codex works in its own copy of the repo, on a new branch from <span className="mono">{app.repo.branch}</span>. It asks
-          before running commands, and nothing merges without your click.
-        </p>
-        <details className="options">
-          <summary>Options</summary>
-          <label className="field">
-            <span className="label">Name</span>
-            <input
-              className="text-input"
-              maxLength={80}
-              placeholder={nameFromTask(task) || "Taken from the task"}
-              value={name}
-              onChange={(e) => setDraft(NAME_BOX, e.target.value)}
-            />
-          </label>
-          <div className="field">
-            <span className="label">Folder</span>
-            <span className="mono small wrap" title={`${folder.path}${sep}${slug}`}>
-              {folder.label}
-              {sep}
-              {slug}
-            </span>
-            <button type="button" className="link" onClick={() => send({ type: "openWorktreeSettings" })}>
-              Change where worktrees go
-            </button>
+        <p className="muted small">Codex works in its own copy of {app.repo.branch} and asks before it goes outside it.</p>
+        <details>
+          <summary className="line-btn">
+            <Icon name="chevron" />
+            Options
+          </summary>
+          <div className="stack">
+            <label className="field">
+              <span className="label">Name</span>
+              <input
+                className="input"
+                maxLength={80}
+                placeholder={nameFromTask(task) || "Taken from the task"}
+                value={name}
+                onChange={(e) => setDraft(NAME_BOX, e.target.value)}
+              />
+            </label>
+            <div className="field">
+              <span className="label">Worktree</span>
+              <span className="small wrap" title={`${folder.path}${sep}${slug}`}>
+                {folder.label}
+                {sep}
+                {slug}
+              </span>
+              <button type="button" className="link small" onClick={() => send({ type: "openWorktreeSettings" })}>
+                Change where worktrees go
+              </button>
+            </div>
           </div>
         </details>
       </div>

@@ -1,10 +1,12 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { ACTIONS_FENCE, type AppState, type ChatEvent, type MemoryChange, splitReply, type Suggestion } from "@agent-coordinator/core";
+import { Clamp, UserMessage } from "../components/Clamp";
 import { Composer, focusComposer } from "../components/Composer";
 import { Follow } from "../components/Follow";
+import { listed } from "../components/format";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
-import { Activity, AgentNotice, Announce, NoRepo } from "../components/notices";
+import { Activity, AgentNotice, Announce, NoRepo, Problem } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
 import { needsYou } from "../components/threads";
 import { usePending } from "../components/usePending";
@@ -50,18 +52,12 @@ export function ChatView() {
         <Composer
           box={CHAT_BOX}
           who="the coordinator"
-          placeholder={empty ? "Ask, or say what you want done" : "Reply"}
+          placeholder={empty ? "Message the coordinator" : "Reply"}
           message={ask}
           working={running}
           onStop={elsewhere ? undefined : () => send({ type: "stopCoordinator" })}
           blocked={!!notReady || elsewhere}
-        >
-          {!empty && !running && !elsewhere && (
-            <button type="button" className="link quiet" title="Memory and threads stay" onClick={() => send({ type: "newChat" })}>
-              New chat
-            </button>
-          )}
-        </Composer>
+        />
       </footer>
     </div>
   );
@@ -70,17 +66,21 @@ export function ChatView() {
 /** Threads waiting for the user, so the home screen answers "is anything stuck on me?". */
 function NeedsYou({ app }: { app: AppState }) {
   const go = useStore((s) => s.go);
-  const { approve, review } = needsYou(app);
-  const all = [...approve, ...review];
+  const all = needsYou(app);
   if (!all.length) return null;
   const shown = all.length > 3 ? all.slice(0, 2) : all;
   return (
     <section className="needs-you" aria-label="Needs you">
-      {shown.map((t) => (
-        <ThreadRow key={t.id} thread={t} compact to={{ at: approve.includes(t) ? "thread" : "review", id: t.id, from: "chat" }} />
+      {shown.map(({ thread, want }) => (
+        <ThreadRow
+          key={thread.id}
+          thread={thread}
+          want={want}
+          to={{ at: want === "Ready to review" ? "review" : "thread", id: thread.id, from: "chat" }}
+        />
       ))}
       {all.length > shown.length && (
-        <button type="button" className="link" onClick={() => go({ at: "threads" })}>
+        <button type="button" className="line-btn" onClick={() => go({ at: "threads" })}>
           {all.length - shown.length} more need you
         </button>
       )}
@@ -98,8 +98,9 @@ function Greeting({ app, blocked }: { app: AppState; blocked: boolean }) {
   const sending = useStore((s) => s.sending[CHAT_BOX] !== undefined);
   return (
     <div className="greeting">
-      <h1>Ask about {app.project?.name ?? "this project"}, or say what you want done.</h1>
-      <ul>
+      <h1 className="title">Ask about {app.project?.name ?? "this project"}, or say what you want done</h1>
+      <p className="muted">The coordinator knows the code, the memory and every thread. It suggests work, and you decide what starts.</p>
+      <ul className="cards">
         {starters(app).map((text) => (
           <li key={text}>
             <button type="button" className="starter" disabled={blocked || sending} onClick={() => askAgain(text)}>
@@ -119,8 +120,8 @@ function starters(app: AppState): string[] {
   if (!app.threads.some((t) => t.status !== "archived")) {
     return ["What does this project do?", "Suggest three good first tasks", goalsPrompt];
   }
-  const ready = needsYou(app).review[0];
-  return ["Where do things stand?", ready ? `Is “${ready.name}” ready to merge?` : "What should I start next?", goalsPrompt];
+  const ready = needsYou(app).find((n) => n.want === "Ready to review");
+  return ["Where do things stand?", ready ? `Is “${ready.thread.name}” ready to merge?` : "What should I start next?", goalsPrompt];
 }
 
 /** Everything stored so far. Streamed text is separate, so a token never re-renders this. */
@@ -130,19 +131,18 @@ const Conversation = memo(function Conversation({ events, canAct, busy }: { even
   return events.map((e, i) => {
     switch (e.type) {
       case "user-message":
-        return (
-          <div key={i} className="msg msg-user">
-            {e.payload.text}
-          </div>
-        );
+        return <UserMessage key={i} text={e.payload.text} />;
       case "agent-message":
         return (
           <div key={i} className="reply">
             {e.payload.text && <Markdown text={e.payload.text} />}
-            {e.payload.memory.length > 0 && <MemoryLine changes={e.payload.memory} />}
-            {e.payload.suggestions.map((s) => (
-              <SuggestionCard key={s.id} suggestion={s} done={done.get(s.id)} canAct={canAct} />
-            ))}
+            <MemoryLine changes={e.payload.memory} />
+            <ul className="cards">
+              {e.payload.suggestions.map((s) => (
+                <SuggestionCard key={s.id} suggestion={s} done={done.get(s.id)} canAct={canAct} />
+              ))}
+              {e.payload.memory.map((c) => !c.applied && <MemorySuggestion key={c.heading} heading={c.heading} />)}
+            </ul>
           </div>
         );
       case "turn-complete":
@@ -161,34 +161,58 @@ function lastAsked(events: readonly ChatEvent[]): string | null {
 /** Nothing for a turn that went well: the reply says it all. */
 function TurnEnd({ event: e, retry }: { event: Ev<"turn-complete">; retry: string | null }) {
   if (e.payload.status === "completed") return null;
-  const failed = e.payload.status === "failed";
-  return (
-    <div className={failed ? "turn-end failed" : "turn-end"}>
-      <span>
-        {failed ? "The coordinator could not answer." : "Stopped."} {e.payload.error}
-      </span>
-      {retry !== null && (
-        <button type="button" className="link" onClick={() => askAgain(retry)}>
-          {failed ? "Try again" : "Ask again"}
+  const again = (text: string) =>
+    retry !== null && (
+      <div className="row">
+        <button type="button" className="btn btn-secondary" onClick={() => askAgain(retry)}>
+          {text}
         </button>
-      )}
+      </div>
+    );
+  if (e.payload.status === "failed") {
+    return (
+      <Problem title="The coordinator could not answer.">
+        {e.payload.error && <p>{e.payload.error}</p>}
+        {again("Try again")}
+      </Problem>
+    );
+  }
+  return (
+    <div className="reply">
+      <p className="event">Stopped. {e.payload.error}</p>
+      {again("Ask again")}
     </div>
   );
 }
 
+/** What the coordinator wrote down by itself. What it would like to change in the user's own words is a suggestion. */
 function MemoryLine({ changes }: { changes: readonly MemoryChange[] }) {
   const go = useStore((s) => s.go);
-  const names = (applied: boolean) => changes.filter((c) => c.applied === applied).map((c) => c.heading).join(", ");
-  const [updated, suggested] = [names(true), names(false)];
-  const first = changes.find((c) => !c.applied) ?? changes[0];
+  const headings = changes.filter((c) => c.applied).map((c) => c.heading);
+  const [first] = headings;
+  if (!first) return null;
   return (
-    <button type="button" className="memory-line" onClick={() => go({ at: "memory", ...(first && { section: first.heading }) })}>
-      <Icon name="book" size={12} />
-      <span>
-        {updated && `Updated memory: ${updated}. `}
-        {suggested && `Suggests a memory change: ${suggested}.`}
-      </span>
+    <button type="button" className="line-btn memory-line" onClick={() => go({ at: "memory", section: first })}>
+      <Icon name="book" />
+      Updated {listed(headings)} in memory
     </button>
+  );
+}
+
+/** A change to a section the user wrote, for as long as it waits for an answer on the memory page. */
+function MemorySuggestion({ heading }: { heading: string }) {
+  const go = useStore((s) => s.go);
+  const waiting = useStore((s) => s.app?.memory.proposals.some((p) => p.heading === heading) ?? false);
+  if (!waiting) return null;
+  return (
+    <li className="card">
+      <strong>Change {heading} in memory</strong>
+      <div className="row">
+        <button type="button" className="btn btn-secondary" onClick={() => go({ at: "memory", section: heading })}>
+          See the change
+        </button>
+      </div>
+    </li>
   );
 }
 
@@ -198,7 +222,7 @@ function SuggestionCard({ suggestion: s, done, canAct }: { suggestion: Suggestio
   const thread = useStore((st) => st.app?.threads.find((t) => t.id === threadId));
   const [pending, start] = usePending(done);
   const [pressed, setPressed] = useState<"takeSuggestion" | "dismissSuggestion" | null>(null);
-  const card = useRef<HTMLElement>(null);
+  const card = useRef<HTMLLIElement>(null);
   // The button that was pressed goes away with the answer; the keyboard goes to the thread's link.
   useEffect(() => {
     if (!done || !pressed || document.activeElement !== document.body) return;
@@ -211,14 +235,17 @@ function SuggestionCard({ suggestion: s, done, canAct }: { suggestion: Suggestio
   const newThread = s.type === "start-thread";
   if (done) {
     return (
-      <section className="suggestion taken" ref={card} aria-label={newThread ? "Thread started" : "Message sent"}>
-        {!newThread && <span className="muted small">Message sent to</span>}
+      <li className={pressed ? "taken arrive" : "taken"} ref={card}>
         {thread ? (
-          <ThreadRow thread={thread} to={{ at: "thread", id: thread.id, from: "chat" }} />
+          <ThreadRow
+            thread={thread}
+            name={newThread ? thread.name : `Sent to ${thread.name}`}
+            to={{ at: "thread", id: thread.id, from: "chat" }}
+          />
         ) : (
-          <span className="muted small">a thread that is no longer here</span>
+          <p className="muted small pad">This thread is no longer here.</p>
         )}
-      </section>
+      </li>
     );
   }
 
@@ -230,26 +257,19 @@ function SuggestionCard({ suggestion: s, done, canAct }: { suggestion: Suggestio
     send({ type, id: s.id });
   };
   return (
-    <section
-      className="suggestion"
-      ref={card}
-      aria-label={newThread ? `Suggested thread: ${s.name}` : `Suggested message to ${thread?.name ?? "a thread"}`}
-    >
-      <div className="suggestion-head">
-        <span className="muted small">{newThread ? "New thread" : "Message to"}</span>
-        <strong>{newThread ? s.name : (thread?.name ?? "a thread that is no longer here")}</strong>
-      </div>
-      <Clamp text={newThread ? s.task : s.text} />
+    <li className="card suggestion" ref={card}>
+      <strong>{newThread ? s.name : `Message ${thread?.name ?? "a thread that is no longer here"}`}</strong>
+      <Clamp text={newThread ? s.task : s.text} lines={3} />
+      {why && <p className="muted small">{why}</p>}
       <div className="row">
-        <button type="button" className="btn" disabled={!canAct || pending || !!why} onClick={() => answer("takeSuggestion")}>
+        <button type="button" className="btn btn-secondary" disabled={!canAct || pending || !!why} onClick={() => answer("takeSuggestion")}>
           {newThread ? (taking ? "Starting…" : "Start thread") : taking ? "Sending…" : "Send message"}
         </button>
-        <button type="button" className="btn btn-ghost" disabled={pending} onClick={() => answer("dismissSuggestion")}>
+        <button type="button" className="btn btn-quiet" disabled={pending} onClick={() => answer("dismissSuggestion")}>
           Dismiss
         </button>
-        {why && <span className="muted small">{why}</span>}
       </div>
-    </section>
+    </li>
   );
 }
 
@@ -258,22 +278,6 @@ function whyNot(t: { status: string } | undefined): string | null {
   if (!t) return "It cannot be sent.";
   if (t.status === "archived") return "This thread is archived.";
   return t.status === "idle" ? null : "Wait until it stops working.";
-}
-
-/** Text that can be long: a few lines, and all of it on request, since it is what an agent will be told. */
-function Clamp({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  const long = text.length > 160 || text.split("\n").length > 3;
-  return (
-    <div>
-      <p className={long && !open ? "task clamped" : "task"}>{text}</p>
-      {long && (
-        <button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? "Show less" : "Show all"}
-        </button>
-      )}
-    </div>
-  );
 }
 
 /** The reply as it arrives, and what the coordinator is doing. The only part that follows every token. */

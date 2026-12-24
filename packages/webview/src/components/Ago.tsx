@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { ago } from "./time";
+import { ago, agoInWords } from "./time";
 
 /** One timer for every time on the page; each re-renders only when its own words change. */
 const watchers = new Set<() => void>();
@@ -18,11 +18,11 @@ function subscribe(fn: () => void): () => void {
   };
 }
 
-/** How long ago something happened, kept current while it is on screen. */
-export function Ago({ ts }: { ts: string }) {
-  const text = useSyncExternalStore(subscribe, () => ago(ts));
+/** When something happened, kept current while it is on screen. */
+export function Ago({ ts, inWords = false }: { ts: string; inWords?: boolean }) {
+  const text = useSyncExternalStore(subscribe, () => (inWords ? agoInWords : ago)(ts));
   return (
-    <time className="mono muted small" dateTime={ts} title={new Date(ts).toLocaleString()}>
+    <time className="muted count" dateTime={ts} title={new Date(ts).toLocaleString()}>
       {text}
     </time>
   );

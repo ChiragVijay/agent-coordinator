@@ -1,10 +1,14 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { count, type DiffFile, diffStats, type MergeCheck, type Thread } from "@agent-coordinator/core";
+import { DiffLine } from "../components/DiffLine";
 import { ErrorBar } from "../components/ErrorBar";
 import { FilePath } from "../components/FilePath";
+import { listed } from "../components/format";
 import { Icon } from "../components/Icon";
 import { Notice } from "../components/notices";
+import { PageHead } from "../components/PageHead";
 import { DiffCount } from "../components/ThreadRow";
+import { markOf } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, type Screen } from "../screen";
@@ -20,6 +24,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
   const entry = useStore((s) => s.diffs[id]);
   const result = useStore((s) => s.mergeResults[id]);
   const stats = useStore((s) => s.app?.stats[id]);
+  const mark = useStore((s) => (s.app && thread ? markOf(s.app, thread) : undefined));
   const go = useStore((s) => s.go);
   const startMerge = useStore((s) => s.startMerge);
   const [merging, setMerging] = useState(false);
@@ -39,67 +44,74 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
 
   return (
     <div className="screen">
-      <header className="page-head">
-        <button type="button" className="icon-btn" aria-label="Back to the thread" onClick={toThread}>
-          <Icon name="back" />
-        </button>
-        <div className="page-title">
-          <h1 title={thread.name}>{thread.name}</h1>
-          <span className="sub">
-            {files.length > 0 ? (
-              <>
-                {count(total.files, "file")} changed since {thread.baseBranch} <DiffCount {...total} />
-              </>
-            ) : (
-              `Changes since ${thread.baseBranch}`
-            )}
-          </span>
-        </div>
-      </header>
-      <section className="scroll pad" aria-label="Changes" tabIndex={0} data-autofocus="">
-        {thread.merged ? <Merged thread={thread} /> : result && !result.ok && <MergeFailed thread={thread} message={result.message} conflicts={result.conflicts} />}
-        {!entry ? (
-          <p className="muted">Reading changes…</p>
-        ) : entry.error ? (
-          <Notice>{entry.error}</Notice>
-        ) : files.length === 0 ? (
-          !thread.merged && <p className="muted">No changes yet.</p>
-        ) : (
-          files.map((f) => {
-            const open = lines < OPEN_LINES;
-            lines += f.added + f.removed;
-            return <FileDiff key={f.path} threadId={id} file={f} startOpen={open} />;
-          })
-        )}
-      </section>
-      <footer className="foot">
-        <div className="row">
-          {canMerge && (
-            <button
-              type="button"
-              className="btn"
-              ref={mergeButton}
-              onClick={() => {
-                startMerge(id);
-                setMerging(true);
-              }}
-            >
-              Merge…
-            </button>
-          )}
-          {thread.status === "archived" ? (
-            <button type="button" className="btn btn-secondary" onClick={() => go({ at: screen.from ?? "threads" })}>
-              {screen.from === "chat" ? "Back to the chat" : "Back to threads"}
-            </button>
+      <PageHead
+        back="Back to the thread"
+        onBack={toThread}
+        mark={mark}
+        title={thread.name}
+        sub={
+          files.length > 0 && (
+            <>
+              {count(total.files, "file")} changed <DiffCount {...total} />
+            </>
+          )
+        }
+      />
+      <section className="scroll" aria-label="Changes">
+        {/* The keyboard starts inside, where the arrow keys scroll. */}
+        <div tabIndex={-1} data-autofocus="">
+          {thread.merged ? (
+            <Merged thread={thread}>
+              {thread.status === "archived" && (
+                <div className="row">
+                  <button type="button" className="btn btn-secondary" onClick={() => go({ at: screen.from ?? "threads" })}>
+                    {screen.from === "chat" ? "Back to the chat" : "Back to threads"}
+                  </button>
+                </div>
+              )}
+            </Merged>
           ) : (
-            files.length > 0 && (
-              <button type="button" className="btn btn-secondary" onClick={toThread}>
-                Ask for changes
-              </button>
-            )
+            result && !result.ok && <MergeFailed thread={thread} message={result.message} conflicts={result.conflicts} />
+          )}
+          {!entry ? (
+            <p className="muted pad">Reading changes…</p>
+          ) : entry.error ? (
+            <div className="pad">
+              <Notice>{entry.error}</Notice>
+            </div>
+          ) : files.length === 0 ? (
+            !thread.merged && <p className="muted pad">No changes yet.</p>
+          ) : (
+            files.map((f) => {
+              const open = lines < OPEN_LINES;
+              lines += f.added + f.removed;
+              return <FileDiff key={f.path} threadId={id} file={f} startOpen={open} />;
+            })
           )}
         </div>
-      </footer>
+      </section>
+      {files.length > 0 && thread.status !== "archived" && (
+        <footer className="foot bar">
+          <div className="row">
+            {canMerge && (
+              <button
+                type="button"
+                className="btn"
+                ref={mergeButton}
+                onClick={() => {
+                  startMerge(id);
+                  setMerging(true);
+                }}
+              >
+                Merge…
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary" onClick={toThread}>
+              Ask for changes
+            </button>
+          </div>
+        </footer>
+      )}
       {merging && canMerge && (
         <MergeSheet
           thread={thread}
@@ -117,12 +129,12 @@ const FileDiff = memo(function FileDiff({ threadId, file: f, startOpen }: { thre
   const [open, setOpen] = useState(startOpen);
   const kind = { add: "new", delete: "deleted", rename: "renamed", update: null }[f.kind];
   return (
-    <section className="file-diff" aria-label={f.path}>
+    <section className="file" aria-label={f.path}>
       <div className="file-head">
-        <button type="button" className="disclosure" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <Icon name="chevron" size={12} />
+        <button type="button" className="line-btn grow" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Icon name="chevron" />
           <FilePath path={f.path} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path} />
-          {kind && <span className="muted small">{kind}</span>}
+          {kind && <span className="muted">{kind}</span>}
           <DiffCount added={f.added} removed={f.removed} />
         </button>
         <button
@@ -132,37 +144,42 @@ const FileDiff = memo(function FileDiff({ threadId, file: f, startOpen }: { thre
           title="Open in the diff editor"
           onClick={() => send({ type: "openDiffFile", id: threadId, path: f.path })}
         >
-          <Icon name="window" size={12} />
+          <Icon name="open" />
         </button>
       </div>
       {open &&
         (f.binary ? (
-          <p className="muted small pad">Not a text file. Open it in the editor to compare.</p>
+          <p className="hunk-head">Not a text file. Open it in the editor to compare.</p>
         ) : (
-          <div className="diff mono">
+          <>
             {f.hunks.map((h, i) => (
-              <div key={i} className="hunk">
+              <div key={i}>
                 <div className="hunk-head">{place(h.header)}</div>
                 {h.lines.map((l, j) => (
-                  <div key={j} className={l.op === "+" ? "diff-add" : l.op === "-" ? "diff-del" : undefined}>
-                    <span className="diff-sign">{l.op}</span>
-                    <span className="diff-text">{l.text}</span>
-                  </div>
+                  <DiffLine key={j} op={l.op}>
+                    <Code text={l.text} />
+                  </DiffLine>
                 ))}
               </div>
             ))}
-            {f.truncated && <div className="muted pad">Cut short here. Open the file in the editor for the rest.</div>}
-          </div>
+            {f.truncated && <p className="hunk-head">Cut short here. Open it in the editor for the rest.</p>}
+          </>
         ))}
     </section>
   );
 });
 
-/** Where a hunk starts, from git's `@@ -40,7 +40,19 @@ class Git {`: "Line 40  class Git {". */
+/** A line of code. Where it wraps, the rest of it sits a little further in than its start. */
+function Code({ text }: { text: string }) {
+  const indent = Math.min(text.length - text.trimStart().length, 12) + 2;
+  return <code style={{ paddingLeft: `${indent}ch`, textIndent: `-${indent}ch` }}>{text}</code>;
+}
+
+/** Where a hunk starts, from git's `@@ -40,7 +40,19 @@ class Git {`: "Line 40, class Git {". */
 function place(header: string): string {
   const at = /^@@ -(\d+)\S* \+(\d+)\S* @@ ?(.*)$/.exec(header);
   // A deleted file has no new lines to count.
-  return at ? `Line ${at[2] === "0" ? at[1] : at[2]}  ${at[3]}` : header;
+  return at ? [`Line ${at[2] === "0" ? at[1] : at[2]}`, at[3]].filter(Boolean).join(", ") : header;
 }
 
 /**
@@ -191,6 +208,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
   const deletesBranch = settings?.deleteMergedBranches ?? true;
   const message = typed ?? pre?.message ?? "";
   const failed = pre?.checks.filter((c) => !c.ok) ?? [];
+  const conflict = isConflict(failed);
   const ready = !!pre && failed.length === 0 && message.trim().length > 0 && !merging;
   const submit = () => {
     if (!ready) return;
@@ -215,17 +233,30 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
           submit();
         }}
       >
-        <h2 id="merge-title">
-          Merge into <span className="mono">{t.baseBranch}</span>
-        </h2>
+        <div>
+          <h2 id="merge-title">Merge into {t.baseBranch}</h2>
+          <p className="muted small" role="status">
+            {merging ? "Merging…" : !pre ? "Checking that it can merge…" : failed.length ? "Something is in the way." : `Ready. No conflicts with ${t.baseBranch}.`}
+          </p>
+        </div>
         {failed.length > 0 ? (
-          <Failed thread={t} checks={failed} />
+          <>
+            <ul className="stack" aria-label="Before you can merge">
+              {failed.map((c) => (
+                <li key={c.label} className="card-head problem">
+                  <Icon name="alert" />
+                  <span className="grow wrap">{c.detail ?? c.label}</span>
+                </li>
+              ))}
+            </ul>
+            {conflict && <ConflictHelp thread={t} />}
+          </>
         ) : (
           <>
             <label className="field">
               <span className="label">Commit message</span>
               <textarea
-                className="text-input"
+                className="input"
                 rows={2}
                 maxLength={10_000}
                 value={message}
@@ -237,18 +268,21 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
             </label>
             <label className="check">
               <input type="checkbox" checked={tidy} onChange={(e) => setTidy(e.target.checked)} />
-              <span>
+              <span className="grow">
                 Clean up after merge
                 <span className="muted small block">
-                  {deletesBranch ? "Removes its worktree and branch, and archives the thread." : "Removes its worktree and archives the thread. The branch stays."}
+                  {deletesBranch ? "Removes the worktree and branch, and archives the thread." : "Removes the worktree and archives the thread. The branch stays."}
                 </span>
               </span>
             </label>
-            <details className="options">
-              <summary>Options</summary>
+            <details>
+              <summary className="line-btn">
+                <Icon name="chevron" />
+                Options
+              </summary>
               <label className="check">
                 <input type="checkbox" checked={separate} onChange={(e) => setSeparate(e.target.checked)} />
-                <span>
+                <span className="grow">
                   Keep the thread's own commits
                   <span className="muted small block">Adds a merge commit instead of one combined commit.</span>
                 </span>
@@ -256,20 +290,19 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
             </details>
           </>
         )}
-        <p className="muted small" role="status">
-          {merging ? "Merging…" : !pre ? "Checking that it can merge…" : failed.length === 0 && `Ready. No conflicts with ${t.baseBranch}.`}
-        </p>
         <div className="row">
-          {failed.length > 0 ? (
-            <button type="button" className={isConflict(failed) ? "btn btn-secondary" : "btn"} onClick={() => startMerge(t.id)}>
+          {conflict ? (
+            <AskToFix thread={t} files={[]} />
+          ) : failed.length > 0 ? (
+            <button type="button" className="btn" onClick={() => startMerge(t.id)}>
               Check again
             </button>
           ) : (
             <button type="submit" className="btn" disabled={!ready}>
-              Merge
+              {tidy ? "Merge and clean up" : "Merge"}
             </button>
           )}
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-quiet" onClick={onClose}>
             Cancel
           </button>
         </div>
@@ -282,47 +315,32 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
 /** Conflicts alone are something the agent can sort out; the rest is up to the user. */
 const isConflict = (checks: readonly MergeCheck[]) => checks.length === 1 && !!checks[0]?.label.startsWith("No conflicts");
 
-/** What stands in the way, in the host's words, which say what to do about it. */
-function Failed({ thread, checks }: { thread: Thread; checks: readonly MergeCheck[] }) {
-  return (
-    <>
-      <ul className="failed-checks" aria-label="Before you can merge">
-        {checks.map((c) => (
-          <li key={c.label}>{c.detail ?? c.label}</li>
-        ))}
-      </ul>
-      {isConflict(checks) && <ResolveConflicts thread={thread} files={[]} />}
-    </>
-  );
-}
+const ConflictHelp = ({ thread: t }: { thread: Thread }) => (
+  <p>Codex can bring {t.baseBranch} into this thread and sort the conflicts out.</p>
+);
 
 /** Hands a conflict to the agent: it writes the message, and the user reads it and sends it. */
-function ResolveConflicts({ thread: t, files }: { thread: Thread; files: readonly string[] }) {
+function AskToFix({ thread: t, files }: { thread: Thread; files: readonly string[] }) {
   const go = useStore((s) => s.go);
   const setDraft = useStore((s) => s.setDraft);
   return (
-    <div className="stack">
-      <p className="muted">Nothing was merged. Codex can bring {t.baseBranch} into this thread and sort the conflicts out.</p>
-      <div className="row">
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            const box = threadBox(t.id);
-            const typed = useStore.getState().drafts[box];
-            const ask = `Merge ${t.baseBranch} into this branch and resolve the conflicts${files.length ? ` in ${files.join(", ")}` : ""}.`;
-            setDraft(box, typed ? `${typed}\n${ask}` : ask);
-            go(back(useStore.getState().screen));
-          }}
-        >
-          Ask Codex to fix it
-        </button>
-      </div>
-    </div>
+    <button
+      type="button"
+      className="btn"
+      onClick={() => {
+        const box = threadBox(t.id);
+        const typed = useStore.getState().drafts[box];
+        const ask = `Merge ${t.baseBranch} into this branch and resolve the conflicts${files.length ? ` in ${files.join(", ")}` : ""}.`;
+        setDraft(box, typed ? `${typed}\n${ask}` : ask);
+        go(back(useStore.getState().screen));
+      }}
+    >
+      Ask Codex to fix it
+    </button>
   );
 }
 
-function Merged({ thread: t }: { thread: Thread }) {
+function Merged({ thread: t, children }: { thread: Thread; children: ReactNode }) {
   const result = useStore((s) => s.mergeResults[t.id]);
   const note = useRef<HTMLElement>(null);
   // The sheet that asked for the merge is gone, and the keyboard with it.
@@ -331,37 +349,46 @@ function Merged({ thread: t }: { thread: Thread }) {
   }, []);
   if (!t.merged) return null;
   const tidied = result?.ok
-    ? [result.worktreeRemoved && "removed the worktree", result.branchDeleted && "deleted the branch", result.archived && "archived the thread"].filter(Boolean)
+    ? [result.worktreeRemoved && "removed the worktree", result.branchDeleted && "deleted the branch", result.archived && "archived the thread"].filter((x) => x !== false)
     : [];
   return (
-    <section className="merged" role="status" ref={note} tabIndex={-1}>
-      <Icon name="check" />
-      <span>
-        Merged into {t.merged.into} as <code>{t.merged.commit.slice(0, 7)}</code>.
-        {tidied.length > 0 && ` Also ${tidied.join(", ").replace(/, ([^,]*)$/, " and $1")}.`}
-      </span>
-    </section>
+    <div className="pad">
+      <section className="card merged" role="status" ref={note} tabIndex={-1}>
+        <div className="card-head">
+          <Icon name="check" />
+          <p className="grow">
+            Merged into {t.merged.into} as <code>{t.merged.commit.slice(0, 7)}</code>.{tidied.length > 0 && ` Also ${listed(tidied)}.`}
+          </p>
+        </div>
+        {children}
+      </section>
+    </div>
   );
 }
 
 function MergeFailed({ thread, message, conflicts }: { thread: Thread; message: string; conflicts: readonly string[] }) {
   return (
-    <section className="stopped" role="alert">
-      <strong>{message}</strong>
-      {conflicts.length > 0 ? (
-        <>
-          <ul className="failed-checks">
-            {conflicts.map((f) => (
-              <li key={f}>
-                <code>{f}</code>
-              </li>
-            ))}
-          </ul>
-          <ResolveConflicts thread={thread} files={conflicts} />
-        </>
-      ) : (
-        <p className="muted">Nothing was merged; {thread.baseBranch} is as it was.</p>
-      )}
-    </section>
+    <div className="pad">
+      <section className="card" role="alert">
+        <div className="card-head problem">
+          <Icon name="alert" />
+          <strong className="grow">{message}</strong>
+        </div>
+        <p>Nothing was merged. {thread.baseBranch} is as it was.</p>
+        {conflicts.length > 0 && (
+          <>
+            <ul className="small">
+              {conflicts.map((f) => (
+                <li key={f}>{f}</li>
+              ))}
+            </ul>
+            <ConflictHelp thread={thread} />
+            <div className="row">
+              <AskToFix thread={thread} files={conflicts} />
+            </div>
+          </>
+        )}
+      </section>
+    </div>
   );
 }

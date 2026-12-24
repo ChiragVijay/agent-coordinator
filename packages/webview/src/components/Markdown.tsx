@@ -54,7 +54,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="md">
       {parse(text).map((b, i) => {
-        if (b.kind === "pre") return <pre key={i}>{b.lines.join("\n")}</pre>;
+        if (b.kind === "pre") return <pre key={i} className="well">{b.lines.join("\n")}</pre>;
         if (b.kind === "ul" || b.kind === "ol") {
           const List = b.kind;
           return (
@@ -67,10 +67,11 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
             </List>
           );
         }
+        const Text = b.kind === "h" ? "strong" : "p";
         return (
-          <p key={i} className={b.kind === "h" ? "md-h" : undefined}>
+          <Text key={i}>
             <Inline text={b.lines.join("\n")} />
-          </p>
+          </Text>
         );
       })}
     </div>

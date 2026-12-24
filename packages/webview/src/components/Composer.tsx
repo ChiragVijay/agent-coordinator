@@ -80,7 +80,7 @@ export function Composer({
               focusComposer();
             }}
           >
-            <Icon name="stop" size={12} />
+            <Icon name="stop" />
             Stop
           </button>
         ) : (

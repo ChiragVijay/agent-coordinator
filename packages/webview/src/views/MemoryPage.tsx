@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { diffLines, duplicateHeadings, type MemoryProposal, type MemorySectionView } from "@agent-coordinator/core";
 import { Ago } from "../components/Ago";
+import { DiffLine } from "../components/DiffLine";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
 import { NoRepo } from "../components/notices";
@@ -33,23 +34,9 @@ export function MemoryPage({ show }: { show: string | undefined }) {
 
   return (
     <div className="scroll pad memory" ref={page}>
-      <header className="memory-head">
-        <div className="grow">
-          <h1>Project memory</h1>
-          <p className="muted small">
-            Every chat and thread starts with this. {app.project.storageMode === "repo" ? "Kept in the repo, in .coordinator/." : "Private to this computer."}
-          </p>
-        </div>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="Open memory.md in the editor"
-          title="Open memory.md in the editor"
-          onClick={() => send({ type: "openMemoryFile" })}
-        >
-          <Icon name="file" />
-        </button>
-      </header>
+      <p className="muted small">
+        Every chat and thread starts with this. {app.project.storageMode === "repo" ? "Kept in the repo, in .coordinator/." : "Private to this computer."}
+      </p>
 
       {memory.proposals.map((p) => (
         <Proposal key={p.id} proposal={p} current={memory.sections.find((s) => s.heading === p.heading)?.body ?? ""} />
@@ -68,16 +55,18 @@ export function MemoryPage({ show }: { show: string | undefined }) {
         }}
       >
         <input
-          className="text-input grow"
+          className="input grow"
           placeholder="Add a section, e.g. Risks"
           aria-label="New section heading"
           maxLength={80}
           value={adding}
           onChange={(e) => setAdding(e.target.value)}
         />
-        <button type="submit" className="btn btn-secondary" disabled={!adding.trim()}>
-          Add
-        </button>
+        {adding.trim() && (
+          <button type="submit" className="btn btn-secondary">
+            Add
+          </button>
+        )}
       </form>
     </div>
   );
@@ -108,30 +97,31 @@ function Section({ section: s, duplicated }: { section: MemorySectionView; dupli
     wasEditing.current = editing;
   }, [editing]);
   return (
-    <section className="mem-section" data-section={s.heading} tabIndex={-1} aria-label={s.heading}>
+    <section data-section={s.heading} tabIndex={-1} aria-label={s.heading}>
       <div className="mem-head">
         <h2 className="grow">{s.heading}</h2>
-        {s.updatedAt && s.body.trim() && (
-          <span className="muted small">
-            {s.updatedBy === "user" ? "you" : "coordinator"} <Ago ts={s.updatedAt} />
-          </span>
-        )}
         {!editing && !duplicated && (
           <button type="button" ref={edit} className="icon-btn" aria-label={`Edit ${s.heading}`} title="Edit" onClick={() => setDraft(box, s.body)}>
-            <Icon name="edit" size={12} />
+            <Icon name="edit" />
           </button>
         )}
       </div>
+      {/* What the user wrote needs no note. What the coordinator wrote does. */}
+      {s.updatedAt && s.updatedBy === "coordinator" && s.body.trim() && (
+        <p className="muted small">
+          Written by the coordinator <Ago ts={s.updatedAt} inWords />
+        </p>
+      )}
       {editing ? (
         <form
-          className="stack-tight"
+          className="stack"
           onSubmit={(e) => {
             e.preventDefault();
             save();
           }}
         >
           <textarea
-            className="text-input"
+            className="input"
             ref={input}
             rows={Math.max(3, draft.split("\n").length + 1)}
             value={draft}
@@ -146,7 +136,7 @@ function Section({ section: s, duplicated }: { section: MemorySectionView; dupli
             <button type="submit" className="btn" title="Ctrl+Enter or ⌘Enter" disabled={saving}>
               Save
             </button>
-            <button type="button" className="btn btn-ghost" onClick={() => clearBox(box)}>
+            <button type="button" className="btn btn-quiet" onClick={() => clearBox(box)}>
               Cancel
             </button>
           </div>
@@ -176,27 +166,24 @@ function Proposal({ proposal: p, current }: { proposal: MemoryProposal; current:
     send({ type, id: p.id });
   };
   return (
-    <section className="suggestion" aria-label={`Suggested change to ${p.heading}`} data-section={p.heading} tabIndex={-1}>
-      <div className="suggestion-head">
-        <span className="muted small">The coordinator suggests a change to</span>
-        <strong>{p.heading}</strong>
-      </div>
+    <section className="card" aria-label={`Suggested change to ${p.heading}`} data-section={p.heading} tabIndex={-1}>
+      <p>
+        The coordinator suggests a change to <strong>{p.heading}</strong>
+      </p>
       {p.reason && <p className="muted small">{p.reason}</p>}
-      <div className="diff mono framed">
+      <div className="memory-diff">
         {lines.map((l, i) => (
-          <div key={i} className={`diff-${l.kind}`}>
-            <span className="diff-sign" role="img" aria-label={l.kind === "add" ? "added" : "removed"}>
-              {l.kind === "add" ? "+" : "−"}
-            </span>
-            <span className="diff-text">{l.text}</span>
-          </div>
+          <DiffLine key={i} op={l.kind === "add" ? "+" : "-"}>
+            {/* Memory is text, not code: a list item looks like one. */}
+            {l.text.replace(/^(\s*)[-*+] /, "$1• ")}
+          </DiffLine>
         ))}
       </div>
       <div className="row">
-        <button type="button" className="btn" disabled={answering} onClick={() => reply("acceptProposal")}>
+        <button type="button" className="btn btn-secondary" disabled={answering} onClick={() => reply("acceptProposal")}>
           Accept
         </button>
-        <button type="button" className="btn btn-ghost" disabled={answering} onClick={() => reply("dismissProposal")}>
+        <button type="button" className="btn btn-quiet" disabled={answering} onClick={() => reply("dismissProposal")}>
           Dismiss
         </button>
       </div>

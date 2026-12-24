@@ -10,7 +10,7 @@ export function ErrorBar() {
     <div className="error-bar" role="alert">
       <span className="grow">{error}</span>
       <button type="button" className="icon-btn" aria-label="Dismiss" onClick={dismiss}>
-        <Icon name="close" size={12} />
+        <Icon name="close" />
       </button>
     </div>
   );

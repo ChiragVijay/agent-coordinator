@@ -1,45 +1,32 @@
-import type { ThreadStatus } from "@agent-coordinator/core";
-
 const ARCS = [
   "M17.899 6.304A8.2 8.2 0 0 1 17.899 17.696",
   "M13.984 19.956A8.2 8.2 0 0 1 4.118 14.260",
   "M4.118 9.740A8.2 8.2 0 0 1 13.984 4.044",
 ];
 
+/** What a thread's ring says. "needs-you" is the one sign, everywhere, that something waits for the user. */
+export type Mark = "running" | "needs-you" | "idle" | "archived";
+
 /**
- * The thread status ring from the logo: spinning blue while running, one amber arc that
- * pulses when it needs you, quiet grey when idle, an empty core when archived.
+ * The ring from the logo: spinning blue while there is work in progress, amber when it needs
+ * you, grey when idle, an empty core when archived.
  */
-export function Ring({ status, size = 16 }: { status: ThreadStatus; size?: number }) {
-  const look = LOOKS[status];
+export function Ring({ mark, size = 16 }: { mark: Mark; size?: number }) {
+  const look = LOOKS[mark];
   return (
-    <svg
-      className={`ring ring-${status}`}
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      role="img"
-      aria-label={LABELS[status]}
-    >
+    <svg className={`ring ring-${mark}`} width={size} height={size} viewBox="0 0 24 24" role="img" aria-label={look.label}>
       {ARCS.map((d, i) => (
         <path key={d} d={d} fill="none" stroke={look.arcs[i]} strokeWidth="2.6" strokeLinecap="round" />
       ))}
-      <circle cx="12" cy="12" r="3.2" fill={look.core} stroke={look.coreStroke} strokeWidth="1.4" />
+      <circle cx="12" cy="12" r="3.4" fill={look.core} stroke={look.core === "none" ? QUIET : "none"} strokeWidth="1.6" />
     </svg>
   );
 }
 
-const mute = "var(--ac-line-2)";
-const LOOKS: Record<ThreadStatus, { arcs: [string, string, string]; core: string; coreStroke: string }> = {
-  running: { arcs: ["var(--ac-run)", "var(--ac-run)", "var(--ac-run)"], core: "var(--ac-run)", coreStroke: "none" },
-  "awaiting-approval": { arcs: ["var(--ac-wait)", mute, mute], core: "var(--ac-wait)", coreStroke: "none" },
-  idle: { arcs: [mute, mute, mute], core: "var(--ac-muted)", coreStroke: "none" },
-  archived: { arcs: [mute, mute, mute], core: "none", coreStroke: mute },
-};
-
-const LABELS: Record<ThreadStatus, string> = {
-  running: "Running",
-  "awaiting-approval": "Needs approval",
-  idle: "Idle",
-  archived: "Archived",
+const QUIET = "color-mix(in srgb, var(--fg) 30%, transparent)";
+const LOOKS: Record<Mark, { label: string; arcs: [string, string, string]; core: string }> = {
+  running: { label: "Working", arcs: ["var(--run)", "var(--run)", "var(--run)"], core: "var(--run)" },
+  "needs-you": { label: "Needs you", arcs: ["var(--needs-you)", QUIET, QUIET], core: "var(--needs-you)" },
+  idle: { label: "Idle", arcs: [QUIET, QUIET, QUIET], core: "var(--muted)" },
+  archived: { label: "Archived", arcs: [QUIET, QUIET, QUIET], core: "none" },
 };

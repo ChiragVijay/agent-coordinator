@@ -1,12 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { agentLabel, count, type Thread, type ThreadEvent } from "@agent-coordinator/core";
 import { Ago } from "../components/Ago";
+import { UserMessage } from "../components/Clamp";
 import { unwrapped } from "../components/command";
 import { focusComposer } from "../components/Composer";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
-import { Activity } from "../components/notices";
+import { Activity, Problem } from "../components/notices";
 import { FilePath } from "../components/FilePath";
+import { Ring } from "../components/Ring";
 import { DiffCount } from "../components/ThreadRow";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
@@ -147,14 +149,13 @@ const Steps = memo(
     const failed = steps.filter((s) => s.payload.status === "failed").length;
 
     return (
-      <div className="steps">
-        <button type="button" className="disclosure" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <Icon name="chevron" size={12} />
-          <span className="grow">
+      <div>
+        <button type="button" className="line-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Icon name="chevron" />
+          <span>
             {summary.charAt(0).toUpperCase() + summary.slice(1)}
-            {failed > 0 && <span className="del">{`, ${failed} failed`}</span>}
+            {failed > 0 && <span className="failed">{`, ${failed} failed`}</span>} {files.size > 0 && <DiffCount added={added} removed={removed} />}
           </span>
-          {files.size > 0 && <DiffCount added={added} removed={removed} />}
         </button>
         {open && (
           <ul className="step-list">
@@ -163,18 +164,18 @@ const Steps = memo(
                 {s.type === "tool-call" ? (
                   <>
                     <div className="step-line">
-                      <Icon name={s.payload.tool === "command" ? "terminal" : "sparkle"} size={12} />
-                      <code className="grow" title={s.payload.title}>
+                      <Icon name={s.payload.tool === "command" ? "terminal" : "tool"} />
+                      <code className="cut grow" title={s.payload.title}>
                         {unwrapped(s.payload.title)}
                       </code>
                       <StepStatus status={s.payload.status} exitCode={s.payload.exitCode} />
                     </div>
-                    {s.payload.output && <pre className="output">{s.payload.output}</pre>}
+                    {s.payload.output && <pre className="well">{s.payload.output}</pre>}
                   </>
                 ) : (
                   s.payload.files.map((f) => (
                     <div key={f.path} className="step-line">
-                      <Icon name="file" size={12} />
+                      <Icon name="file" />
                       <FilePath path={f.path} />
                       {s.payload.status === "completed" ? (
                         <DiffCount added={f.added} removed={f.removed} />
@@ -197,7 +198,7 @@ const Steps = memo(
 
 function StepStatus({ status, exitCode }: { status: string; exitCode: number | null }) {
   if (status === "completed") return null;
-  return <span className={status === "failed" ? "del small" : "muted small"}>{exitCode ? `${status}, exit ${exitCode}` : status}</span>;
+  return <span className={status === "failed" ? "failed" : "muted"}>{exitCode ? `${status}, exit ${exitCode}` : status}</span>;
 }
 
 /** A command or edit the agent may not do on its own. Nothing happens until the user answers. */
@@ -232,7 +233,7 @@ function ApprovalCard({
   return (
     <section
       ref={card}
-      className="approval"
+      className="card approval"
       aria-label="Approval needed"
       tabIndex={-1}
       data-autofocus=""
@@ -240,8 +241,11 @@ function ApprovalCard({
         if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) allow();
       }}
     >
-      <strong>{command ? "Run this command?" : "Allow this change?"}</strong>
-      <code className="approval-cmd">{e.payload.title}</code>
+      <div className="card-head">
+        <Ring mark="needs-you" />
+        <strong>{command ? "Run this command?" : "Allow this change?"}</strong>
+      </div>
+      <code className="well">{e.payload.title}</code>
       {e.payload.reason && <p className="muted">{e.payload.reason}</p>}
       {!elsewhere && (
         <>
@@ -288,9 +292,8 @@ const ErrorCard = memo(function ErrorCard({
 }) {
   const [restarting, restart] = usePending(latest);
   return (
-    <section className="stopped" aria-label="Problem">
-      <strong>{e.payload.message}</strong>
-      {e.payload.detail && <code className="approval-cmd">{e.payload.detail}</code>}
+    <Problem title={e.payload.message}>
+      {e.payload.detail && <code className="well">{e.payload.detail}</code>}
       {latest && (
         <div className="row">
           {canRestart && (
@@ -306,17 +309,17 @@ const ErrorCard = memo(function ErrorCard({
               Restart Codex
             </button>
           )}
-          <button type="button" className="btn btn-ghost" onClick={() => send({ type: "openLogs" })}>
+          <button type="button" className="btn btn-quiet" onClick={() => send({ type: "openLogs" })}>
             Open logs
           </button>
         </div>
       )}
-    </section>
+    </Problem>
   );
 });
 
 const EventRow = memo(function EventRow({ event: e, agent, fresh }: { event: ThreadEvent; agent: string; fresh: boolean }) {
-  if (e.type === "user-message") return <div className="msg msg-user">{e.payload.text}</div>;
+  if (e.type === "user-message") return <UserMessage text={e.payload.text} />;
   if (e.type === "agent-message") {
     return (
       <div className="reply">
@@ -328,9 +331,8 @@ const EventRow = memo(function EventRow({ event: e, agent, fresh }: { event: Thr
     const { status, error } = e.payload;
     const label = status === "completed" ? "Done" : status === "interrupted" ? "Stopped" : "Failed";
     return (
-      <p className={status === "failed" ? "turn-end failed" : "turn-end"}>
-        <span>{error ? `${label}: ${error}` : label}</span>
-        <Ago ts={e.ts} />
+      <p className="event">
+        <span className={status === "failed" ? "failed" : undefined}>{error ? `${label}: ${error}` : label}</span> <Ago ts={e.ts} inWords />
       </p>
     );
   }
@@ -347,13 +349,13 @@ function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null 
     case "status-changed":
       return { idle: "Restored.", archived: "Archived.", running: null, "awaiting-approval": null }[e.payload.status];
     case "worktree-removed": {
-      if (e.payload.discarded) return `Discarded: its folder${e.payload.branchDeleted ? " and branch were" : " was"} deleted.`;
-      return e.payload.branchDeleted ? "Its folder and branch were removed." : "Its folder was removed; the branch is kept.";
+      if (e.payload.discarded) return `Discarded: its worktree${e.payload.branchDeleted ? " and branch were" : " was"} deleted.`;
+      return e.payload.branchDeleted ? "Its worktree and branch were removed." : "Its worktree was removed. The branch is kept.";
     }
     case "worktree-kept":
       return e.payload.reason;
     case "worktree-restored":
-      return "Its folder was created again from the branch.";
+      return "Its worktree was created again from the branch.";
     case "session-started":
       return fresh ? `${agent} started over here and does not remember the messages above.` : null;
     case "merged":

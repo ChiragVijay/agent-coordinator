@@ -1,6 +1,8 @@
 import { Component, type ReactNode, useEffect, useRef } from "react";
 import { ErrorBar } from "./components/ErrorBar";
-import { Icon, type IconName } from "./components/Icon";
+import { focusComposer } from "./components/Composer";
+import { Icon } from "./components/Icon";
+import { send } from "./host";
 import type { Screen } from "./screen";
 import { useStore } from "./store";
 import { ChatView } from "./views/ChatView";
@@ -11,11 +13,11 @@ import { ReviewView } from "./views/ReviewView";
 import { ThreadList } from "./views/ThreadList";
 import { ThreadView } from "./views/ThreadView";
 
-const TABS: { at: "chat" | "threads" | "memory"; label: string; icon: IconName; also?: Screen["at"][] }[] = [
-  { at: "chat", label: "Chat", icon: "chat" },
-  { at: "threads", label: "Threads", icon: "list", also: ["new-thread", "cleanup"] },
-  { at: "memory", label: "Memory", icon: "book" },
-];
+const TABS = [
+  { at: "chat", label: "Chat" },
+  { at: "threads", label: "Threads" },
+  { at: "memory", label: "Memory" },
+] as const;
 
 export function App() {
   const ready = useStore((s) => s.app !== null);
@@ -23,7 +25,8 @@ export function App() {
   const busy = useStore((s) => s.busy);
   const go = useStore((s) => s.go);
   const main = useRef<HTMLElement>(null);
-  const inThread = screen.at === "thread" || screen.at === "review";
+  // Every other page has its own bar, with the way back.
+  const isTab = TABS.some((t) => t.at === screen.at);
   const key = "id" in screen ? `${screen.at} ${screen.id}` : screen.at;
 
   // The control that opened this screen is often gone with the last one, and the keyboard with
@@ -42,20 +45,15 @@ export function App() {
           <span className="sr-only">{busy}</span>
         </div>
       )}
-      {!inThread && (
+      {isTab && (
         <nav className="tabs" aria-label="Sections">
           {TABS.map((t) => (
-            <button
-              key={t.at}
-              type="button"
-              className="tab"
-              aria-current={screen.at === t.at || t.also?.includes(screen.at) ? "page" : undefined}
-              onClick={() => go({ at: t.at })}
-            >
-              <Icon name={t.icon} />
+            <button key={t.at} type="button" className="tab" aria-current={screen.at === t.at ? "page" : undefined} onClick={() => go({ at: t.at })}>
               {t.label}
             </button>
           ))}
+          {screen.at === "chat" && <NewChat />}
+          {screen.at === "memory" && <OpenMemoryFile />}
         </nav>
       )}
       <main className="page" ref={main} tabIndex={-1}>
@@ -63,6 +61,35 @@ export function App() {
       </main>
       <ErrorBar />
     </div>
+  );
+}
+
+/** Starts the conversation over. Only there once there is one, and not in the middle of an answer. */
+function NewChat() {
+  const ready = useStore((s) => {
+    const { chat, repo } = s.app ?? {};
+    return !!repo?.ok && !chat?.running && !chat?.elsewhere && s.chat.events.some((e) => e.type === "user-message" || e.type === "agent-message");
+  });
+  if (!ready) return null;
+  const start = () => {
+    send({ type: "newChat" });
+    focusComposer();
+  };
+  return (
+    <button type="button" className="icon-btn" aria-label="New chat" title="New chat. Memory and threads stay." onClick={start}>
+      <Icon name="compose" />
+    </button>
+  );
+}
+
+function OpenMemoryFile() {
+  const open = useStore((s) => !!s.app?.project);
+  if (!open) return null;
+  const label = "Open memory.md in the editor";
+  return (
+    <button type="button" className="icon-btn" aria-label={label} title={label} onClick={() => send({ type: "openMemoryFile" })}>
+      <Icon name="open" />
+    </button>
   );
 }
 
@@ -94,8 +121,8 @@ class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   override render() {
     if (!this.state.failed) return this.props.children;
     return (
-      <section className="empty">
-        <h1>This page ran into a problem</h1>
+      <section className="pad stack">
+        <h1 className="title">This page ran into a problem</h1>
         <p className="muted">Your threads and memory are safe.</p>
         <div className="row">
           <button type="button" className="btn" onClick={() => this.setState({ failed: false })}>
