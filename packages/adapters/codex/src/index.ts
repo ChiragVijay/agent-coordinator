@@ -4,12 +4,6 @@ import { commandSpec, hostPlatform, type Platform } from "./command";
 import { detectCodex, resolveCodex } from "./detect";
 import { CodexSession } from "./session";
 
-export { commandSpec, findOnPath, killTree, runCommand, type CommandSpec, type Platform } from "./command";
-export { detectCodex, INSTALL_COMMAND, LOGIN_COMMAND, resolveCodex } from "./detect";
-export { itemEvent, usage } from "./map";
-export { JsonRpcConnection, RpcError } from "./rpc";
-export { APPROVAL_POLICY, CLIENT_NAME, CodexSession, SANDBOX } from "./session";
-
 export interface CodexAdapterOptions {
   /** The `agentCoordinator.codex.path` setting, read each time so changes apply without a reload. */
   override(): string | null;

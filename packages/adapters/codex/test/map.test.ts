@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { before, itemEvent, usage } from "../src/map";
+import { before, itemEvent, script, usage } from "../src/map";
 
 const t = (n: number) => ({ totalTokens: n, inputTokens: n, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 });
 
@@ -28,4 +28,21 @@ describe("Codex file changes", () => {
     );
     expect(e?.type === "file-change" && e.payload.files).toEqual([{ path: "README.md", kind: "add", added: 5, removed: 0 }]);
   });
+});
+
+describe("Codex commands", () => {
+  // Quoting as Codex 0.180 reports it, checked against the real one.
+  it.each([
+    ["/bin/bash -lc 'pnpm test && echo hi'", "pnpm test && echo hi"],
+    [`/bin/zsh -lc "rm -f 'a b'"`, "rm -f 'a b'"],
+    [`bash -c "echo \\"\\$HOME\\" \\\\n"`, `echo "$HOME" \\n`],
+    ["/bin/bash -lc ls", "ls"],
+    ["/bin/bash -lc 'rm -f a\nrm -f b'", "rm -f a\nrm -f b"],
+    [`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'Get-ChildItem'`, "Get-ChildItem"],
+    // Anything else stays as it came.
+    ["git status --short", "git status --short"],
+    ["/bin/bash -lc 'ls' extra", "/bin/bash -lc 'ls' extra"],
+    ["/bin/bash -lc 'open", "/bin/bash -lc 'open"],
+    ["python -c 'print(1)'", "python -c 'print(1)'"],
+  ])("shows %s as %s", (line, shown) => expect(script(line)).toBe(shown));
 });

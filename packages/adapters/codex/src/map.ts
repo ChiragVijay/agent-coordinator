@@ -23,6 +23,7 @@ export interface CodexItem {
   server?: string;
   tool?: string;
   query?: string;
+  error?: { message?: string } | null;
 }
 
 export interface CodexTokens {
@@ -64,7 +65,7 @@ export function itemEvent(item: CodexItem, cwd: string): AgentEvent | null {
         payload: {
           itemId: item.id,
           tool: "command",
-          title: item.command ?? "command",
+          title: item.command ? script(item.command) : "command",
           status: stepStatus(item.status),
           exitCode: typeof item.exitCode === "number" ? item.exitCode : null,
           output: tail(item.aggregatedOutput ?? ""),
@@ -85,7 +86,7 @@ export function itemEvent(item: CodexItem, cwd: string): AgentEvent | null {
           title: [item.server, item.tool].filter(Boolean).join(" · ") || "tool",
           status: stepStatus(item.status),
           exitCode: null,
-          output: "",
+          output: tail(item.error?.message ?? ""),
           durationMs: typeof item.durationMs === "number" ? item.durationMs : null,
         },
       };
@@ -111,7 +112,7 @@ export function itemEvent(item: CodexItem, cwd: string): AgentEvent | null {
 export function itemActivity(item: CodexItem): string | null {
   switch (item.type) {
     case "commandExecution":
-      return `Running ${item.command ?? "a command"}`;
+      return `Running ${item.command ? script(item.command) : "a command"}`;
     case "fileChange":
       return "Editing files";
     case "reasoning":
@@ -122,9 +123,55 @@ export function itemActivity(item: CodexItem): string | null {
       return "Searching the web";
     case "agentMessage":
       return "Writing";
+    case "contextCompaction":
+      return "Shortening the conversation to make room";
     default:
       return null;
   }
+}
+
+/**
+ * The command as a person would type it. Codex runs every command through the user's shell and
+ * reports the whole line, quoted (`/bin/bash -lc 'pnpm test'`); this takes the wrapper off and
+ * leaves anything it does not recognise as it came.
+ */
+export function script(command: string): string {
+  const words = shellWords(command);
+  if (words?.length !== 3 || !words[2]) return command;
+  const shell = /(?:^|[\\/])(?:ba|z|da)?sh(?:\.exe)?$/i.test(words[0] ?? "") && /^-l?c$/.test(words[1] ?? "");
+  const powershell = /(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(words[0] ?? "") && /^-c(?:ommand)?$/i.test(words[1] ?? "");
+  return shell || powershell ? words[2] : command;
+}
+
+/** Splits a line quoted for a POSIX shell into its words, or null when a quote is left open. */
+function shellWords(line: string): string[] | null {
+  const words: string[] = [];
+  let word: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i] as string;
+    if (c === "'") {
+      const end = line.indexOf("'", i + 1);
+      if (end < 0) return null;
+      word = (word ?? "") + line.slice(i + 1, end);
+      i = end;
+    } else if (c === '"') {
+      word ??= "";
+      for (i++; line[i] !== '"'; i++) {
+        if (i >= line.length) return null;
+        if (line[i] === "\\" && /[$`"\\]/.test(line[i + 1] ?? "")) i++;
+        word += line[i];
+      }
+    } else if (c === "\\" && i + 1 < line.length) {
+      word = (word ?? "") + line[++i];
+    } else if (/\s/.test(c)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else {
+      word = (word ?? "") + c;
+    }
+  }
+  if (word !== null) words.push(word);
+  return words;
 }
 
 function fileStat(change: NonNullable<CodexItem["changes"]>[number], cwd: string): FileStat {
@@ -150,6 +197,15 @@ export function relative(cwd: string, file: string): string {
   const rel = path.relative(cwd, abs);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return file;
   return rel.split(path.sep).join("/");
+}
+
+/** Folders in a worktree that Codex keeps read-only: git's data and what steers agents. */
+const PROTECTED = new Set([".git", ".codex", ".agents", ".aws"]);
+
+/** True for an edit to the worktree's own files, which needs no question: not outside it, and not a protected folder. */
+export function ordinaryEdit(cwd: string, file: string): boolean {
+  const top = path.relative(path.resolve(cwd), path.resolve(cwd, file)).split(path.sep)[0] ?? "";
+  return insideOnDisk(cwd, file) && !PROTECTED.has(top.toLowerCase());
 }
 
 /** True when `file` resolves inside `cwd`. */

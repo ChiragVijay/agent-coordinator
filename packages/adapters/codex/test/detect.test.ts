@@ -1,10 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { detectCodex, INSTALL_COMMAND, LOGIN_COMMAND } from "../src/detect";
 import { fakeCodex } from "./helpers";
 
-afterEach(() => {
-  delete process.env.FAKE_CODEX_LOGGED_OUT;
-});
+afterEach(() => vi.unstubAllEnvs());
 
 describe("detectCodex", () => {
   it("reads the version and the sign-in", async () => {
@@ -22,10 +20,23 @@ describe("detectCodex", () => {
   });
 
   it("says how to sign in when Codex is signed out", async () => {
-    process.env.FAKE_CODEX_LOGGED_OUT = "1";
+    vi.stubEnv("FAKE_CODEX_LOGGED_OUT", "1");
     const status = await detectCodex({ override: fakeCodex() });
     expect(status.state).toBe("signed-out");
     expect(status.fix).toBe(LOGIN_COMMAND);
+  });
+
+  it("is ready without a sign-in when Codex uses a provider that needs none", async () => {
+    vi.stubEnv("FAKE_CODEX_PROVIDER", "own");
+    const status = await detectCodex({ override: fakeCodex() });
+    expect(status).toMatchObject({ state: "ready", account: null, fix: null });
+  });
+
+  it("passes on what Codex says when its own settings are broken", async () => {
+    vi.stubEnv("FAKE_CODEX_BAD_CONFIG", "1");
+    const status = await detectCodex({ override: fakeCodex() });
+    expect(status).toMatchObject({ state: "error", fix: null });
+    expect(status.message).toContain("Error loading configuration: config.toml:1:7");
   });
 
   it("says how to install Codex when it is not on PATH", async () => {
