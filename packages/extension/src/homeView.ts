@@ -18,8 +18,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
       enableScripts: true,
       localResourceRoots: [webviewRoot],
     };
-    const attachment = this.controller.attach(view.webview);
-    view.onDidDispose(() => attachment.dispose());
+    this.controller.attach(view);
     view.webview.html = this.html(view.webview, webviewRoot);
   }
 

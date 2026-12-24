@@ -62,6 +62,21 @@ describe("Agent Coordinator in VS Code", () => {
     assert.ok(existsSync(path.join(thread.worktreePath!, "README.md")), "the worktree should hold the repository's files");
   });
 
+  it("still starts a thread past the worktree limit", async () => {
+    const ac = await api();
+    const config = vscode.workspace.getConfiguration("agentCoordinator");
+    await config.update("worktrees.maxCount", 1, vscode.ConfigurationTarget.Global);
+    try {
+      await ac.receive({ type: "createThread", name: "One too many", agent: "codex" });
+      const state = await ac.snapshot();
+      assert.equal(state.worktreeUsage?.maxCount, 1);
+      assert.ok(state.worktreeUsage.count > 1, "both worktrees should be there");
+      assert.ok(state.threads.some((t) => t.name === "One too many" && t.worktreePath));
+    } finally {
+      await config.update("worktrees.maxCount", undefined, vscode.ConfigurationTarget.Global);
+    }
+  });
+
   it("saves a memory edit to memory.md and marks it as the user's", async () => {
     const ac = await api();
     await ac.receive({ type: "saveSection", heading: "Goals", body: "- Ship the parser" });

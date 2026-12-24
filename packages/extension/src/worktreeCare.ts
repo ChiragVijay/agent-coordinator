@@ -19,6 +19,7 @@ import type { Host } from "./host";
 
 const GB = 1024 ** 3;
 const HOUR = 60 * 60 * 1000;
+const COUNT_DELAY_MS = 300;
 
 /**
  * Looks after the threads' worktrees in the background: what each has changed, how much disk
@@ -29,7 +30,11 @@ export class WorktreeCare implements vscode.Disposable {
   private readonly stats = new Map<string, DiffStats>();
   private sizes = new Map<string, number>();
   private sizesAt: string | null = null;
+  private warned = false;
   private measureTimer: NodeJS.Timeout | undefined;
+  private readonly unmeasured = new Set<string>();
+  private counting: NodeJS.Timeout | undefined;
+  private readonly stale = new Set<string>();
   private readonly cleanupTimer = setInterval(() => void this.autoCleanup(), HOUR);
 
   constructor(private readonly host: Host) {}
@@ -37,8 +42,9 @@ export class WorktreeCare implements vscode.Disposable {
   /** Forgets the last project's measurements; another one is opening. */
   reset(): void {
     this.stats.clear();
-    this.sizes.clear();
+    this.sizes = new Map();
     this.sizesAt = null;
+    this.warned = false;
   }
 
   /** The change counts shown in the thread list and the diff bar. */
@@ -52,36 +58,50 @@ export class WorktreeCare implements vscode.Disposable {
     else this.stats.delete(threadId);
   }
 
-  /** Recomputes the change counts shown in the thread list and the diff bar. */
-  async refreshStats(ids: string[]): Promise<void> {
-    const threads = this.host.threads();
-    const repo = this.host.repository();
-    if (!threads || !repo) return;
-    for (const id of ids) {
-      if (!threads.has(id)) continue;
-      const t = threads.get(id);
-      try {
-        this.noteChanges(id, t.discarded ? null : await threadDiff(repo.git, repo.root, t));
-      } catch (err) {
-        this.host.log.warn(`could not read changes for ${id}: ${String(err)}`);
-      }
-    }
-    this.host.schedulePush();
+  /** Recounts in a moment. An agent can edit many files in a row, and each count runs git several times. */
+  refreshStats(ids: string[]): void {
+    for (const id of ids) this.stale.add(id);
+    this.counting ??= setTimeout(() => void this.recount(), COUNT_DELAY_MS);
   }
 
-  scheduleMeasure(delay: number): void {
+  private async recount(): Promise<void> {
+    const ids = [...this.stale];
+    this.stale.clear();
+    const threads = this.host.threads();
+    const repo = this.host.repository();
+    if (threads && repo) {
+      for (const id of ids) {
+        if (!threads.has(id)) continue;
+        const t = threads.get(id);
+        try {
+          this.noteChanges(id, t.discarded ? null : await threadDiff(repo.git, repo.root, t));
+        } catch (err) {
+          this.host.log.warn(`could not read changes for ${id}: ${String(err)}`);
+        }
+      }
+      this.host.schedulePush();
+    }
+    this.counting = undefined;
+    if (this.stale.size) this.refreshStats([]);
+  }
+
+  /** Measures these threads' worktrees after a while; the others' sizes are kept. */
+  scheduleMeasure(ids: string[], delay = 0): void {
+    for (const id of ids) this.unmeasured.add(id);
     clearTimeout(this.measureTimer);
     this.measureTimer = setTimeout(() => void this.measure(), delay);
   }
 
-  /** Measures each worktree's size in the background and caches the result. */
+  /** Reads the size of the worktrees that may have changed. It looks at every file, so only those. */
   private async measure(): Promise<void> {
     const threads = this.host.threads();
     if (!threads) return;
     const next = new Map<string, number>();
     for (const t of threads.list()) {
       if (!t.worktreePath || !(await exists(t.worktreePath))) continue;
-      next.set(t.id, await folderSize(t.worktreePath).catch(() => 0));
+      const known = this.unmeasured.has(t.id) ? undefined : this.sizes.get(t.id);
+      next.set(t.id, known ?? (await folderSize(t.worktreePath).catch(() => 0)));
+      this.unmeasured.delete(t.id);
     }
     this.sizes = next;
     this.sizesAt = new Date().toISOString();
@@ -112,6 +132,26 @@ export class WorktreeCare implements vscode.Disposable {
     };
   }
 
+  /**
+   * Tells the user that one more worktree goes past their limit. It only tells: the thread starts
+   * anyway, and they hear about it once, not for each thread after that.
+   */
+  async warnAtLimit(threads: ThreadService): Promise<void> {
+    const u = await this.usage(threads);
+    const full = u.count >= u.maxCount;
+    const large = u.bytes !== null && u.bytes >= u.maxBytes;
+    if (!full && !large) this.warned = false;
+    if ((!full && !large) || this.warned) return;
+    this.warned = true;
+    const choice = await vscode.window.showWarningMessage(
+      full
+        ? `This project now has ${u.count + 1} worktrees; its limit is ${u.maxCount}.`
+        : `This project's worktrees take more than their limit of ${u.maxBytes / GB} GB.`,
+      "Clean up",
+    );
+    if (choice) await vscode.commands.executeCommand("agentCoordinator.cleanUpWorktrees");
+  }
+
   /** With the "idle" policy, removes worktrees of idle threads (never ones with changes). */
   async autoCleanup(): Promise<void> {
     const threads = this.host.threads();
@@ -129,8 +169,7 @@ export class WorktreeCare implements vscode.Disposable {
     }
     if (removed) {
       this.host.log.info(`removed ${removed} idle worktree(s)`);
-      this.scheduleMeasure(0);
-      this.host.schedulePush();
+      this.scheduleMeasure([]);
     }
   }
 
@@ -166,6 +205,7 @@ export class WorktreeCare implements vscode.Disposable {
 
   dispose(): void {
     clearTimeout(this.measureTimer);
+    clearTimeout(this.counting);
     clearInterval(this.cleanupTimer);
   }
 }

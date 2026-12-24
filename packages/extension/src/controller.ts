@@ -7,6 +7,7 @@ import {
   type AgentId,
   type AgentStatus,
   AppState,
+  count,
   type HostMessage,
   type MemoryView,
   nameFromTask,
@@ -20,7 +21,6 @@ import {
   type AgentAdapter,
   AgentRunner,
   copyStore,
-  defaultMergeMessage,
   displayPath,
   exists,
   Git,
@@ -32,14 +32,19 @@ import {
   type Workspace,
 } from "@agent-coordinator/core/node";
 import { CodexAdapter } from "@agent-coordinator/adapter-codex";
+import { Attention } from "./attention";
 import { openFileDiff } from "./diffView";
 import type { Host } from "./host";
+import { LiveStream } from "./liveStream";
 import { OtherWindows, runningElsewhere } from "./otherWindows";
 import { WorktreeCare } from "./worktreeCare";
 
 const EMPTY_MEMORY: MemoryView = { preamble: "", sections: [], proposals: [] };
 /** The note on a turn whose agent was stopped because the project was opened again. */
 const RELOAD_REASON = "The agent was stopped when the project was reloaded.";
+
+/** Events that only add a step to a thread's log. */
+const STEPS: ReadonlySet<ThreadEvent["type"]> = new Set(["agent-message", "tool-call", "file-change"]);
 
 /** Webview messages that change one thread (and may touch git). */
 type ThreadAction = Extract<
@@ -63,7 +68,14 @@ export class Controller implements vscode.Disposable {
   /** What the open project was opened from, to tell a refresh from a different project. */
   private wsKey: string | null = null;
   private repo: RepoState = { ok: false, reason: "Open a folder to start." };
-  private views = new Set<vscode.Webview>();
+  /** The sidebar, once VS Code has shown it. */
+  private view: vscode.WebviewView | null = null;
+  /** Its page is loaded and listening. VS Code drops the page while the sidebar is hidden. */
+  private viewReady = false;
+  /** What to show the user as soon as the page is there. */
+  private waiting: HostMessage[] = [];
+  /** The state the page has, to send it only when it changed. */
+  private sentState = "";
   private watcher: vscode.FileSystemWatcher | undefined;
   private readonly disposables: vscode.Disposable[] = [];
   private pushTimer: NodeJS.Timeout | undefined;
@@ -79,6 +91,12 @@ export class Controller implements vscode.Disposable {
   private readonly postListeners = new Set<(m: HostMessage) => void>();
   private readonly worktrees: WorktreeCare;
   private readonly others: OtherWindows;
+  private readonly live = new LiveStream((m) => this.post(m));
+  private readonly attention = new Attention(
+    (id) => (this.ws?.threads?.has(id) ? this.ws.threads.get(id) : null),
+    () => vscode.window.state.focused && this.view?.visible === true,
+    (id) => void this.reveal({ type: "openThread", id }),
+  );
   /** This window's id in turn leases. Every window on a repository shares its project. */
   private readonly windowId = randomUUID();
 
@@ -99,8 +117,8 @@ export class Controller implements vscode.Disposable {
       host,
       async () => void (await this.loading),
       (ids) => {
-        void this.worktrees.refreshStats(ids);
-        this.worktrees.scheduleMeasure(5000);
+        this.worktrees.refreshStats(ids);
+        this.worktrees.scheduleMeasure(ids, 5000);
       },
     );
     const version = String((context.extension.packageJSON as { version?: unknown }).version ?? "0.0.0");
@@ -240,13 +258,14 @@ export class Controller implements vscode.Disposable {
       const threads = this.ws.threads;
       this.runner = new AgentRunner(threads, (agent) => this.adapterFor(agent), {
         changed: (id, events) => this.onAgentEvents(id, events),
-        delta: (threadId, itemId, text) => this.post({ type: "delta", threadId, itemId, text }),
-        activity: (threadId, text) => this.post({ type: "activity", threadId, text }),
+        delta: (threadId, itemId, text) => this.live.delta(threadId, itemId, text),
+        activity: (threadId, text) => this.live.activity(threadId, text),
         failed: (_id, err) => this.notifyError(err),
       });
       // Background work: none of it holds up the first render.
-      void this.worktrees.refreshStats(threads.list().map((t) => t.id));
-      this.worktrees.scheduleMeasure(0);
+      const all = threads.list().map((t) => t.id);
+      this.worktrees.refreshStats(all);
+      this.worktrees.scheduleMeasure(all);
       void this.worktrees.autoCleanup();
       this.others.schedule(0);
     }
@@ -288,12 +307,14 @@ export class Controller implements vscode.Disposable {
   }
 
   private onAgentEvents(threadId: string, events: ThreadEvent[]): void {
+    this.live.stored(threadId, events);
     this.post({ type: "appendEvents", threadId, events });
-    this.schedulePush();
-    if (events.some((e) => e.type === "file-change" || e.type === "turn-complete" || e.type === "worktree-restored")) {
-      void this.worktrees.refreshStats([threadId]);
-      this.worktrees.scheduleMeasure(5000);
-    }
+    this.attention.events(threadId, events);
+    // A step (a message, a command, an edit) adds to the log alone; the state stays as it was sent.
+    if (events.some((e) => !STEPS.has(e.type))) this.schedulePush();
+    const ended = events.some((e) => e.type === "turn-complete" || e.type === "worktree-restored");
+    if (ended || events.some((e) => e.type === "file-change")) this.worktrees.refreshStats([threadId]);
+    if (ended) this.worktrees.scheduleMeasure([threadId], 5000);
   }
 
   /** The open workspace, once any load in progress has finished. */
@@ -345,18 +366,55 @@ export class Controller implements vscode.Disposable {
     this.watcher.onDidDelete(refresh);
   }
 
-  attach(webview: vscode.Webview): vscode.Disposable {
-    this.views.add(webview);
-    const sub = webview.onDidReceiveMessage((raw: unknown) => void this.receive(raw));
-    return new vscode.Disposable(() => {
-      sub.dispose();
-      this.views.delete(webview);
-    });
+  /** Connects the sidebar. VS Code makes a new one when the user moves it. */
+  attach(view: vscode.WebviewView): void {
+    this.view = view;
+    this.viewReady = false;
+    const subs = [
+      view.webview.onDidReceiveMessage((raw: unknown) => void this.receive(raw)),
+      view.onDidChangeVisibility(() => {
+        // Messages to a page that is gone would pile up and arrive, stale, at the next one.
+        if (!view.visible) this.viewReady = false;
+      }),
+      view.onDidDispose(() => {
+        for (const s of subs) s.dispose();
+        if (this.view === view) this.view = null;
+      }),
+    ];
+    this.showBadge();
+  }
+
+  /** A page has loaded: give it everything, then what the user was sent here to see. */
+  private async greet(): Promise<void> {
+    this.viewReady = this.view !== null;
+    this.sentState = "";
+    await this.pushState();
+    this.live.replay();
+    for (const m of this.waiting.splice(0)) this.post(m);
   }
 
   post(message: HostMessage): void {
-    for (const v of this.views) void v.postMessage(message);
+    if (this.viewReady) void this.view?.webview.postMessage(message);
+    // A page that opens later asks for the rest itself, but nothing else would tell it of an error.
+    else if (message.type === "error") this.waiting.push(message);
     for (const l of this.postListeners) l(message);
+  }
+
+  /** Opens the sidebar and shows something in it. */
+  async reveal(message: HostMessage): Promise<void> {
+    await vscode.commands.executeCommand("agentCoordinator.home.focus");
+    if (this.viewReady) this.post(message);
+    else this.waiting.push(message);
+  }
+
+  /** The number of threads waiting for the user, on the sidebar's icon. */
+  private showBadge(): void {
+    if (!this.view) return;
+    const threads = this.ws?.threads;
+    const n = threads?.list().filter((t) => t.status === "awaiting-approval" && threads.leases.holds(t.id)).length ?? 0;
+    if (n) this.view.badge = { value: n, tooltip: `${count(n, "thread")} waiting for your approval` };
+    // VS Code keeps showing the last badge when it is set back to undefined; a zero takes it away.
+    else if (this.view.badge) this.view.badge = { value: 0, tooltip: "" };
   }
 
   /** Lets the extension's tests see what the sidebar would be sent. */
@@ -366,8 +424,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private schedulePush(): void {
-    clearTimeout(this.pushTimer);
-    this.pushTimer = setTimeout(() => void this.pushState(), 150);
+    this.pushTimer ??= setTimeout(() => void this.pushState(), 150);
   }
 
   /** The state a view would be sent now, once any load in progress has finished. */
@@ -376,10 +433,19 @@ export class Controller implements vscode.Disposable {
     return this.buildState();
   }
 
+  /** Sends the state if it changed since the page last got it, and someone is there to see it. */
   async pushState(): Promise<void> {
+    clearTimeout(this.pushTimer);
+    this.pushTimer = undefined;
     await this.loading;
+    this.showBadge();
+    if (!this.viewReady && !this.postListeners.size) return;
     try {
-      this.post({ type: "state", state: await this.buildState() });
+      const state = await this.buildState();
+      const json = JSON.stringify(state);
+      if (json === this.sentState) return;
+      this.sentState = json;
+      this.post({ type: "state", state });
     } catch (err) {
       this.notifyError(err);
     }
@@ -455,7 +521,7 @@ export class Controller implements vscode.Disposable {
   private async handle(msg: WebviewMessage): Promise<void> {
     switch (msg.type) {
       case "ready":
-        return this.pushState();
+        return this.greet();
       case "refresh":
         return this.reload();
       case "openMemoryFile":
@@ -495,11 +561,11 @@ export class Controller implements vscode.Disposable {
       case "respondApproval":
         return this.agentRunner().respond(msg.id, msg.requestId, msg.decision);
       case "restartSession":
-        this.post({ type: "activity", threadId: msg.id, text: "Restarting Codex" });
+        this.live.activity(msg.id, "Restarting Codex");
         try {
           await this.agentRunner().restart(msg.id);
         } finally {
-          this.post({ type: "activity", threadId: msg.id, text: null });
+          this.live.activity(msg.id, null);
         }
         return this.pushState();
       case "loadDiff":
@@ -564,7 +630,7 @@ export class Controller implements vscode.Disposable {
   private async postPreflight(threads: ThreadService, id: string): Promise<void> {
     if (!this.git || !this.repo.ok) throw new Error("Threads need a git repository.");
     const pre = await threads.preflight(id);
-    this.post({ type: "mergePreflight", threadId: id, checks: pre.checks, message: defaultMergeMessage(threads.get(id)) });
+    this.post({ type: "mergePreflight", threadId: id, checks: pre.checks, message: threads.get(id).name });
   }
 
   private async merge(threads: ThreadService, msg: Extract<WebviewMessage, { type: "mergeThread" }>): Promise<void> {
@@ -581,8 +647,8 @@ export class Controller implements vscode.Disposable {
       this.post({ type: "mergeResult", threadId: msg.id, result });
       if (result.ok) {
         this.log.info(`merged ${msg.id} into ${result.into} as ${result.commit} (${result.strategy})`);
-        void this.worktrees.refreshStats([msg.id]);
-        this.worktrees.scheduleMeasure(0);
+        this.worktrees.refreshStats([msg.id]);
+        this.worktrees.scheduleMeasure([]);
       }
     } finally {
       await this.pushState();
@@ -604,7 +670,7 @@ export class Controller implements vscode.Disposable {
    */
   private async runThreadAction(threads: ThreadService, msg: ThreadAction): Promise<void> {
     if (msg.type === "discardThread" && !(await confirmDiscard(threads.get(msg.id)))) return;
-    if (msg.type === "createThread") await this.checkLimits(threads);
+    if (msg.type === "createThread") void this.worktrees.warnAtLimit(threads);
     this.post({ type: "busy", busy: true, label: busyLabel(msg.type) });
     // The agent's process runs inside the worktree, which archive and discard may remove.
     if (msg.type === "archiveThread" || msg.type === "discardThread") {
@@ -617,20 +683,9 @@ export class Controller implements vscode.Disposable {
       threadId = thread.id;
       if (msg.type === "createThread") this.post({ type: "openThread", id: thread.id });
     } finally {
-      if (msg.type !== "renameThread") this.worktrees.scheduleMeasure(0);
+      if (msg.type !== "renameThread") this.worktrees.scheduleMeasure([]);
       await this.pushState();
       if (threadId && threads.has(threadId)) await this.postEvents(threads, threadId);
-    }
-  }
-
-  /** New threads wait at the worktree limits until the user cleans up or raises them. */
-  private async checkLimits(threads: ThreadService): Promise<void> {
-    const u = await this.worktrees.usage(threads);
-    if (u.count >= u.maxCount) {
-      throw new Error(`This project already has ${u.count} worktrees, its limit. Clean up worktrees or raise the limit to start another thread.`);
-    }
-    if (u.bytes !== null && u.bytes >= u.maxBytes) {
-      throw new Error("Thread worktrees have reached this project's disk limit. Clean up worktrees or raise the limit to start another thread.");
     }
   }
 
@@ -683,7 +738,7 @@ export class Controller implements vscode.Disposable {
         modal: true,
         detail:
           target === "repo"
-            ? `Memory, summaries and handoffs will sit in .coordinator/ and can be committed. Event logs stay git-ignored. Worktrees don't move. The old copy is kept.${others}`
+            ? `Memory and summaries will sit in .coordinator/ and can be committed. Event logs stay git-ignored. Worktrees don't move. The old copy is kept.${others}`
             : `Memory will be private to this machine. Worktrees don't move. The .coordinator/ folder is kept; delete it yourself if you no longer want it.${others}`,
       },
       "Move",
@@ -715,6 +770,8 @@ export class Controller implements vscode.Disposable {
 
   dispose(): void {
     clearTimeout(this.pushTimer);
+    this.live.dispose();
+    this.attention.dispose();
     this.worktrees.dispose();
     this.others.dispose();
     this.watcher?.dispose();

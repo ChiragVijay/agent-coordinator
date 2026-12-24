@@ -1,0 +1,86 @@
+import * as assert from "node:assert/strict";
+import * as vscode from "vscode";
+import type { Thread, ThreadEvent } from "@agent-coordinator/core";
+import { Attention } from "../src/attention";
+
+const settled = () => new Promise((r) => setTimeout(r, 1000));
+const event = (type: ThreadEvent["type"], payload: unknown = {}) =>
+  ({ v: 1, ts: new Date().toISOString(), threadId: "t", type, payload }) as ThreadEvent;
+const done = (status: string) => event("turn-complete", { turnId: "u", status, error: null });
+
+describe("Telling the user a thread needs them", () => {
+  const window = vscode.window as unknown as Record<string, unknown>;
+  const real = { info: window.showInformationMessage, warn: window.showWarningMessage };
+  let shown: string[];
+  let opened: string[];
+  let looking: boolean;
+  let thread: Pick<Thread, "name" | "status">;
+  let attention: Attention;
+
+  beforeEach(() => {
+    shown = [];
+    opened = [];
+    looking = false;
+    thread = { name: "Add a parser", status: "idle" };
+    window.showInformationMessage = window.showWarningMessage = (text: string, button: string) => {
+      shown.push(text);
+      return Promise.resolve(button);
+    };
+    attention = new Attention(
+      () => thread as Thread,
+      () => looking,
+      (id) => opened.push(id),
+    );
+  });
+  afterEach(() => {
+    attention.dispose();
+    window.showInformationMessage = real.info;
+    window.showWarningMessage = real.warn;
+  });
+
+  it("says once that it waits, however much it asks at once, and opens it", async () => {
+    thread.status = "awaiting-approval";
+    attention.events("t", [event("approval-request")]);
+    attention.events("t", [event("approval-request")]);
+    await settled();
+    // One is answered and another comes: the user knows already.
+    attention.events("t", [event("approval-decision")]);
+    attention.events("t", [event("approval-request")]);
+    await settled();
+    assert.deepEqual(shown, ["Add a parser is waiting for your approval."]);
+    assert.deepEqual(opened, ["t"]);
+
+    thread.status = "running";
+    attention.events("t", [event("approval-decision")]);
+    thread.status = "awaiting-approval";
+    attention.events("t", [event("approval-request")]);
+    await settled();
+    assert.equal(shown.length, 2);
+  });
+
+  it("says that a turn is done or failed, not that the user stopped it", async () => {
+    for (const status of ["completed", "failed", "interrupted"]) {
+      attention.events("t", [done(status)]);
+      await settled();
+    }
+    assert.deepEqual(shown, ["Add a parser is done.", "Add a parser stopped with an error."]);
+  });
+
+  it("stays quiet about what the user is looking at, and about a turn that goes straight on", async () => {
+    looking = true;
+    attention.events("t", [done("completed")]);
+    await settled();
+    looking = false;
+    attention.events("t", [done("completed")]);
+    thread.status = "running";
+    await settled();
+    assert.deepEqual(shown, []);
+  });
+
+  it("does not let a thread's name become a link that runs a command", async () => {
+    thread.name = "[Open](command:workbench.action.quit)";
+    attention.events("t", [done("completed")]);
+    await settled();
+    assert.deepEqual(shown, ["[Open] (command:workbench.action.quit) is done."]);
+  });
+});

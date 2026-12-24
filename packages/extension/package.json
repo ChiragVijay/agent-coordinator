@@ -205,14 +205,14 @@
           "default": 8,
           "minimum": 1,
           "scope": "resource",
-          "markdownDescription": "Most thread worktrees this project keeps at once. New threads wait at the limit until you clean up or raise it; running threads are never stopped."
+          "markdownDescription": "How many thread worktrees this project can have before Agent Coordinator suggests a cleanup. New threads still start past the limit, and nothing is removed without your click."
         },
         "agentCoordinator.worktrees.maxSizeGB": {
           "type": "number",
           "default": 5,
           "minimum": 0.5,
           "scope": "resource",
-          "markdownDescription": "Most disk space, in GB, that this project's thread worktrees may use. The thread list warns at 80%."
+          "markdownDescription": "How much disk space, in GB, this project's thread worktrees can use before Agent Coordinator suggests a cleanup. New threads still start past the limit. The thread list warns at 80%."
         }
       }
     }
