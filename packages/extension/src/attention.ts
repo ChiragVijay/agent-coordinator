@@ -1,13 +1,16 @@
 import * as vscode from "vscode";
-import type { Thread, ThreadEvent } from "@agent-coordinator/core";
+import type { HostMessage, Thread, ThreadEvent } from "@agent-coordinator/core";
 
 /** Long enough for a burst of questions, or a turn that goes straight on to the next, to settle. */
 const SETTLE_MS = 800;
+/** The coordinator's place among the threads' timers; no thread's id looks like this. */
+const COORDINATOR = "(coordinator)";
 
 /**
- * Tells the user that a thread waits for them or is done, when they are not looking: a VS Code
- * notification, at most one for each thing that happened. Commands and other text from the agent
- * stay out of it: VS Code turns links in a notification into buttons that can run commands.
+ * Tells the user that a thread waits for them or is done, or that the coordinator answered, when
+ * they are not looking: a VS Code notification, at most one for each thing that happened.
+ * Commands and other text from the agent stay out of it, because VS Code makes links in a
+ * notification clickable, and such a link can run a command.
  */
 export class Attention implements vscode.Disposable {
   private readonly timers = new Map<string, NodeJS.Timeout>();
@@ -17,32 +20,53 @@ export class Attention implements vscode.Disposable {
   constructor(
     private readonly find: (threadId: string) => Thread | null,
     private readonly looking: () => boolean,
-    private readonly open: (threadId: string) => void,
+    private readonly open: (page: HostMessage) => void,
   ) {}
 
   /** Something happened on a thread this window runs. */
   events(threadId: string, events: readonly ThreadEvent[]): void {
     if (this.find(threadId)?.status !== "awaiting-approval") this.told.delete(threadId);
-    const ended = events.find((e) => e.type === "turn-complete");
-    // An interrupted turn is the user's own doing.
-    if (ended ? ended.payload.status === "interrupted" : !events.some((e) => e.type === "approval-request")) return;
-    clearTimeout(this.timers.get(threadId));
-    this.timers.set(threadId, setTimeout(() => void this.tell(threadId, ended?.payload.status === "failed"), SETTLE_MS));
+    const status = events.find((e) => e.type === "turn-complete")?.payload.status;
+    // The user stopped it, and what it asked goes with it.
+    if (status === "interrupted") clearTimeout(this.timers.get(threadId));
+    else if (status || events.some((e) => e.type === "approval-request")) {
+      this.soon(threadId, () => this.tell(threadId, status === "failed"));
+    }
   }
 
-  private async tell(threadId: string, failed: boolean): Promise<void> {
-    this.timers.delete(threadId);
+  /** The coordinator is done with a question asked in this window. */
+  answered(failed: boolean): void {
+    this.soon(COORDINATOR, () =>
+      this.show(failed ? "The coordinator could not answer." : "The coordinator has answered.", failed, { type: "navigate", view: "chat" }),
+    );
+  }
+
+  private soon(key: string, tell: () => Promise<void> | void): void {
+    clearTimeout(this.timers.get(key));
+    this.timers.set(
+      key,
+      setTimeout(() => {
+        this.timers.delete(key);
+        if (!this.looking()) void tell();
+      }, SETTLE_MS),
+    );
+  }
+
+  private tell(threadId: string, failed: boolean): Promise<void> | void {
     const t = this.find(threadId);
-    if (!t || t.status === "running" || this.looking()) return;
+    if (!t || t.status === "running") return;
     const waiting = t.status === "awaiting-approval";
     if (waiting && this.told.has(threadId)) return;
     if (waiting) this.told.add(threadId);
     // A thread's name can come from the coordinator, so it must not form a link either.
     const name = t.name.replaceAll("](", "] (");
-    const choice = await (failed && !waiting
-      ? vscode.window.showWarningMessage(`${name} stopped with an error.`, "Open")
-      : vscode.window.showInformationMessage(waiting ? `${name} is waiting for your approval.` : `${name} is done.`, "Open"));
-    if (choice === "Open") this.open(threadId);
+    const text = waiting ? `${name} is waiting for your approval.` : failed ? `${name} stopped with an error.` : `${name} is done.`;
+    return this.show(text, failed && !waiting, { type: "openThread", id: threadId });
+  }
+
+  private async show(text: string, failed: boolean, page: HostMessage): Promise<void> {
+    const choice = await (failed ? vscode.window.showWarningMessage(text, "Open") : vscode.window.showInformationMessage(text, "Open"));
+    if (choice) this.open(page);
   }
 
   dispose(): void {

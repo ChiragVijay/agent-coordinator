@@ -52,6 +52,10 @@ export class WorktreeCare implements vscode.Disposable {
     return Object.fromEntries([...this.stats].filter(([id]) => threads.has(id)));
   }
 
+  changesOf(threadId: string): DiffStats | null {
+    return this.stats.get(threadId) ?? null;
+  }
+
   /** Keeps the counts from a diff that was just read. */
   noteChanges(threadId: string, diff: ThreadDiff | null): void {
     if (diff?.files.length) this.stats.set(threadId, diffStats(diff.files));

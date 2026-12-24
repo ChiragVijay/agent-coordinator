@@ -27,12 +27,15 @@ import {
   openWorkspace,
   projectFolderName,
   threadDiff,
+  threadInstructions,
+  withInstructions,
   worktreeRoot,
   type ThreadService,
   type Workspace,
 } from "@agent-coordinator/core/node";
 import { CodexAdapter } from "@agent-coordinator/adapter-codex";
 import { Attention } from "./attention";
+import { Coordinator } from "./coordinator";
 import { openFileDiff } from "./diffView";
 import type { Host } from "./host";
 import { LiveStream } from "./liveStream";
@@ -95,10 +98,11 @@ export class Controller implements vscode.Disposable {
   private readonly attention = new Attention(
     (id) => (this.ws?.threads?.has(id) ? this.ws.threads.get(id) : null),
     () => vscode.window.state.focused && this.view?.visible === true,
-    (id) => void this.reveal({ type: "openThread", id }),
+    (page) => void this.reveal(page),
   );
   /** This window's id in turn leases. Every window on a repository shares its project. */
   private readonly windowId = randomUUID();
+  private readonly coordinator: Coordinator;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -127,7 +131,20 @@ export class Controller implements vscode.Disposable {
       clientVersion: version,
       log: (line) => log.info(line),
     });
+    this.coordinator = new Coordinator({
+      agent: { id: this.codex.id, detect: () => this.codexNow(), start: (options) => this.codex.start(options) },
+      window: this.windowId,
+      post: (m) => this.post(m),
+      stateChanged: () => this.schedulePush(),
+      createThread: (name) => this.createSuggested(name),
+      messageThread: (id, text) => this.sendSuggested(id, text),
+      changesOf: (id) => this.worktrees.changesOf(id),
+      answered: (failed) => this.attention.answered(failed),
+      failed: (err) => this.notifyError(err),
+      log: (line) => log.info(line),
+    });
     this.disposables.push(
+      this.coordinator,
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration("agentCoordinator.storage") || e.affectsConfiguration("agentCoordinator.worktreesFolder")) {
           void this.reload();
@@ -177,6 +194,8 @@ export class Controller implements vscode.Disposable {
       await this.loadInto(previous, previousKey, runner, () => (keepRunner = true));
     } finally {
       if (!keepRunner) await runner?.dispose(RELOAD_REASON);
+      const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? "";
+      await this.coordinator.open(this.ws, this.repo.ok ? this.repo.root : folder);
     }
   }
 
@@ -277,7 +296,19 @@ export class Controller implements vscode.Disposable {
   }
 
   private adapterFor(agent: AgentId): AgentAdapter | null {
-    return agent === "codex" ? this.codex : null;
+    return agent === "codex" ? withInstructions(this.codex, () => this.threadMemory()) : null;
+  }
+
+  /** The project memory, which every thread's agent starts with and hears of again when it changes. */
+  private async threadMemory(): Promise<string | null> {
+    const ws = this.ws;
+    return ws && threadInstructions(await ws.memory.view(), ws.store.memoryFile);
+  }
+
+  /** Whether Codex can run, looked up now; the views get the same answer. */
+  private async codexNow(): Promise<AgentStatus> {
+    await this.rescanAgents();
+    return this.agents.find((a) => a.agent === "codex") ?? this.codex.detect();
   }
 
   /** Looks for the agents again (on start, from the command, or when the path setting changes). */
@@ -498,6 +529,7 @@ export class Controller implements vscode.Disposable {
       stats: ws.threads ? this.worktrees.changes(ws.threads) : {},
       worktreeUsage: ws.threads ? await this.worktrees.usage(ws.threads) : null,
       elsewhere: ws.threads ? await runningElsewhere(ws.threads) : [],
+      chat: this.coordinator.state(),
       ...agentState,
     });
   }
@@ -586,7 +618,7 @@ export class Controller implements vscode.Disposable {
       case "newChat":
       case "takeSuggestion":
       case "dismissSuggestion":
-        throw new Error("The coordinator is not wired up yet.");
+        return this.coordinator.handle(msg);
       default:
         return this.runThreadAction(requireThreads(ws), msg);
     }
@@ -687,6 +719,33 @@ export class Controller implements vscode.Disposable {
       await this.pushState();
       if (threadId && threads.has(threadId)) await this.postEvents(threads, threadId);
     }
+    if (msg.type === "createThread" && msg.task && threadId) {
+      // The thread is open by now; its agent takes a moment to start, and shows that there.
+      this.post({ type: "busy", busy: false });
+      await this.agentRunner().send(threadId, msg.task);
+    }
+  }
+
+  /** Creates the thread of a suggestion the user took. They stay in the chat, which shows it. */
+  private async createSuggested(name: string): Promise<string> {
+    const threads = requireThreads(await this.workspace());
+    void this.worktrees.warnAtLimit(threads);
+    this.post({ type: "busy", busy: true, label: busyLabel("createThread") });
+    try {
+      return (await threads.create({ name, agent: "codex" })).id;
+    } finally {
+      this.worktrees.scheduleMeasure([]);
+      await this.pushState();
+      this.post({ type: "busy", busy: false });
+    }
+  }
+
+  /** Sends a suggested message. Fails when the agent did not take it; the thread's log says so too. */
+  private async sendSuggested(id: string, text: string): Promise<void> {
+    const threads = requireThreads(await this.workspace());
+    await this.agentRunner().send(id, text);
+    const { name, note } = threads.get(id);
+    if (note && !this.agentRunner().isBusy(id)) throw new Error(`${name} could not take the message. ${note}`);
   }
 
   private async postEvents(threads: ThreadService, threadId: string): Promise<void> {
@@ -758,7 +817,10 @@ export class Controller implements vscode.Disposable {
 
   /** Ends every agent process; called when the extension deactivates. */
   async shutdown(): Promise<void> {
-    await this.runner?.dispose("VS Code closed while this turn was running.");
+    await Promise.all([
+      this.runner?.dispose("VS Code closed while this turn was running."),
+      this.coordinator.close("VS Code closed before the answer was finished."),
+    ]);
     this.runner = null;
   }
 

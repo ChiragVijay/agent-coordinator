@@ -15,8 +15,11 @@
 //   "crash"   prints to stderr and exits with code 3
 //   "move A to B" moves file A to B (asking as "write" does)
 //   "fail fast" reports the turn finished, as failed, before answering turn/start
+//   "show settings" replies with what the client asked for, as JSON
+//   "say: X"  replies with X
 //   "fail"    retries once, then fails with the same message twice, as Codex does
 // Anything else gets a short streamed reply.
+// Only the user's own words count: the last part of the input, without the coordinator's <project> block.
 // FAKE_CODEX_SANDBOX=none makes it report a session without a sandbox.
 // FAKE_CODEX_PROVIDER=own signs out but needs no sign-in, like a local model.
 // FAKE_CODEX_LOG names a file that gets every request it is sent, one JSON line each.
@@ -49,6 +52,8 @@ if (args[0] !== "app-server") {
 
 const cwd = process.cwd();
 let clientName = "";
+let started = null;
+let turnParams = null;
 let threadId = "";
 let turnSeq = 0;
 let itemSeq = 0;
@@ -78,7 +83,7 @@ const shell = (command) => `/bin/bash -lc '${command}'`;
 /** Whether Codex would ask about writing `file`. */
 function asksToWrite(file) {
   const rel = path.relative(cwd, file);
-  return policy === "untrusted" || rel.startsWith("..") || path.isAbsolute(rel) || /^\.(git|codex|agents)\b/.test(rel);
+  return policy === "untrusted" || started?.sandbox === "read-only" || rel.startsWith("..") || path.isAbsolute(rel) || /^\.(git|codex|agents)\b/.test(rel);
 }
 
 async function message(turnId, text) {
@@ -106,6 +111,14 @@ async function allowed(turnId, itemId, files) {
 
 async function runTurn(turnId, text) {
   notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
+  if (text.includes("show settings")) {
+    await message(turnId, JSON.stringify({ started, turn: turnParams }));
+    return finish(turnId, "completed");
+  }
+  if (text.startsWith("say: ")) {
+    await message(turnId, text.slice(5));
+    return finish(turnId, "completed");
+  }
   if (text.includes("crash")) {
     process.stderr.write("fatal: fake crash\n");
     process.exit(3);
@@ -203,7 +216,8 @@ async function runTurn(turnId, text) {
 }
 
 function opened(id, p) {
-  const sandbox = process.env.FAKE_CODEX_SANDBOX === "none" ? { type: "dangerFullAccess" } : { type: "workspaceWrite", writableRoots: [], networkAccess: false };
+  const asked = p.sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : { type: "workspaceWrite", writableRoots: [], networkAccess: false };
+  const sandbox = process.env.FAKE_CODEX_SANDBOX === "none" ? { type: "dangerFullAccess" } : asked;
   send({ id, result: { thread: { id: threadId, turns: [] }, cwd: p.cwd, approvalPolicy: p.approvalPolicy, approvalsReviewer: p.approvalsReviewer, sandbox } });
 }
 
@@ -224,23 +238,28 @@ rl.on("line", (line) => {
       return send({ id: msg.id, result: { userAgent: "fake", codexHome: cwd, platformFamily: "unix", platformOs: "linux" } });
     case "initialized":
       return;
+    case "config/read":
+      return send({ id: msg.id, result: { config: { developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null }, origins: {}, layers: null } });
     case "account/read":
       return send({ id: msg.id, result: { account: null, requiresOpenaiAuth: process.env.FAKE_CODEX_PROVIDER !== "own" } });
     case "thread/start":
+      started = { method: msg.method, ...p };
       threadId = "thr_new";
       return opened(msg.id, p);
     case "thread/resume":
-      if (p.threadId === "thr_gone") return send({ id: msg.id, error: { code: -32600, message: "no rollout found" } });
       if (p.threadId === "thr_shared" && releases-- > 0) {
         return send({ id: msg.id, error: { code: -32600, message: "thread thr_shared already has an active writer" } });
       }
+      if (p.threadId === "thr_gone") return send({ id: msg.id, error: { code: -32600, message: "no rollout found" } });
+      started = { method: msg.method, ...p };
       threadId = p.threadId;
       return opened(msg.id, p);
     case "turn/start": {
       const turnId = `turn_${++turnSeq}`;
       current = turnId;
+      turnParams = p;
       policy = p.approvalPolicy;
-      const text = (p.input ?? []).map((i) => i.text ?? "").join(" ");
+      const text = (p.input?.at(-1)?.text ?? "").replace(/^<project>[\s\S]*<\/project>\s*/, "");
       if (text.includes("fail fast")) {
         notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
         notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: "fast failure" }, items: [] } });

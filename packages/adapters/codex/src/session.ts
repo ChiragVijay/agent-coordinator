@@ -29,6 +29,8 @@ export const APPROVAL_POLICY = "on-request";
 /** Asks before every command. Used when Codex does not confirm the sandbox. */
 export const CAUTIOUS_POLICY = "untrusted";
 export const SANDBOX = "workspace-write";
+/** For a session that may only read: the sandbox stops every write, and nothing asks to get around it. */
+const READ_ONLY = { approvalPolicy: "never", sandbox: "read-only" };
 /** Questions go to the user. Left out, Codex may have a model of its own answer them instead. */
 const REVIEWER = "user";
 
@@ -110,6 +112,8 @@ export class CodexSession implements AgentSession {
   private usage: CodexTokenUsage | null = null;
   private usageAtTurnStart: CodexTokens | null = null;
   private policy: string = APPROVAL_POLICY;
+  /** The instructions the agent was last given. Null after a resume: it may have older ones by then. */
+  private told: string | null = null;
   /** The turn's own error, kept for when the turn ends: that is where it is shown. */
   private turnError: string | null = null;
   private interrupting = false;
@@ -167,13 +171,8 @@ export class CodexSession implements AgentSession {
       START_TIMEOUT,
     );
     this.rpc.notify("initialized");
-    const settings = {
-      cwd: this.opts.cwd,
-      approvalPolicy: APPROVAL_POLICY,
-      approvalsReviewer: REVIEWER,
-      sandbox: SANDBOX,
-      developerInstructions: [GIT_NOTE, this.opts.instructions].filter(Boolean).join("\n\n"),
-    };
+    const limits = this.opts.readOnly ? READ_ONLY : { approvalPolicy: APPROVAL_POLICY, sandbox: SANDBOX };
+    const settings = { cwd: this.opts.cwd, approvalsReviewer: REVIEWER, ...limits };
     const threadId = this.opts.resumeSessionId;
     if (threadId) {
       try {
@@ -186,7 +185,28 @@ export class CodexSession implements AgentSession {
         this.opts.log?.(`codex: could not resume ${threadId}, starting fresh: ${String(err)}`);
       }
     }
-    this.opened(await this.rpc.request<OpenedThread>("thread/start", settings, START_TIMEOUT));
+    const instructions = (await this.opts.instructions?.()) ?? null;
+    // Codex takes these only when a session starts, and in place of the user's own.
+    const parts = [this.opts.readOnly ? null : GIT_NOTE, instructions].filter((p) => p !== null);
+    const developerInstructions = parts.length ? [await this.ownInstructions(), ...parts].filter(Boolean).join("\n\n") : undefined;
+    this.opened(
+      await this.rpc.request<OpenedThread>(
+        "thread/start",
+        { ...settings, ...(developerInstructions ? { developerInstructions } : {}) },
+        START_TIMEOUT,
+      ),
+    );
+    this.told = instructions;
+  }
+
+  /** The `developer_instructions` in the user's Codex config, which the ones sent at the start would replace. */
+  private async ownInstructions(): Promise<string | null> {
+    const read = this.rpc.request<{ config?: { developer_instructions?: string | null } }>(
+      "config/read",
+      { cwd: this.opts.cwd, includeLayers: false },
+      START_TIMEOUT,
+    );
+    return (await read.catch(() => null))?.config?.developer_instructions ?? null;
   }
 
   /**
@@ -210,9 +230,16 @@ export class CodexSession implements AgentSession {
   /**
    * Commands may run without a question only while the sandbox holds them and the user is the one
    * asked about leaving it. Codex says what it will really do (its own settings or the platform
-   * can differ from what was asked for); anything else asks before every command.
+   * can differ from what was asked for); anything else asks before every command. A session that
+   * may only read never asks, so without its sandbox nothing would hold it and it does not start.
    */
   private opened(r: OpenedThread): void {
+    if (this.opts.readOnly) {
+      if (r.sandbox?.type !== "readOnly") throw new Error("Codex did not confirm that it can only read here, so it was not started.");
+      this.sessionId = r.thread.id;
+      this.policy = READ_ONLY.approvalPolicy;
+      return;
+    }
     this.sessionId = r.thread.id;
     const contained = r.sandbox?.type === "workspaceWrite" && (r.approvalsReviewer ?? REVIEWER) === REVIEWER;
     this.policy = contained ? APPROVAL_POLICY : CAUTIOUS_POLICY;
@@ -222,17 +249,21 @@ export class CodexSession implements AgentSession {
   async send(text: string): Promise<void> {
     if (this.turnId) throw new Error("Codex is still working on the last message.");
     this.stderr.length = 0;
+    // New instructions are ignored on resume, so what changed since is told along with the message.
+    const instructions = (await this.opts.instructions?.()) ?? this.told;
+    const parts = instructions && instructions !== this.told ? [instructions, text] : [text];
     const r = await this.rpc.request<{ turn: { id: string } }>(
       "turn/start",
       {
         threadId: this.sessionId,
-        input: [{ type: "text", text, text_elements: [] }],
+        input: parts.map((part) => ({ type: "text", text: part, text_elements: [] })),
         cwd: this.opts.cwd,
         approvalPolicy: this.policy,
         approvalsReviewer: REVIEWER,
       },
       START_TIMEOUT,
     );
+    this.told = instructions;
     // A turn that fails at once can report turn/completed before this reply arrives.
     if (!this.finishedTurns.has(r.turn.id)) this.turnStarted(r.turn.id);
   }
@@ -311,6 +342,8 @@ export class CodexSession implements AgentSession {
         return;
       case "item/completed": {
         if (!item) return;
+        // What is left of the conversation after this may not have the changed instructions.
+        if (item.type === "contextCompaction") this.told = null;
         const event = itemEvent(item, this.opts.cwd);
         if (event) this.emit(event);
         if (!this.disposing) listener.activity(null);
@@ -428,7 +461,8 @@ export class CodexSession implements AgentSession {
 
   private ask(question: Question, payload: Omit<Extract<AgentEvent, { type: "approval-request" }>["payload"], "requestId">): void {
     // A helper agent can outlive the turn; the thread is idle then, so there is nobody to ask.
-    if (!this.turnId) return this.rpc.respond(question.id, question.reply("deny"));
+    // One that may only read has nothing to ask for.
+    if (!this.turnId || this.opts.readOnly) return this.rpc.respond(question.id, question.reply("deny"));
     const requestId = `${this.turnId}:${this.nextApproval++}`;
     this.approvals.set(requestId, question);
     // Codex reported the step as started, but it waits for the answer.

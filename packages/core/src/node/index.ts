@@ -11,3 +11,6 @@ export * from "./agent";
 export * from "./agentRunner";
 export * from "./review";
 export * from "./cleanup";
+export * from "./chatLog";
+export * from "./chatService";
+export * from "./coordinatorPrompt";

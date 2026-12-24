@@ -1,6 +1,6 @@
 import * as assert from "node:assert/strict";
 import * as vscode from "vscode";
-import type { Thread, ThreadEvent } from "@agent-coordinator/core";
+import type { HostMessage, Thread, ThreadEvent } from "@agent-coordinator/core";
 import { Attention } from "../src/attention";
 
 const settled = () => new Promise((r) => setTimeout(r, 1000));
@@ -12,10 +12,13 @@ describe("Telling the user a thread needs them", () => {
   const window = vscode.window as unknown as Record<string, unknown>;
   const real = { info: window.showInformationMessage, warn: window.showWarningMessage };
   let shown: string[];
-  let opened: string[];
+  let opened: HostMessage[];
   let looking: boolean;
   let thread: Pick<Thread, "name" | "status">;
   let attention: Attention;
+
+  // The extension itself runs in this window: let what the tests before this one did settle.
+  before(settled);
 
   beforeEach(() => {
     shown = [];
@@ -29,7 +32,7 @@ describe("Telling the user a thread needs them", () => {
     attention = new Attention(
       () => thread as Thread,
       () => looking,
-      (id) => opened.push(id),
+      (page) => opened.push(page),
     );
   });
   afterEach(() => {
@@ -48,7 +51,7 @@ describe("Telling the user a thread needs them", () => {
     attention.events("t", [event("approval-request")]);
     await settled();
     assert.deepEqual(shown, ["Add a parser is waiting for your approval."]);
-    assert.deepEqual(opened, ["t"]);
+    assert.deepEqual(opened, [{ type: "openThread", id: "t" }]);
 
     thread.status = "running";
     attention.events("t", [event("approval-decision")]);
@@ -63,7 +66,21 @@ describe("Telling the user a thread needs them", () => {
       attention.events("t", [done(status)]);
       await settled();
     }
+    // Stopped just after it asked something.
+    attention.events("t", [event("approval-request")]);
+    attention.events("t", [done("interrupted")]);
+    await settled();
     assert.deepEqual(shown, ["Add a parser is done.", "Add a parser stopped with an error."]);
+  });
+
+  it("says once that the coordinator answered, and opens the chat", async () => {
+    attention.answered(false);
+    await settled();
+    looking = true;
+    attention.answered(false);
+    await settled();
+    assert.deepEqual(shown, ["The coordinator has answered."]);
+    assert.deepEqual(opened, [{ type: "navigate", view: "chat" }]);
   });
 
   it("stays quiet about what the user is looking at, and about a turn that goes straight on", async () => {
