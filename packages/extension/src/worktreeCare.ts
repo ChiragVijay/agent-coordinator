@@ -164,8 +164,7 @@ export class WorktreeCare implements vscode.Disposable {
     let removed = 0;
     for (const id of autoCleanupIds(threads.list(), s.cleanup, s.idleDays, new Date())) {
       try {
-        await this.host.runner()?.stop(id);
-        await threads.removeWorktree(id, { reason: "idle", deleteMergedBranch: s.deleteMergedBranches });
+        await this.remove(threads, id, "idle");
         removed++;
       } catch {
         // Kept (changes, or git refused); Clean up now lists it with the reason.
@@ -192,19 +191,24 @@ export class WorktreeCare implements vscode.Disposable {
 
   /** Removes the worktrees the user picked. Returns what went wrong, one line each. */
   async cleanUp(threads: ThreadService, ids: string[]): Promise<string[]> {
-    const s = this.settings();
     const problems: string[] = [];
     for (const id of ids) {
       try {
         this.host.runner()?.assertIdle(id, "removing its worktree");
-        await this.host.runner()?.stop(id);
-        await threads.removeWorktree(id, { reason: "cleanup", deleteMergedBranch: s.deleteMergedBranches });
+        await this.remove(threads, id, "cleanup");
       } catch (err) {
         problems.push(err instanceof Error ? err.message : String(err));
       }
     }
     await this.measure();
     return problems;
+  }
+
+  /** The agent's process runs inside the worktree, so it goes first. */
+  private async remove(threads: ThreadService, id: string, reason: "idle" | "cleanup"): Promise<void> {
+    await this.host.runner()?.stop(id);
+    const { events } = await threads.removeWorktree(id, { reason, deleteMergedBranch: this.settings().deleteMergedBranches });
+    if (events.length) this.host.post({ type: "appendEvents", threadId: id, events });
   }
 
   dispose(): void {

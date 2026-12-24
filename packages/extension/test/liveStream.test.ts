@@ -34,14 +34,17 @@ describe("Streaming to the sidebar", () => {
     ]);
   });
 
-  it("gives a sidebar that opens half-way the text from its start", async () => {
+  it("gives a sidebar that opens half-way the text from its start, once", async () => {
     live.delta("t", "m1", "Hello ");
     live.activity("t", "Writing");
     await beat();
     posted.length = 0;
-    live.replay();
+    live.rewind();
+    // More comes in before the page has asked for anything.
+    live.delta("t", "m1", "there");
+    await beat();
     assert.deepEqual(posted, [
-      { type: "delta", threadId: "t", itemId: "m1", text: "Hello " },
+      { type: "delta", threadId: "t", itemId: "m1", text: "Hello there" },
       { type: "activity", threadId: "t", text: "Writing" },
     ]);
   });
@@ -49,8 +52,8 @@ describe("Streaming to the sidebar", () => {
   it("does not repeat text whose finished message is in the log", async () => {
     live.delta("t", "m1", "Hello there");
     live.stored("t", [finished("m1")]);
+    live.rewind();
     await beat();
-    live.replay();
     assert.deepEqual(posted, []);
   });
 });

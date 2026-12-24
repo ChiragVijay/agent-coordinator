@@ -43,13 +43,16 @@ export class LiveStream {
     }
   }
 
-  /** Sends everything again, to a view that has just opened. */
-  replay(): void {
+  /**
+   * A view has just opened and has nothing yet: the next beat starts from the beginning. Call this
+   * the moment it can be sent messages, or a beat in between would give it a piece out of order.
+   */
+  rewind(): void {
     for (const live of this.threads.values()) {
       live.sentActivity = null;
       for (const item of live.text.values()) item.sent = 0;
     }
-    this.flush();
+    this.schedule();
   }
 
   dispose(): void {

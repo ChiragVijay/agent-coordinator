@@ -79,6 +79,9 @@ export class Controller implements vscode.Disposable {
   private waiting: HostMessage[] = [];
   /** The state the page has, to send it only when it changed. */
   private sentState = "";
+  /** The state being sent, and the one after it: whoever asks meanwhile gets that one. */
+  private sending: Promise<void> = Promise.resolve();
+  private sendNext: Promise<void> | null = null;
   private watcher: vscode.FileSystemWatcher | undefined;
   private readonly disposables: vscode.Disposable[] = [];
   private pushTimer: NodeJS.Timeout | undefined;
@@ -418,9 +421,9 @@ export class Controller implements vscode.Disposable {
   /** A page has loaded: give it everything, then what the user was sent here to see. */
   private async greet(): Promise<void> {
     this.viewReady = this.view !== null;
+    this.live.rewind();
     this.sentState = "";
     await this.pushState();
-    this.live.replay();
     for (const m of this.waiting.splice(0)) this.post(m);
   }
 
@@ -464,14 +467,26 @@ export class Controller implements vscode.Disposable {
     return this.buildState();
   }
 
-  /** Sends the state if it changed since the page last got it, and someone is there to see it. */
-  async pushState(): Promise<void> {
+  /**
+   * Sends the state as it is from now on. One at a time: it takes a few reads to put together, so
+   * an older one could otherwise finish last, and stay on the page.
+   */
+  pushState(): Promise<void> {
     clearTimeout(this.pushTimer);
     this.pushTimer = undefined;
+    this.sendNext ??= this.sending = this.sending.then(() => {
+      this.sendNext = null;
+      return this.sendState();
+    });
+    return this.sendNext;
+  }
+
+  /** Sends the state if it changed since the page last got it, and someone is there to see it. */
+  private async sendState(): Promise<void> {
     await this.loading;
-    this.showBadge();
-    if (!this.viewReady && !this.postListeners.size) return;
     try {
+      this.showBadge();
+      if (!this.viewReady && !this.postListeners.size) return;
       const state = await this.buildState();
       const json = JSON.stringify(state);
       if (json === this.sentState) return;
