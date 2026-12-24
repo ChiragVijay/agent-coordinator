@@ -629,7 +629,7 @@ export class Controller implements vscode.Disposable {
       stats: Object.fromEntries([...this.stats].filter(([id]) => ws.threads?.has(id))),
       worktreeUsage: ws.threads ? await this.worktreeUsage(ws.threads) : null,
       elsewhere: ws.threads ? await runningElsewhere(ws.threads) : [],
-      chat: await this.coordinator.state(),
+      chat: this.coordinator.state(),
       ...agentState,
     });
   }

@@ -71,8 +71,8 @@ export class Coordinator implements vscode.Disposable {
     await this.sync();
   }
 
-  async state(): Promise<ChatState> {
-    return (await this.chat?.state()) ?? { running: false, elsewhere: false };
+  state(): ChatState {
+    return this.chat?.state() ?? { running: false, elsewhere: false };
   }
 
   handle(msg: ChatMessage): Promise<void> | void {
@@ -118,10 +118,10 @@ export class Coordinator implements vscode.Disposable {
     if (!chat) return;
     try {
       await chat.sync();
-      // Watching the file misses some changes (network drives) and never tells of a window that died.
-      if ((await chat.state()).elsewhere) this.scheduleSync(ELSEWHERE_POLL_MS);
     } catch (err) {
       this.host.log(`could not read the coordinator chat: ${String(err)}`);
     }
+    // Watching the file misses some changes (network drives) and never tells of a window that died.
+    if (chat === this.chat && chat.state().elsewhere) this.scheduleSync(ELSEWHERE_POLL_MS);
   }
 }
