@@ -113,6 +113,43 @@ describe("a Codex thread end to end", () => {
     }
   });
 
+  it("holds the thread through a turn the agent starts by itself, and stops it", async () => {
+    const { root, threads, runner, stored, until } = await setup();
+    try {
+      const t = await threads.create({ name: "Goal", agent: "codex" });
+      const other = new TurnLeases(path.join(root, "live"), { window: "other-window" });
+      await runner.send(t.id, "work toward the goal");
+      await until(t.id, (x) => x.status === "running" && stored.filter((e) => e.type === "turn-started").length === 2);
+      expect(runner.isBusy(t.id)).toBe(true);
+      expect(await other.acquire(t.id)).not.toBeNull();
+      await runner.interrupt(t.id);
+      await until(t.id, (x) => x.status === "idle");
+      await expect.poll(() => runner.isBusy(t.id)).toBe(false);
+      expect(await other.acquire(t.id)).toBeNull();
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it("stops a thread whose agent is still starting", async () => {
+    const { threads, runner, stored } = await setup();
+    try {
+      const t = await threads.create({ name: "Early stop", agent: "codex" });
+      const starting = vi.spyOn(CodexAdapter.prototype, "start");
+      const sent = runner.send(t.id, "please wait");
+      await vi.waitFor(() => expect(starting).toHaveBeenCalled(), { interval: 1 });
+      await runner.interrupt(t.id);
+      await sent;
+      starting.mockRestore();
+      expect(stored.map((e) => e.type)).toEqual(["user-message", "turn-complete"]);
+      expect(threads.get(t.id)).toMatchObject({ status: "idle", note: null });
+      expect(runner.isBusy(t.id)).toBe(false);
+      expect(runner.hasSessions()).toBe(false);
+    } finally {
+      await runner.dispose();
+    }
+  });
+
   it("settles a turn when its agent is stopped in the middle of it", async () => {
     const { threads, runner, stored, until } = await setup();
     try {

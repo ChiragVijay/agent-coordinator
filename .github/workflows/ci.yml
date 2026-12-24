@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # publish.yml runs these same checks before it publishes.
+  workflow_call:
 
 permissions:
   contents: read
@@ -27,6 +29,14 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      # The adapter against the real Codex, with a scripted model: no account needed.
+      - name: Test with Codex
+        if: runner.os == 'Linux'
+        env:
+          AC_CODEX: ${{ runner.temp }}/codex/node_modules/.bin/codex
+        run: |
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/codex" @openai/codex@0.180.0
+          pnpm --filter @agent-coordinator/adapter-codex test
       - run: pnpm package
       # Tests that run inside a real VS Code: thread creation, memory edits, settings.
       - name: Test in VS Code

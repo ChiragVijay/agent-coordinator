@@ -155,9 +155,3 @@ export async function mergePreflight(
   }
   return { checks, blocking, conflicts, dirty, target };
 }
-
-
-/** The commit message the merge sheet starts with: the thread's name. (M3 drafts a fuller one.) */
-export function defaultMergeMessage(thread: Thread): string {
-  return thread.name;
-}

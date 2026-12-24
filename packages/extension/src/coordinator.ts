@@ -15,10 +15,14 @@ export interface CoordinatorHost extends Pick<ChatHooks, "createThread" | "messa
   post(message: HostMessage): void;
   /** Something in the state the views show may have changed. */
   stateChanged(): void;
+  /** A question asked in this window has its answer, or never will. Not called when the user stopped it. */
+  answered(failed: boolean): void;
 }
 
 /** How often to look at the log while another window's coordinator answers, besides watching it. */
 const ELSEWHERE_POLL_MS = 5000;
+/** How often the views hear about a streaming answer, as for a thread's (see LiveStream). */
+const BEAT_MS = 50;
 
 /** Connects the coordinator chat to the views, and keeps it in step with other windows on the project. */
 export class Coordinator implements vscode.Disposable {
@@ -28,6 +32,11 @@ export class Coordinator implements vscode.Disposable {
   private watcher: vscode.FileSystemWatcher | undefined;
   private timer: NodeJS.Timeout | undefined;
   private readonly focus: vscode.Disposable;
+  /** A question asked in this window is being answered. */
+  private asked = false;
+  /** Text that streamed in since the views last heard of it. ChatService keeps the whole of it. */
+  private readonly unsent = new Map<string, string>();
+  private beat: NodeJS.Timeout | undefined;
 
   constructor(private readonly host: CoordinatorHost) {
     this.focus = vscode.window.onDidChangeWindowState((e) => {
@@ -54,11 +63,23 @@ export class Coordinator implements vscode.Disposable {
         failed: host.failed,
         log: host.log,
         changed: (events) => {
+          // The finished message takes the place of what streamed.
+          for (const e of events) if (e.type === "agent-message") this.unsent.delete(e.payload.itemId);
           host.post({ type: "appendChat", events: [...events] });
           host.stateChanged();
+          const ended = events.find((e) => e.type === "turn-complete");
+          if (!ended || !this.asked) return;
+          this.asked = false;
+          if (ended.payload.status !== "interrupted") host.answered(ended.payload.status === "failed");
         },
-        replaced: (events) => host.post({ type: "chat", events: [...events] }),
-        delta: (itemId, text) => host.post({ type: "chatDelta", itemId, text }),
+        replaced: (events) => {
+          this.unsent.clear();
+          host.post({ type: "chat", events: [...events] });
+        },
+        delta: (itemId, text) => {
+          this.unsent.set(itemId, (this.unsent.get(itemId) ?? "") + text);
+          if (!this.beat) this.flush();
+        },
         activity: (text) => host.post({ type: "chatActivity", text }),
         state: () => host.stateChanged(),
       },
@@ -75,13 +96,31 @@ export class Coordinator implements vscode.Disposable {
     return this.chat?.state() ?? { running: false, elsewhere: false };
   }
 
+  /** Sends the first words at once, and what follows in beats for as long as there is more. */
+  private flush(): void {
+    this.beat = this.unsent.size ? setTimeout(() => this.flush(), BEAT_MS) : undefined;
+    for (const [itemId, text] of this.unsent) this.host.post({ type: "chatDelta", itemId, text });
+    this.unsent.clear();
+  }
+
+  private async ask(chat: ChatService, text: string): Promise<void> {
+    this.asked = true;
+    try {
+      await chat.ask(text);
+    } catch (err) {
+      // Refused before anything was sent, unless an earlier question is still being answered.
+      this.asked = chat.state().running && !chat.state().elsewhere;
+      throw err;
+    }
+  }
+
   handle(msg: ChatMessage): Promise<void> | void {
     if (!this.chat) throw new Error("No project is open.");
     switch (msg.type) {
       case "loadChat":
         return this.chat.show();
       case "askCoordinator":
-        return this.chat.ask(msg.text);
+        return this.ask(this.chat, msg.text);
       case "stopCoordinator":
         return this.chat.stop();
       case "newChat":
@@ -97,6 +136,9 @@ export class Coordinator implements vscode.Disposable {
   async close(reason: string): Promise<void> {
     this.watcher?.dispose();
     clearTimeout(this.timer);
+    clearTimeout(this.beat);
+    this.beat = undefined;
+    this.unsent.clear();
     const { chat } = this;
     this.chat = null;
     this.key = null;

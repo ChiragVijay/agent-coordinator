@@ -3,18 +3,27 @@
 // `login status`, and `app-server` speaks the same newline-delimited JSON-RPC as Codex,
 // replaying short scripted turns chosen by words in the user's message:
 //   "run"     asks to run a command, then reports it ran (or was declined)
-//   "write X" edits file X inside the worktree (asking the client about the edit first)
-//   "outside" asks to edit a file outside the worktree
+//   "write X" edits file X, asking first when Codex would: outside the worktree or in one of
+//             its protected folders, and always when every command asks
+//   "outside" edits a file outside the worktree
+//   "tool"    asks to use an MCP tool
+//   "form"    has an MCP server ask the user to fill in a form
 //   "wait"    keeps the turn open until it is interrupted
+//   "background" the same, with a command still running when it is
+//   "helper"  has a helper agent ask for an edit, and ends the turn without waiting for the answer
+//   "goal"    starts a second turn by itself after the first
 //   "crash"   prints to stderr and exits with code 3
-//   "move A to B" moves file A to B (asking about the edit first)
+//   "move A to B" moves file A to B (asking as "write" does)
 //   "fail fast" reports the turn finished, as failed, before answering turn/start
 //   "show settings" replies with what the client asked for, as JSON
 //   "say: X"  replies with X
-// Only the user's own words count: the last part of the input, without the coordinator's <project> block.
+//   "fail"    retries once, then fails with the same message twice, as Codex does
 // Anything else gets a short streamed reply.
+// Only the user's own words count: the last part of the input, without the coordinator's <project> block.
 // FAKE_CODEX_SANDBOX=none makes it report a session without a sandbox.
-import { writeFileSync } from "node:fs";
+// FAKE_CODEX_PROVIDER=own signs out but needs no sign-in, like a local model.
+// FAKE_CODEX_LOG names a file that gets every request it is sent, one JSON line each.
+import { appendFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 
@@ -25,7 +34,11 @@ if (args[0] === "--version") {
   process.exit(0);
 }
 if (args[0] === "login" && args[1] === "status") {
-  if (process.env.FAKE_CODEX_LOGGED_OUT === "1") {
+  if (process.env.FAKE_CODEX_BAD_CONFIG === "1") {
+    process.stderr.write("Error loading configuration: config.toml:1:7: expected a value\n");
+    process.exit(1);
+  }
+  if (process.env.FAKE_CODEX_LOGGED_OUT === "1" || process.env.FAKE_CODEX_PROVIDER === "own") {
     process.stderr.write("Not logged in\n");
     process.exit(1);
   }
@@ -39,8 +52,6 @@ if (args[0] !== "app-server") {
 
 const cwd = process.cwd();
 let clientName = "";
-/** How many more times resuming "thr_shared" finds another process still using it. */
-let releases = 2;
 let started = null;
 let turnParams = null;
 let threadId = "";
@@ -48,6 +59,9 @@ let turnSeq = 0;
 let itemSeq = 0;
 let requestSeq = 1000;
 let current = null;
+let policy = "";
+/** How many more times resuming "thr_shared" finds another process still using it. */
+let releases = 2;
 const waiting = new Map();
 const totals = { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
 
@@ -62,6 +76,14 @@ const ask = (method, params) =>
 
 function item(type, fields) {
   return { type, id: `item_${++itemSeq}`, ...fields };
+}
+
+const shell = (command) => `/bin/bash -lc '${command}'`;
+
+/** Whether Codex would ask about writing `file`. */
+function asksToWrite(file) {
+  const rel = path.relative(cwd, file);
+  return policy === "untrusted" || started?.sandbox === "read-only" || rel.startsWith("..") || path.isAbsolute(rel) || /^\.(git|codex|agents)\b/.test(rel);
 }
 
 async function message(turnId, text) {
@@ -81,6 +103,12 @@ function finish(turnId, status) {
   current = null;
 }
 
+async function allowed(turnId, itemId, files) {
+  if (!files.some(asksToWrite)) return true;
+  const answer = await ask("item/fileChange/requestApproval", { threadId, turnId, itemId, startedAtMs: 0, reason: null, grantRoot: null });
+  return answer.decision === "accept" || answer.decision === "acceptForSession";
+}
+
 async function runTurn(turnId, text) {
   notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
   if (text.includes("show settings")) {
@@ -96,8 +124,45 @@ async function runTurn(turnId, text) {
     process.exit(3);
   }
   if (text.includes("wait")) return; // finished by turn/interrupt
+  if (text.includes("background")) {
+    const it = item("commandExecution", { command: shell("sleep 60"), cwd, status: "inProgress", aggregatedOutput: null, exitCode: null, durationMs: null });
+    notify("item/started", { threadId, turnId, item: it });
+    return;
+  }
+  if (text.includes("fail")) {
+    const error = { message: "the model is unavailable", codexErrorInfo: null, additionalDetails: null };
+    notify("error", { threadId, turnId, error: { ...error, message: "Reconnecting... 1/5" }, willRetry: true });
+    notify("error", { threadId, turnId, error, willRetry: false });
+    notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error, items: [] } });
+    current = null;
+    return;
+  }
+  if (text.includes("helper")) {
+    const helper = { threadId: "thr_helper", turnId: "turn_helper" };
+    const it = item("fileChange", { status: "inProgress", changes: [{ path: path.join(cwd, "..", "helper.txt"), kind: { type: "add" }, diff: "x\n" }] });
+    notify("item/started", { ...helper, item: it });
+    const answered = ask("item/fileChange/requestApproval", { ...helper, itemId: it.id, startedAtMs: 0, reason: null, grantRoot: null });
+    finish(turnId, "completed");
+    const answer = await answered;
+    process.stderr.write(`helper was told ${answer.decision}\n`);
+    return;
+  }
+  if (text.includes("tool") || text.includes("form")) {
+    const _meta = { codex_approval_kind: "mcp_tool_call", tool_name: "make_note", tool_description: "Writes a note", tool_params: { text: "hi" }, persist: ["session", "always"] };
+    const answer = await ask("mcpServer/elicitation/request", {
+      threadId,
+      turnId,
+      serverName: "demo",
+      mode: "form",
+      _meta: text.includes("tool") ? _meta : null,
+      message: "Allow the demo MCP server to run tool \"make_note\"?",
+      requestedSchema: { type: "object", properties: {} },
+    });
+    await message(turnId, `Told ${JSON.stringify(answer)}`);
+    return finish(turnId, "completed");
+  }
   if (text.includes("run")) {
-    const command = "node -e ok";
+    const command = shell("node -e ok");
     const it = item("commandExecution", { command, cwd, status: "inProgress", aggregatedOutput: null, exitCode: null, durationMs: null });
     notify("item/started", { threadId, turnId, item: it });
     const answer = await ask("item/commandExecution/requestApproval", {
@@ -124,8 +189,7 @@ async function runTurn(turnId, text) {
     const to = path.resolve(cwd, move[2]);
     const it = item("fileChange", { status: "inProgress", changes: [{ path: from, kind: { type: "update", move_path: to }, diff: "" }] });
     notify("item/started", { threadId, turnId, item: it });
-    const answer = await ask("item/fileChange/requestApproval", { threadId, turnId, itemId: it.id, reason: null, grantRoot: null });
-    const ok = answer.decision === "accept" || answer.decision === "acceptForSession";
+    const ok = await allowed(turnId, it.id, [from, to]);
     if (ok) writeFileSync(to, "moved\n");
     notify("item/completed", { threadId, turnId, item: { ...it, status: ok ? "completed" : "declined" } });
     await message(turnId, ok ? "Moved it." : "The move was declined.");
@@ -136,8 +200,7 @@ async function runTurn(turnId, text) {
     const target = write ? path.join(cwd, write[1]) : path.join(cwd, "..", "outside.txt");
     const it = item("fileChange", { status: "inProgress", changes: [{ path: target, kind: { type: "add" }, diff: "hello\n" }] });
     notify("item/started", { threadId, turnId, item: it });
-    const answer = await ask("item/fileChange/requestApproval", { threadId, turnId, itemId: it.id, reason: null, grantRoot: null });
-    const ok = answer.decision === "accept" || answer.decision === "acceptForSession";
+    const ok = await allowed(turnId, it.id, [target]);
     if (ok) writeFileSync(target, "hello\n");
     notify("item/completed", { threadId, turnId, item: { ...it, status: ok ? "completed" : "declined" } });
     await message(turnId, ok ? `Wrote ${path.basename(target)}.` : "The edit was declined.");
@@ -145,11 +208,17 @@ async function runTurn(turnId, text) {
   }
   await message(turnId, `Hello from fake Codex (client ${clientName}).`);
   finish(turnId, "completed");
+  if (text.includes("goal")) {
+    const next = `turn_${++turnSeq}`;
+    current = next;
+    await runTurn(next, "wait");
+  }
 }
 
 function opened(id, p) {
-  const type = process.env.FAKE_CODEX_SANDBOX === "none" ? "dangerFullAccess" : p.sandbox === "read-only" ? "readOnly" : "workspaceWrite";
-  send({ id, result: { thread: { id: threadId }, cwd: p.cwd, approvalPolicy: p.approvalPolicy, sandbox: { type } } });
+  const asked = p.sandbox === "read-only" ? { type: "readOnly", networkAccess: false } : { type: "workspaceWrite", writableRoots: [], networkAccess: false };
+  const sandbox = process.env.FAKE_CODEX_SANDBOX === "none" ? { type: "dangerFullAccess" } : asked;
+  send({ id, result: { thread: { id: threadId, turns: [] }, cwd: p.cwd, approvalPolicy: p.approvalPolicy, approvalsReviewer: p.approvalsReviewer, sandbox } });
 }
 
 const rl = createInterface({ input: process.stdin });
@@ -157,11 +226,12 @@ rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === undefined) {
-    waiting.get(msg.id)?.(msg.result ?? {});
+    waiting.get(msg.id)?.(msg.result ?? { error: msg.error });
     waiting.delete(msg.id);
     return;
   }
   const p = msg.params ?? {};
+  if (process.env.FAKE_CODEX_LOG) appendFileSync(process.env.FAKE_CODEX_LOG, `${JSON.stringify(msg)}\n`);
   switch (msg.method) {
     case "initialize":
       clientName = p.clientInfo?.name ?? "";
@@ -170,6 +240,8 @@ rl.on("line", (line) => {
       return;
     case "config/read":
       return send({ id: msg.id, result: { config: { developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null }, origins: {}, layers: null } });
+    case "account/read":
+      return send({ id: msg.id, result: { account: null, requiresOpenaiAuth: process.env.FAKE_CODEX_PROVIDER !== "own" } });
     case "thread/start":
       started = { method: msg.method, ...p };
       threadId = "thr_new";
@@ -186,6 +258,7 @@ rl.on("line", (line) => {
       const turnId = `turn_${++turnSeq}`;
       current = turnId;
       turnParams = p;
+      policy = p.approvalPolicy;
       const text = (p.input?.at(-1)?.text ?? "").replace(/^<project>[\s\S]*<\/project>\s*/, "");
       if (text.includes("fail fast")) {
         notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });

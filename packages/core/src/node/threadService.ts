@@ -289,7 +289,7 @@ export class ThreadService {
 
   /**
    * Throws the thread's work away: force-removes the worktree and deletes its branch. The UI
-   * only calls this after the user confirms; the log and summary are kept for history.
+   * only calls this after the user confirms; the log is kept for history.
    *
    * Whatever git actually did is recorded before any error is reported, so the log never
    * claims a worktree that is gone, or loses track of a branch that is still there.

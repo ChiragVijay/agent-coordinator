@@ -3,7 +3,6 @@ import * as path from "node:path";
 import type { z } from "zod";
 import { ChatEvent } from "../chat";
 import {
-  Handoff,
   MemoryMeta,
   MemoryProposals,
   Project,
@@ -38,8 +37,6 @@ import {
  *   chat.jsonl               the coordinator chat, append-only; "New chat" moves it to chat-<time>.jsonl
  *   threads/<id>.json        snapshot of the thread (a cache of its log)
  *   threads/<id>.jsonl       append-only events
- *   threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
- *   handoffs/<id>.json       notes from one thread (or an MCP client) to another
  *   live/<id>.json           the window running the thread's turn now (see TurnLeases)
  *   live/chat/               the same for the coordinator chat, apart so no thread's name can match it
  *
@@ -68,11 +65,6 @@ export interface Store {
   readEvents(threadId: string): Promise<JsonlRead<ThreadEvent>>;
   /** The log's complete lines from byte `from` on, to pick up what another window wrote. */
   readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>>;
-  readSummary(threadId: string): Promise<string | null>;
-  writeSummary(threadId: string, text: string): Promise<void>;
-
-  listHandoffs(): Promise<Handoff[]>;
-  saveHandoff(handoff: Handoff): Promise<void>;
 
   readChat(): Promise<ChatEvent[]>;
   appendChat(event: ChatEvent): Promise<void>;
@@ -107,7 +99,7 @@ function assertId(id: string): string {
 }
 
 /** Files ignored in repo mode: logs and local snapshots stay private, memory is committed. */
-export const REPO_GITIGNORE = `# Agent Coordinator: memory, summaries and handoffs are committed;
+export const REPO_GITIGNORE = `# Agent Coordinator: the project memory is committed;
 # event logs and thread snapshots (machine-local paths) are not.
 threads/*.jsonl
 threads/*.json
@@ -129,7 +121,6 @@ export class FileStore implements Store {
   /** Creates the root folder, and in repo mode its .gitignore, if they are missing. */
   async ensureLayout(): Promise<void> {
     await fs.mkdir(path.join(this.root, "threads"), { recursive: true });
-    await fs.mkdir(path.join(this.root, "handoffs"), { recursive: true });
     if (this.mode === "repo") {
       const ignore = path.join(this.root, ".gitignore");
       const text = await readTextOrNull(ignore);
@@ -157,7 +148,7 @@ export class FileStore implements Store {
     return this.readJson(this.p("project.json"), (raw) => {
       const version = (raw as { schemaVersion?: unknown }).schemaVersion;
       if (typeof version === "number" && version > SCHEMA_VERSION) throw new NewerSchemaError(version);
-      return Project.parse(migrateProject(raw));
+      return Project.parse(raw);
     });
   }
 
@@ -246,29 +237,6 @@ export class FileStore implements Store {
     );
   }
 
-  readSummary(threadId: string): Promise<string | null> {
-    return readTextOrNull(this.p("threads", `${assertId(threadId)}.summary.md`));
-  }
-
-  writeSummary(threadId: string, text: string): Promise<void> {
-    const file = this.p("threads", `${assertId(threadId)}.summary.md`);
-    return this.queue.run(file, () => writeFileAtomic(file, text));
-  }
-
-  async listHandoffs(): Promise<Handoff[]> {
-    const names = await listDir(this.p("handoffs"));
-    const out: Handoff[] = [];
-    for (const n of names.filter((n) => n.endsWith(".json")).sort()) {
-      const h = await this.readJsonLenient(this.p("handoffs", n), Handoff);
-      if (h) out.push(h);
-    }
-    return out;
-  }
-
-  saveHandoff(handoff: Handoff): Promise<void> {
-    return this.writeJson(this.p("handoffs", `${assertId(handoff.id)}.json`), handoff);
-  }
-
   async readChat(): Promise<ChatEvent[]> {
     const file = this.p("chat.jsonl");
     return (await this.queue.run(file, () => readJsonLines(file, validChatEvent))).records;
@@ -298,11 +266,6 @@ async function listDir(dir: string): Promise<string[]> {
     if (isNotFound(err)) return [];
     throw err;
   }
-}
-
-/** Upgrades older project.json shapes to the current schema. Version 1 is the first. */
-function migrateProject(raw: unknown): unknown {
-  return raw;
 }
 
 /**
