@@ -2,6 +2,7 @@ import { type ReactNode, useRef } from "react";
 import { type AgentStatus, type AppState } from "@agent-coordinator/core";
 import { send } from "../host";
 import { useStore } from "../store";
+import { unwrapped } from "./command";
 import { Icon, type IconName } from "./Icon";
 import { usePending } from "./usePending";
 
@@ -68,7 +69,7 @@ export function Activity({ text }: { text: string }) {
   return (
     <div className="activity">
       <span className="spinner" aria-hidden="true" />
-      <span>{text}</span>
+      <span>{unwrapped(text)}</span>
     </div>
   );
 }

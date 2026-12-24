@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { agentLabel, count, type Thread, type ThreadEvent } from "@agent-coordinator/core";
 import { Ago } from "../components/Ago";
+import { unwrapped } from "../components/command";
 import { focusComposer } from "../components/Composer";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
@@ -104,10 +105,11 @@ export const Timeline = memo(function Timeline({
 });
 
 /** The reply as it arrives, and what the agent is doing. The only part that follows every token. */
-export function Streaming({ id, running, agent }: { id: string; running: boolean; agent: string }) {
+export function Streaming({ id, status, agent }: { id: string; status: Thread["status"]; agent: string }) {
   const live = useStore((s) => s.live[id]);
   const texts = Object.entries(live?.text ?? {});
-  const doing = live?.activity ?? (running && !texts.length ? `${agent} is working` : null);
+  // Codex announces a command before it asks to run it, so nothing is "running" while it waits.
+  const doing = status === "awaiting-approval" ? null : (live?.activity ?? (status === "running" && !texts.length ? `${agent} is working` : null));
   return (
     <>
       {texts.map(([itemId, text]) => (
@@ -162,7 +164,9 @@ const Steps = memo(
                   <>
                     <div className="step-line">
                       <Icon name={s.payload.tool === "command" ? "terminal" : "sparkle"} size={12} />
-                      <code className="grow">{s.payload.title}</code>
+                      <code className="grow" title={s.payload.title}>
+                        {unwrapped(s.payload.title)}
+                      </code>
                       <StepStatus status={s.payload.status} exitCode={s.payload.exitCode} />
                     </div>
                     {s.payload.output && <pre className="output">{s.payload.output}</pre>}
@@ -266,7 +270,7 @@ const Decided = memo(function Decided({ event: e, decision }: { event: Ev<"appro
   const text = d === "deny" ? "You denied" : d === "allow-always" ? "You always allow" : d === "allow" ? "You allowed" : "Not answered:";
   return (
     <p className="event">
-      {text} <code>{e.payload.title}</code>
+      {text} <code title={e.payload.title}>{unwrapped(e.payload.title)}</code>
     </p>
   );
 });

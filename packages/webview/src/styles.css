@@ -584,19 +584,10 @@ textarea.text-input {
 }
 
 .compact .thread-row-text {
-  flex-direction: row;
+  display: grid;
+  grid-template-columns: fit-content(60%) minmax(0, 1fr);
   align-items: baseline;
   gap: 6px;
-}
-
-.compact .name {
-  flex: 0 1 auto;
-  min-width: 40%;
-  max-width: max-content;
-}
-
-.compact .sub {
-  flex: 1;
 }
 
 .disclosure {

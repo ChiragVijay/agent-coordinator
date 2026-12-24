@@ -126,7 +126,7 @@ export function installDevHost(search = location.search): void {
     if (!(await stream(reply, alive, (t) => post({ type: "delta", threadId: id, itemId, text: t })))) return;
     diffs.set(id, diffs.get(id) ?? { base: "4f1c2aa", files: parseUnifiedDiff(SMALL_DIFF) });
     countDiff(id);
-    post({ type: "activity", threadId: id, text: null });
+    post({ type: "activity", threadId: id, text: "Running pnpm test" });
     record(
       id,
       { type: "agent-message", payload: { itemId, text: reply } },

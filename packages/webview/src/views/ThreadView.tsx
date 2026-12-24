@@ -63,7 +63,7 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
             <div className="rows">
               <Timeline thread={thread} events={log.events} elsewhere={elsewhere} />
             </div>
-            <Streaming id={id} running={thread.status === "running"} agent={label} />
+            <Streaming id={id} status={thread.status} agent={label} />
           </>
         )}
       </Follow>

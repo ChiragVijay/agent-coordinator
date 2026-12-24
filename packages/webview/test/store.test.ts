@@ -142,8 +142,11 @@ it("shows the reply so far when the view opens in the middle of one, once", () =
   hear({ type: "chatDelta", itemId: "a", text: "eads" });
   expect(store().chat.text).toEqual({});
   const open: HostMessage[] = [{ type: "chat", events: [asked] }, { type: "chatDelta", itemId: "a", text: "Three threads" }, { type: "chatActivity", text: "Reading" }];
-  hear(...open, { type: "chatDelta", itemId: "a", text: " are" });
-  expect(store().chat).toMatchObject({ events: [asked], text: { a: "Three threads are" }, activity: "Reading" });
+  hear(...open);
+  expect(store().chat).toMatchObject({ events: [asked], text: { a: "Three threads" }, activity: "Reading" });
+  // Once it speaks again, it is done reading.
+  hear({ type: "chatDelta", itemId: "a", text: " are" });
+  expect(store().chat).toMatchObject({ text: { a: "Three threads are" }, activity: null });
   // The host sends all of it again when another view opens.
   hear(...open);
   expect(store().chat.text).toEqual({ a: "Three threads" });

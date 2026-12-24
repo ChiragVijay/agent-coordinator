@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { ThreadEvent } from "@agent-coordinator/core";
+import { unwrapped } from "../src/components/command";
 import { Markdown } from "../src/components/Markdown";
 import { read } from "../src/views/Timeline";
 
@@ -34,6 +35,20 @@ it("reads a very long log quickly", () => {
   expect(read(log).rows).toHaveLength(50_000);
   // One pass takes a few milliseconds. Looking each row up in the log took many seconds.
   expect(performance.now() - start).toBeLessThan(1000);
+});
+
+it.each([
+  ["Wants to run /bin/bash -lc 'pnpm test --run'", "Wants to run pnpm test --run"],
+  ["bash -lc ls", "ls"],
+  ['/usr/bin/zsh -c "git status"', "git status"],
+  // Cut short on the way here, so the closing quote is gone.
+  ["Running /bin/bash -lc 'cat a.txt…", "Running cat a.txt…"],
+  // What is inside is not certain, so all of it stays.
+  [`bash -lc 'echo '"'"'hi'"'"''`, `bash -lc 'echo '"'"'hi'"'"''`],
+  ['bash -lc "echo $HOME"', 'bash -lc "echo $HOME"'],
+  ["pnpm test", "pnpm test"],
+])("shows the command inside a shell's wrapper: %s", (raw, shown) => {
+  expect(unwrapped(raw)).toBe(shown);
 });
 
 const html = (text: string) => renderToStaticMarkup(<Markdown text={text} />);

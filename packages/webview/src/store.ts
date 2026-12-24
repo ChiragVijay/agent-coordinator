@@ -164,7 +164,7 @@ export const useStore = create<UiStore>((set, get) => ({
       case "delta": {
         const live = s.live[msg.threadId];
         // Half a sentence reads as nonsense: the stored message follows.
-        if (live?.followed) set({ live: { ...s.live, [msg.threadId]: { ...live, text: append(live.text, msg.itemId, msg.text) } } });
+        if (live?.followed) set({ live: { ...s.live, [msg.threadId]: { ...live, ...spoken(live, msg) } } });
         return;
       }
       case "activity": {
@@ -190,7 +190,7 @@ export const useStore = create<UiStore>((set, get) => ({
       }
       case "chatDelta":
         // Before the log is here this would be a piece from the middle; all of it comes after the log.
-        if (s.chat.loaded) set({ chat: { ...s.chat, text: append(s.chat.text, msg.itemId, msg.text) } });
+        if (s.chat.loaded) set({ chat: { ...s.chat, ...spoken(s.chat, msg) } });
         return;
       case "chatActivity":
         set({ chat: { ...s.chat, activity: msg.text } });
@@ -263,8 +263,9 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   return rest;
 }
 
-function append(text: Record<string, string>, itemId: string, more: string): Record<string, string> {
-  return { ...text, [itemId]: (text[itemId] ?? "") + more };
+/** More of a message. An agent that is speaking has finished what it was doing before. */
+function spoken(live: Live, more: { itemId: string; text: string }): Live {
+  return { text: { ...live.text, [more.itemId]: (live.text[more.itemId] ?? "") + more.text }, activity: null };
 }
 
 /** A sent message showed up in its log, so it leaves its box. Anything typed after it stays. */

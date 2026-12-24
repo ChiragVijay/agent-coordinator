@@ -19,9 +19,12 @@ export function MemoryPage({ show }: { show: string | undefined }) {
   // Opened from the chat's line about a change: go to the section it is about.
   useEffect(() => {
     if (!show) return;
-    const target = page.current?.querySelector<HTMLElement>(`[data-section="${CSS.escape(show)}"]`);
-    target?.scrollIntoView({ block: "start" });
-    target?.focus({ preventScroll: true });
+    const box = page.current;
+    const target = box?.querySelector<HTMLElement>(`[data-section="${CSS.escape(show)}"]`);
+    if (!box || !target) return;
+    // Not scrollIntoView: that also moves the frames VS Code puts around this page, for good.
+    box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    target.focus({ preventScroll: true });
   }, [show]);
 
   if (!app.project) return <NoRepo app={app} />;

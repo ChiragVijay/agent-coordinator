@@ -1,4 +1,5 @@
 import { type AppState, count, type DiffStats, type Thread } from "@agent-coordinator/core";
+import { unwrapped } from "./command";
 
 /** A thread that stopped cleanly with changes nobody has merged yet. */
 export function readyToReview(t: Thread, stats: DiffStats | undefined): boolean {
@@ -21,8 +22,8 @@ export function standing(t: Thread, stats: DiffStats | undefined, elsewhere: boo
     return t.merged ? `Merged into ${t.merged.into}` : "Archived";
   }
   if (elsewhere) return "Running in another window";
-  if (t.status === "running") return activity ?? "Working";
-  if (t.note) return t.note;
+  if (t.status === "running") return activity ? unwrapped(activity) : "Working";
+  if (t.note) return unwrapped(t.note);
   if (t.status === "awaiting-approval") return "Needs your approval";
   if (t.merged) return `Merged into ${t.merged.into}`;
   return stats ? `${count(stats.files, "file")} to review` : "No changes yet";

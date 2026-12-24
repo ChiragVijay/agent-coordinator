@@ -93,7 +93,11 @@ describe("the whole way through", () => {
     await pass(4000);
     expect(text()).toContain("Restart testWants to run pnpm test");
     await click(/^Restart test/);
+    // Codex announces the command before it asks. It is not running yet.
+    expect(text()).toContain("Run this command?");
+    expect(text()).not.toContain("Running pnpm test");
     await click("Allow");
+    expect(text()).toContain("Running pnpm test");
     await pass(6000);
     expect(text()).toContain("You allowed pnpm test");
     await click("Review and merge");
