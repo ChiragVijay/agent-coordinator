@@ -23,7 +23,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?chat=elsewhere", "Answering in another VS Code window"],
   ["?chat=failed", /could not answer.*usage limit.*Try again/],
   ["?chat=stopped", /Stopped\..*Ask again/],
-  ["?chat=refused", "The coordinator is not wired up yet.", () => type("Message the coordinator", "Hello"), () => click("Send")],
+  ["?chat=refused", "The coordinator was stopped while it was starting.", () => type("Message the coordinator", "Hello"), () => click("Send")],
   ["?chat=long", "Question 30"],
   ["?codex=missing", "npm install -g @openai/codex"],
   ["?codex=signed-out", "codex login"],

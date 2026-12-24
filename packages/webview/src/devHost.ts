@@ -361,7 +361,7 @@ export function installDevHost(search = location.search): void {
         }
         return;
       case "askCoordinator":
-        if (is("chat", "refused")) return fail("The coordinator is not wired up yet.");
+        if (is("chat", "refused")) return fail("The coordinator was stopped while it was starting.");
         return answer(msg.text);
       case "stopCoordinator":
         return end("interrupted");

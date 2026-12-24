@@ -111,7 +111,7 @@ function Section({ section: s, duplicated }: { section: MemorySectionView; dupli
     <section className="mem-section" data-section={s.heading} tabIndex={-1} aria-label={s.heading}>
       <div className="mem-head">
         <h2 className="grow">{s.heading}</h2>
-        {s.updatedAt && (
+        {s.updatedAt && s.body.trim() && (
           <span className="muted small">
             {s.updatedBy === "user" ? "you" : "coordinator"} <Ago ts={s.updatedAt} />
           </span>
