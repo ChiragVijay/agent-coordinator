@@ -126,6 +126,14 @@ export class AgentRunner {
     return this.busy.has(threadId);
   }
 
+  /** Refuses an action on a working thread, before anything is stopped, so it never cuts a turn short. */
+  assertIdle(threadId: string, action: string): void {
+    const t = this.threads.get(threadId);
+    if (hasTurnInProgress(t) || this.isBusy(threadId)) {
+      throw new ThreadError(`${t.name} is working. Stop its turn before ${action}.`);
+    }
+  }
+
   /** True while any thread has an agent process. */
   hasSessions(): boolean {
     return this.live.size > 0;
