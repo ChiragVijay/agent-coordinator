@@ -9,7 +9,11 @@
 //   "crash"   prints to stderr and exits with code 3
 //   "move A to B" moves file A to B (asking about the edit first)
 //   "fail fast" reports the turn finished, as failed, before answering turn/start
+//   "show settings" replies with what the client asked for, as JSON
+//   "say: X"  replies with X
+// Only the user's own words count: the last part of the input, without the coordinator's <project> block.
 // Anything else gets a short streamed reply.
+// FAKE_CODEX_SANDBOX=none makes it report a session without a sandbox.
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
@@ -35,6 +39,10 @@ if (args[0] !== "app-server") {
 
 const cwd = process.cwd();
 let clientName = "";
+/** How many more times resuming "thr_shared" finds another process still using it. */
+let releases = 2;
+let started = null;
+let turnParams = null;
 let threadId = "";
 let turnSeq = 0;
 let itemSeq = 0;
@@ -75,6 +83,14 @@ function finish(turnId, status) {
 
 async function runTurn(turnId, text) {
   notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
+  if (text.includes("show settings")) {
+    await message(turnId, JSON.stringify({ started, turn: turnParams }));
+    return finish(turnId, "completed");
+  }
+  if (text.startsWith("say: ")) {
+    await message(turnId, text.slice(5));
+    return finish(turnId, "completed");
+  }
   if (text.includes("crash")) {
     process.stderr.write("fatal: fake crash\n");
     process.exit(3);
@@ -131,6 +147,11 @@ async function runTurn(turnId, text) {
   finish(turnId, "completed");
 }
 
+function opened(id, p) {
+  const type = process.env.FAKE_CODEX_SANDBOX === "none" ? "dangerFullAccess" : p.sandbox === "read-only" ? "readOnly" : "workspaceWrite";
+  send({ id, result: { thread: { id: threadId }, cwd: p.cwd, approvalPolicy: p.approvalPolicy, sandbox: { type } } });
+}
+
 const rl = createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   if (!line.trim()) return;
@@ -147,17 +168,25 @@ rl.on("line", (line) => {
       return send({ id: msg.id, result: { userAgent: "fake", codexHome: cwd, platformFamily: "unix", platformOs: "linux" } });
     case "initialized":
       return;
+    case "config/read":
+      return send({ id: msg.id, result: { config: { developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null }, origins: {}, layers: null } });
     case "thread/start":
+      started = { method: msg.method, ...p };
       threadId = "thr_new";
-      return send({ id: msg.id, result: { thread: { id: threadId }, cwd: p.cwd, approvalPolicy: p.approvalPolicy, sandbox: p.sandbox } });
+      return opened(msg.id, p);
     case "thread/resume":
+      if (p.threadId === "thr_shared" && releases-- > 0) {
+        return send({ id: msg.id, error: { code: -32600, message: "thread thr_shared already has an active writer" } });
+      }
       if (p.threadId === "thr_gone") return send({ id: msg.id, error: { code: -32600, message: "no rollout found" } });
+      started = { method: msg.method, ...p };
       threadId = p.threadId;
-      return send({ id: msg.id, result: { thread: { id: threadId } } });
+      return opened(msg.id, p);
     case "turn/start": {
       const turnId = `turn_${++turnSeq}`;
       current = turnId;
-      const text = (p.input ?? []).map((i) => i.text ?? "").join(" ");
+      turnParams = p;
+      const text = (p.input?.at(-1)?.text ?? "").replace(/^<project>[\s\S]*<\/project>\s*/, "");
       if (text.includes("fail fast")) {
         notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
         notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: "fast failure" }, items: [] } });

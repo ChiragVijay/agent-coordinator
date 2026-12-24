@@ -13,12 +13,21 @@ export interface SessionListener {
   closed(): void;
 }
 
+/**
+ * What an agent should know before the user's own words: the project memory, or its role. Asked
+ * for again before every turn, because it changes: an agent that was last told something else
+ * (or was resumed, and may have been) is told the new text along with that turn.
+ */
+export type Instructions = () => Promise<string | null>;
+
 export interface StartOptions {
   /** The thread's worktree; the agent works only here. */
   cwd: string;
   /** The agent's own session id from an earlier run, to carry on where it left off. */
   resumeSessionId: string | null;
-  instructions: string | null;
+  instructions: Instructions | null;
+  /** The agent may look but not touch: no edits, no commands that write, and no asking to. */
+  readOnly?: boolean;
   listener: SessionListener;
 }
 
@@ -42,4 +51,13 @@ export interface AgentAdapter {
   /** Finds the agent, reads its version and checks that it is signed in. */
   detect(): Promise<AgentStatus>;
   start(options: StartOptions): Promise<AgentSession>;
+}
+
+/** The same agent, with every session it starts given these instructions. */
+export function withInstructions(adapter: AgentAdapter, instructions: Instructions): AgentAdapter {
+  return {
+    id: adapter.id,
+    detect: () => adapter.detect(),
+    start: (options) => adapter.start({ ...options, instructions }),
+  };
 }
