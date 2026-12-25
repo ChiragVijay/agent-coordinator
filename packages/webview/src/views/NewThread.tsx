@@ -54,37 +54,40 @@ export function NewThread() {
       <PageHead back="Back to threads" onBack={() => go({ at: "threads" })} title="New thread" />
       <div className="scroll pad stack">
         {empty && <CommitFirst />}
-        <label className="field">
-          <strong>What should Codex do?</strong>
-          <textarea
-            className="input task"
-            data-autofocus=""
-            rows={3}
-            maxLength={MAX_MESSAGE}
-            placeholder="Say what to build, fix or find out"
-            value={task}
-            onChange={(e) => setDraft(TASK_BOX, e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-              e.preventDefault();
-              create();
-            }}
-          />
-        </label>
-        {notReady && <AgentNotice agent={notReady} />}
-        <div className="row">
-          <span className="grow">
-            <ModelPicker
-              catalog={codex?.models}
-              under={app.models.threads}
-              value={model}
-              onChange={(newModel) => useStore.setState({ newModel })}
+        <div className="field">
+          <label htmlFor="task">
+            <strong>What should Codex do?</strong>
+          </label>
+          <div className="composer down">
+            <textarea
+              id="task"
+              className="task"
+              data-autofocus=""
+              rows={3}
+              maxLength={MAX_MESSAGE}
+              placeholder="Say what to build, fix or find out"
+              value={task}
+              onChange={(e) => setDraft(TASK_BOX, e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                create();
+              }}
             />
-          </span>
-          <button type="submit" className="btn" disabled={!ready}>
-            {creating ? "Starting…" : "Start thread"}
-          </button>
+            <div className="composer-bar">
+              <ModelPicker
+                catalog={codex?.models}
+                under={app.models.threads}
+                value={model}
+                onChange={(newModel) => useStore.setState({ newModel })}
+              />
+              <button type="submit" className="btn" disabled={!ready}>
+                {creating ? "Starting…" : "Start thread"}
+              </button>
+            </div>
+          </div>
         </div>
+        {notReady && <AgentNotice agent={notReady} />}
         <p className="muted small">
           Codex works freely in its own copy of {app.repo.branch}, asks before going outside it, and never merges by itself.
         </p>

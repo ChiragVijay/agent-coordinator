@@ -66,7 +66,7 @@ describe("the coordinator chat in VS Code", () => {
     await until((s) => !s.chat.running);
     assert.ok(posted.some((m) => m.type === "chatDelta"), "the answer should stream");
     const events = await chat();
-    assert.deepEqual(events.map((e) => e.type), ["user-message", "session-started", "agent-message", "turn-complete"]);
+    assert.deepEqual(events.map((e) => e.type), ["user-message", "session-started", "agent-message", "usage", "turn-complete"]);
     assert.equal(reply(events).text, "Nobody is working yet.");
     await send({ type: "refresh" });
     assert.deepEqual(await chat(), events);

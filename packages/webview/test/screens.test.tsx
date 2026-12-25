@@ -13,7 +13,7 @@ afterEach(close);
 function check() {
   expect(problems).toEqual([]);
   expect(text()).not.toContain("ran into a problem");
-  const controls = [...document.querySelectorAll("button, input, textarea, select, summary")];
+  const controls = [...document.querySelectorAll("button, input, textarea, summary")];
   expect(controls.filter((el) => !nameOf(el) && !el.getAttribute("placeholder")).map((el) => el.outerHTML)).toEqual([]);
 }
 
@@ -56,7 +56,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui", "Done 18m ago"],
   ["?thread=memory-page-ui", "rg -n worktree", () => click(/^Ran 1 command/)],
   ["?thread=memory-page-ui", "Open a terminal here", () => click("More actions")],
-  ["?thread=memory-page-ui&usage=high", "Used in total", () => click(/% full$/)],
+  ["?thread=memory-page-ui&usage=high", "Used in total", () => click("Conversation 67% full")],
   ["?thread=memory-page-ui&codex=missing", "npm install -g @openai/codex"],
   ["?thread=routing-evals", "Started from main"],
   ["?thread=crash-on-start", "Restart Codex"],
@@ -764,11 +764,6 @@ it("tells a screen reader how an answer ended", async () => {
 
 it("leaves out what does not matter yet", async () => {
   await open("?thread=memory-page-ui");
-  expect(text()).not.toContain("full");
-  await close();
-  await open("?thread=memory-page-ui&usage=high");
-  expect(text()).toContain("Conversation 67% full");
-  await close();
   // VS Code has a "+" above the sidebar. An empty page still says how to start.
   await open("?view=threads");
   expect(controls()).not.toContain("New thread");
@@ -779,37 +774,54 @@ it("leaves out what does not matter yet", async () => {
 });
 
 it("picks a model for the coordinator, for one thread, and for a new one", async () => {
-  const list = (name: string) => control(name) as HTMLSelectElement;
-  const shown = () => ["Model", "Reasoning"].map((l) => list(l).closest(".pick")!.querySelector(".pick-text")!.textContent);
+  const shown = () => nameOf(control(/^Model: /));
+  const picked = () => [...document.querySelectorAll('[aria-checked="true"]')].map((el) => el.textContent);
   await open("?chat=empty");
-  expect(shown()).toEqual(["GPT-6.3-Astra", "High"]);
-  expect([...list("Model").options].map((o) => o.text)).toEqual(["GPT-6.3-Astra (default)", "GPT-6.2-Sol", "GPT-6-Luna"]);
-  await type("Reasoning", "max");
-  expect(shown()).toEqual(["GPT-6.3-Astra", "Max"]);
-  // This one cannot think that hard, so it goes back to its own default.
-  await type("Model", "gpt-6-luna");
-  expect(shown()).toEqual(["GPT-6-Luna", "Medium"]);
+  expect(shown()).toBe("Model: GPT-6.3-Astra, High reasoning");
+  await click(/^Model: /);
+  expect(picked()).toEqual(["GPT-6.3-Astra Default", "High"]);
+  expect(document.activeElement?.textContent).toBe("GPT-6.3-Astra Default");
+  await click("Max");
+  expect(shown()).toBe("Model: GPT-6.3-Astra, Max reasoning");
+  // This one cannot think that hard, so it goes back to its own default. The menu is still open.
+  await click("GPT-6-Luna");
+  expect(shown()).toBe("Model: GPT-6-Luna, Medium reasoning");
+  expect(picked()).toEqual(["GPT-6-Luna", "Medium Default"]);
+  await press("High", "Escape");
+  expect(picked()).toEqual([]);
+  expect(document.activeElement).toBe(control(/^Model: /));
 
   await close();
   await open("?thread=memory-page-ui");
-  expect(shown()).toEqual(["GPT-6.3-Astra", "Low"]);
-  await type("Model", "gpt-6.2-sol");
-  expect(shown()).toEqual(["GPT-6.2-Sol", "Low"]);
-  await type("Model", "");
+  await click(/^Model: /);
+  await click("GPT-6.2-Sol");
+  expect(shown()).toBe("Model: GPT-6.2-Sol, Low reasoning");
+  await click("GPT-6.3-Astra Default");
   expect(useStore.getState().app?.threads.find((t) => t.id === "memory-page-ui")?.model).toBeNull();
 
   await close();
   await open("?view=new-thread");
-  await type("Model", "gpt-6-luna");
-  await type("Reasoning", "high");
+  await click(/^Model: /);
+  await click("GPT-6-Luna");
+  await click("High");
   await type("What should Codex do?", "Add a restart test");
   await click("Start thread");
   await pass(900);
   expect(text()).toContain("Add a restart test");
-  expect(shown()).toEqual(["GPT-6-Luna", "High"]);
+  expect(shown()).toBe("Model: GPT-6-Luna, High reasoning");
   expect(useStore.getState().newModel).toBeNull();
   check();
   await close();
   await open("?codex=missing");
-  expect(document.querySelector("select")).toBeNull();
+  expect(() => control(/^Model: /)).toThrow();
+});
+
+it("shows how full the coordinator's conversation is, and says what to do about it", async () => {
+  await open("?usage=high");
+  await click("Conversation 83% full");
+  expect(text()).toContain("New chat starts fresh, and keeps the memory.");
+  check();
+  await close();
+  await open("?chat=empty");
+  expect(() => control(/% full$/)).toThrow();
 });

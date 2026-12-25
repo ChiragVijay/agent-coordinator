@@ -147,6 +147,21 @@ describe("asking the coordinator", () => {
     expect(w.seen.failed).toEqual([]);
   });
 
+  it("keeps how full the conversation is", async () => {
+    const w = await open();
+    const tokens = { input: 90, cachedInput: 0, output: 10, reasoningOutput: 0, total: 100 };
+    const usage = { lastTurn: tokens, total: tokens, contextTokens: 100, contextWindow: 200 };
+    w.agent.onSend = (s) => {
+      s.say("Hello.");
+      s.emit("usage", { turnId: "t", usage });
+      s.end();
+    };
+    await w.chat.ask("Hi");
+    await w.idle();
+    expect(w.types()).toEqual(["user-message", "session-started", "agent-message", "usage", "turn-complete"]);
+    expect(lastOf(w.heard, "usage").payload).toEqual({ usage });
+  });
+
   it("runs an agent that may only read, in the repository, and knows the memory as it is now", async () => {
     const repo = tempRepo();
     const w = await windowOn(tempDir("ac-store-"), repo);

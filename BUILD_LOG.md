@@ -93,3 +93,6 @@ One dated line per decision or surprise.
   - The list comes from Codex (`model/list`), so nothing about models is hard-coded; without one, the menus stay away and the settings still work.
   - Codex keeps a model it was once told. While nobody has picked one, a new conversation names none; after that, and in a resumed one, the default is named too, so "default" always means the current Codex config.
   - A thread without a choice follows the settings, also when they change later.
+- 2026-12-25: The message box follows the Codex app, as Chirag asked: one quiet button with the model and its reasoning, a ring for how full the conversation is, and round Send and Stop buttons.
+  - One menu holds both lists and stays open, so both can be set in one go. It lines up with the box, not the button, so it fits a 220 px sidebar.
+  - The ring always shows once an answer has come (it used to be a line of text from 60%). The coordinator's log keeps a `usage` event for its own.

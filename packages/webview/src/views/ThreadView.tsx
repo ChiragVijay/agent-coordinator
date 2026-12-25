@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
 import { Composer } from "../components/Composer";
+import { ContextRing } from "../components/ContextRing";
 import { ModelPicker } from "../components/ModelPicker";
 import { Follow } from "../components/Follow";
-import { formatBytes, formatTokens } from "../components/format";
+import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
-import { Menu, type MenuItem, useDismiss } from "../components/Menu";
+import { Menu, type MenuItem } from "../components/Menu";
 import { AgentNotice, Announce, Merging, Notice } from "../components/notices";
 import { PageHead } from "../components/PageHead";
 import { DiffCount } from "../components/ThreadRow";
@@ -116,6 +117,7 @@ function Footer({
 }) {
   const stats = useStore((s) => s.app?.stats[t.id]);
   const models = useStore((s) => s.app?.models.threads);
+  const bytes = useStore((s) => s.app?.worktreeUsage?.perThread[t.id]);
   const go = useStore((s) => s.go);
   const [restoring, restore] = usePending(t.status);
   const notReady = agent && agent.state !== "ready" ? agent : null;
@@ -186,72 +188,30 @@ function Footer({
             onStop={elsewhere || !hasTurnInProgress(t) ? undefined : () => send({ type: "interruptTurn", id: t.id })}
             blocked={!!notReady || elsewhere}
           >
+            <ContextRing usage={t.usage} who={label} fresh="A new thread starts fresh.">
+              {agent?.account === "ChatGPT" && (
+                <>
+                  <dt>Paid by</dt>
+                  <dd>your ChatGPT plan</dd>
+                </>
+              )}
+              {bytes !== undefined && (
+                <>
+                  <dt>Its copy on disk</dt>
+                  <dd>{formatBytes(bytes)}</dd>
+                </>
+              )}
+            </ContextRing>
             <ModelPicker
               catalog={agent?.models}
               under={models}
               value={t.model}
               onChange={(m) => send({ type: "setThreadModel", id: t.id, model: m.model || m.effort ? m : null })}
             />
-            {t.usage && <Usage thread={t} account={agent?.account ?? null} />}
           </Composer>
         </>
       )}
     </footer>
-  );
-}
-
-/** From here on it is worth knowing how full a conversation is. */
-const WELL_FILLED = 60;
-
-/** How full the conversation is once that matters, in words, with the numbers behind it on request. */
-function Usage({ thread: t, account }: { thread: Thread; account: string | null }) {
-  const bytes = useStore((s) => s.app?.worktreeUsage?.perThread[t.id]);
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLSpanElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  useDismiss(open, root, (refocus) => {
-    setOpen(false);
-    if (refocus) button.current?.focus();
-  });
-  const u = t.usage;
-  if (!u?.contextWindow) return null;
-  const label = agentLabel(t.agent);
-  const percent = Math.min(100, Math.round((u.contextTokens / u.contextWindow) * 100));
-  if (percent < WELL_FILLED) return null;
-  return (
-    <span className="menu-root" ref={root}>
-      <button type="button" ref={button} className={percent >= 80 ? "line-btn warn" : "line-btn"} aria-expanded={open} onClick={() => setOpen(!open)}>
-        Conversation {percent}% full
-      </button>
-      {open && (
-        <div className="popover" role="region" aria-label="Usage">
-          <p>
-            This conversation fills {percent}% of what {label} can keep in mind. When it is full, {label} shortens the older parts to
-            go on and can lose detail. A new thread starts fresh.
-          </p>
-          <dl>
-            <dt>In mind now</dt>
-            <dd>
-              {formatTokens(u.contextTokens)} of {formatTokens(u.contextWindow)} tokens
-            </dd>
-            <dt>Used in total</dt>
-            <dd>{formatTokens(u.total.total)} tokens</dd>
-            {account === "ChatGPT" && (
-              <>
-                <dt>Paid by</dt>
-                <dd>your ChatGPT plan</dd>
-              </>
-            )}
-            {bytes !== undefined && (
-              <>
-                <dt>Its copy on disk</dt>
-                <dd>{formatBytes(bytes)}</dd>
-              </>
-            )}
-          </dl>
-        </div>
-      )}
-    </span>
   );
 }
 

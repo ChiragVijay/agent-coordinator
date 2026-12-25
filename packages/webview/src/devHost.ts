@@ -206,6 +206,7 @@ export function installDevHost(search = location.search): void {
     if (!(await stream(raw, alive, (t) => reply(itemId, t)))) return;
     now.text = "";
     say({ type: "agent-message", payload: { itemId, text: splitReply(raw).text, suggestions: [suggestion], memory: [{ heading: "Open questions", applied: true }] } });
+    say({ type: "usage", payload: { usage: USAGE } });
     end("completed");
   };
   const end = (status: "completed" | "interrupted" | "failed", error: string | null = null) => {
@@ -467,6 +468,7 @@ const CODEX: AppState["agents"][number] = {
     models: [
       { id: "gpt-6.3-astra", name: "GPT-6.3-Astra", description: "Our most capable and intuitive model.", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "low" },
       { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "low" },
+      ...["GPT-6.2-Astra", "GPT-6.1-Terra", "GPT-6.1-Sol", "GPT-6-Astra", "GPT-6-Sol"].map((name) => ({ id: name.toLowerCase(), name, description: "", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "low" })),
       { id: "gpt-6-luna", name: "GPT-6-Luna", description: "Fast and affordable model for easier tasks.", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
     ],
     default: { model: "gpt-6.3-astra", effort: null },
@@ -714,6 +716,7 @@ function sampleChat(is: Is): ChatEvent[] {
         ],
       },
     }),
+    at(7, { type: "usage", payload: { usage: is("usage", "high") ? { ...USAGE, contextTokens: 215_000 } : USAGE } }),
     ...(is("threads", "none") ? [] : [at(7, { type: "suggestion-done", payload: { suggestionId: "s-log", outcome: "taken", threadId: "event-log-store" } })]),
     at(7, { type: "turn-complete", payload: { status: "completed", error: null } }),
   ];

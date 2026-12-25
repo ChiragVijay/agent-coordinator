@@ -28,7 +28,7 @@ Worktrees live outside the store and outside the repository, in a folder next to
 
 The setting `agentCoordinator.worktreesFolder` picks another folder (relative paths start from the repository, `~` is your home folder). Existing threads keep their worktrees where they are.
 
-The menus under each message box pick the model and how hard it thinks, from what Codex offers on your account. The coordinator's choice is saved in your settings (`agentCoordinator.coordinator.model` and `.reasoning`); a thread's stays with that thread. `agentCoordinator.threads.model` and `.reasoning` are the default for threads. Left empty, both follow your Codex config.
+The menu in each message box picks the model and how hard it thinks, from what Codex offers on your account. The coordinator's choice is saved in your settings (`agentCoordinator.coordinator.model` and `.reasoning`); a thread's stays with that thread. `agentCoordinator.threads.model` and `.reasoning` are the default for threads. Left empty, both follow your Codex config.
 
 ## What the agents may do
 

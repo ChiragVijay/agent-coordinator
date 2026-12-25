@@ -391,6 +391,10 @@ export class ChatService {
           await this.said(e.payload.itemId, e.payload.text);
           turn.streamed.delete(e.payload.itemId);
         });
+      case "usage":
+        return this.inOrder(async () => {
+          if (!turn.ended) await this.log.write([{ type: "usage", payload: { usage: e.payload.usage } }]);
+        });
       case "turn-complete":
         return this.inOrder(() => this.end(turn, e.payload.status, e.payload.error));
       case "approval-request":

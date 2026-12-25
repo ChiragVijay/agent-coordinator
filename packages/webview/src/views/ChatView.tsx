@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { ACTIONS_FENCE, type ChatEvent, type MemoryChange, splitReply, type Suggestion } from "@agent-coordinator/core";
 import { Clamp, UserMessage } from "../components/Clamp";
 import { Composer, focusComposer } from "../components/Composer";
+import { ContextRing } from "../components/ContextRing";
 import { Follow } from "../components/Follow";
 import { listed } from "../components/format";
 import { Icon } from "../components/Icon";
@@ -18,6 +19,8 @@ type Ev<T extends ChatEvent["type"]> = Extract<ChatEvent, { type: T }>;
 type Done = Ev<"suggestion-done">["payload"];
 
 const ask = (text: string) => ({ type: "askCoordinator", text }) as const;
+
+const usageOf = (events: readonly ChatEvent[]) => events.filter((e) => e.type === "usage").at(-1)?.payload.usage ?? null;
 
 /** The home screen: a conversation with the coordinator, which reads and suggests but changes nothing itself. */
 export function ChatView() {
@@ -62,6 +65,7 @@ export function ChatView() {
           onStop={elsewhere ? undefined : () => send({ type: "stopCoordinator" })}
           blocked={!!notReady || elsewhere}
         >
+          <ContextRing usage={usageOf(events)} who="the coordinator" fresh="New chat starts fresh, and keeps the memory." />
           <ModelPicker
             catalog={codex?.models}
             value={app.models.coordinator}

@@ -35,7 +35,7 @@ export function Composer({
   /** Missing when the turn can only be stopped elsewhere. */
   onStop?: (() => void) | undefined;
   blocked?: boolean;
-  /** Small extras for the box's lower left corner. */
+  /** Small extras next to the send button. */
   children?: ReactNode;
 }) {
   const text = useStore((s) => s.drafts[box] ?? "");
@@ -64,25 +64,21 @@ export function Composer({
           post();
         }}
       />
+      {working && text.trim() && <p className="composer-hint muted small">You can send this once {who} is done.</p>}
       <div className="composer-bar">
-        <span className="grow">
-          {working && text.trim() ? (
-            <span className="muted small">You can send this once {who} is done.</span>
-          ) : (
-            children
-          )}
-        </span>
+        {children}
         {working && onStop ? (
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-send"
+            aria-label="Stop"
+            title="Stop"
             onClick={() => {
               onStop();
               focusComposer();
             }}
           >
             <Icon name="stop" />
-            Stop
           </button>
         ) : (
           <button type="button" className="btn btn-send" aria-label="Send" title="Send (Enter)" disabled={!ready} onClick={post}>
