@@ -1,22 +1,25 @@
 import * as vscode from "vscode";
 import type { ChatState, HostMessage, WebviewMessage } from "@agent-coordinator/core";
-import { type ChatHooks, ChatService, type AgentAdapter, type Workspace } from "@agent-coordinator/core/node";
+import { type ChatHooks, ChatService, type AgentAdapter, type Finished, type Workspace } from "@agent-coordinator/core/node";
 
 type ChatMessage = Extract<
   WebviewMessage,
-  { type: "loadChat" | "askCoordinator" | "stopCoordinator" | "newChat" | "previousChat" | "takeSuggestion" | "dismissSuggestion" }
+  { type: "loadChat" | "askCoordinator" | "stopCoordinator" | "restartCoordinator" | "undoMemory" | "takeSuggestion" | "dismissSuggestion" }
 >;
 
 /** What the coordinator needs from the rest of the extension. */
-export interface CoordinatorHost extends Pick<ChatHooks, "createThread" | "messageThread" | "changesOf" | "failed" | "log"> {
+export interface CoordinatorHost extends Pick<ChatHooks, "startThread" | "messageThread" | "settings" | "changesOf" | "failed" | "log"> {
   agent: AgentAdapter;
   /** This window's id in leases. */
   window: string;
   post(message: HostMessage): void;
   /** Something in the state the views show may have changed. */
   stateChanged(): void;
-  /** A question asked in this window has its answer, or never will. Not called when the user stopped it. */
-  answered(failed: boolean): void;
+  /**
+   * The coordinator has answered in this window, or never will. `unasked`: finished threads made
+   * it speak, not the user. Not called when the user stopped it.
+   */
+  answered(failed: boolean, unasked: boolean): void;
 }
 
 /** How often to look at the log while another window's coordinator answers, besides watching it. */
@@ -32,8 +35,8 @@ export class Coordinator implements vscode.Disposable {
   private watcher: vscode.FileSystemWatcher | undefined;
   private timer: NodeJS.Timeout | undefined;
   private readonly focus: vscode.Disposable;
-  /** A question asked in this window is being answered. */
-  private asked = false;
+  /** What this window's coordinator is answering: the user, or the news of finished threads. */
+  private answering: "user" | "news" | null = null;
   /** Text that streamed in since the views last heard of it. ChatService keeps the whole of it. */
   private readonly unsent = new Map<string, string>();
   private beat: NodeJS.Timeout | undefined;
@@ -57,8 +60,9 @@ export class Coordinator implements vscode.Disposable {
       agent: host.agent,
       window: host.window,
       hooks: {
-        createThread: host.createThread,
+        startThread: host.startThread,
         messageThread: host.messageThread,
+        settings: host.settings,
         changesOf: host.changesOf,
         failed: host.failed,
         log: host.log,
@@ -67,10 +71,18 @@ export class Coordinator implements vscode.Disposable {
           for (const e of events) if (e.type === "agent-message") this.unsent.delete(e.payload.itemId);
           host.post({ type: "appendChat", events: [...events] });
           host.stateChanged();
-          const ended = events.find((e) => e.type === "turn-complete");
-          if (!ended || !this.asked) return;
-          this.asked = false;
-          if (ended.payload.status !== "interrupted") host.answered(ended.payload.status === "failed");
+          const { running, elsewhere } = this.state();
+          const here = running && !elsewhere;
+          for (const e of events) {
+            if (e.type === "user-message") this.answering = here ? "user" : null;
+            else if (e.type === "threads-finished") this.answering = here ? "news" : null;
+            // It went on by itself, so there is nothing to come back for yet.
+            else if (e.type === "suggestion-done" && e.payload.by === "coordinator" && this.answering === "news") this.answering = null;
+            else if (e.type === "turn-complete") {
+              if (this.answering && e.payload.status !== "interrupted") host.answered(e.payload.status === "failed", this.answering === "news");
+              this.answering = null;
+            }
+          }
         },
         replaced: (events) => {
           this.unsent.clear();
@@ -93,7 +105,7 @@ export class Coordinator implements vscode.Disposable {
   }
 
   state(): ChatState {
-    return this.chat?.state() ?? { running: false, elsewhere: false, previous: false };
+    return this.chat?.state() ?? { running: false, elsewhere: false };
   }
 
   /** Sends the first words at once, and what follows in beats for as long as there is more. */
@@ -103,15 +115,9 @@ export class Coordinator implements vscode.Disposable {
     this.unsent.clear();
   }
 
-  private async ask(chat: ChatService, text: string): Promise<void> {
-    this.asked = true;
-    try {
-      await chat.ask(text);
-    } catch (err) {
-      // Refused before anything was sent, unless an earlier question is still being answered.
-      this.asked = chat.state().running && !chat.state().elsewhere;
-      throw err;
-    }
+  /** A thread that the coordinator had put to work is done. */
+  async report(thread: Finished): Promise<void> {
+    await this.chat?.report(thread);
   }
 
   handle(msg: ChatMessage): Promise<void> | void {
@@ -120,13 +126,13 @@ export class Coordinator implements vscode.Disposable {
       case "loadChat":
         return this.chat.show();
       case "askCoordinator":
-        return this.ask(this.chat, msg.text);
+        return this.chat.ask(msg.text);
       case "stopCoordinator":
         return this.chat.stop();
-      case "newChat":
-        return this.chat.newChat();
-      case "previousChat":
-        return this.chat.previousChat();
+      case "restartCoordinator":
+        return this.chat.restart();
+      case "undoMemory":
+        return this.chat.undoMemory(msg.id);
       case "takeSuggestion":
         return this.chat.take(msg.id);
       case "dismissSuggestion":

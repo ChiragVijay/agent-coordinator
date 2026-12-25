@@ -1,12 +1,12 @@
 import * as assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import type { AppState, ChatEvent, HostMessage, WebviewMessage } from "@agent-coordinator/core";
 import type { AgentCoordinatorApi } from "../src/extension";
 
 /** The coordinator's chat, driven by the messages the sidebar sends, with the fake Codex behind it. */
-describe("the coordinator chat in VS Code", () => {
+describe("the coordinator in VS Code", () => {
   let ac: AgentCoordinatorApi;
   let sub: vscode.Disposable;
   let posted: HostMessage[] = [];
@@ -58,6 +58,13 @@ describe("the coordinator chat in VS Code", () => {
       await new Promise((r) => setTimeout(r, 50));
     }
   }
+  async function waitForEvent(test: (e: ChatEvent) => boolean): Promise<void> {
+    const end = Date.now() + 20_000;
+    while (!(await chat()).some(test)) {
+      if (Date.now() > end) assert.fail(`never happened: ${JSON.stringify(await chat())}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
   const errors = () => posted.flatMap((m) => (m.type === "error" ? [m.message] : []));
   const reply = (events: ChatEvent[]) => events.flatMap((e) => (e.type === "agent-message" ? [e.payload] : [])).at(-1)!;
 
@@ -72,11 +79,12 @@ describe("the coordinator chat in VS Code", () => {
     assert.deepEqual(await chat(), events);
   });
 
-  it("suggests, starts a thread on a click and no sooner, and keeps the memory", async () => {
+  it("suggests, starts a task on a click and no sooner, and keeps the memory", async () => {
     await send({ type: "saveSection", heading: "Goals", body: "- Ship the parser" });
+    await send({ type: "saveSettings", settings: { startTasks: false } });
     const threads = (await ac.snapshot()).threads.length;
     const actions = {
-      suggest: [{ type: "start-thread", name: "Write the docs", task: "say: Docs are done." }],
+      do: [{ type: "start-task", name: "Write the docs", task: "say: Docs are done." }],
       memory: [
         { heading: "Conventions", body: "- Use pnpm" },
         { heading: "Goals", body: "- Ship everything" },
@@ -84,7 +92,7 @@ describe("the coordinator chat in VS Code", () => {
     };
     const answer = reply(await ask(`say: One thread.\n\n\`\`\`coordinator\n${JSON.stringify(actions)}\n\`\`\``));
     assert.equal(answer.text, "One thread.");
-    assert.deepEqual(answer.memory, [{ heading: "Conventions", applied: true }, { heading: "Goals", applied: false }]);
+    assert.deepEqual(answer.memory.map((m) => [m.heading, m.applied]), [["Conventions", true], ["Goals", false]]);
     let state = await ac.snapshot();
     assert.equal(state.threads.length, threads);
     assert.equal(state.memory.sections.find((s) => s.heading === "Goals")?.body, "- Ship the parser");
@@ -99,6 +107,31 @@ describe("the coordinator chat in VS Code", () => {
     assert.equal(state.threads.length, threads + 1);
     assert.equal(state.memory.proposals.length, 0);
     assert.ok((await chat()).some((e) => e.type === "suggestion-done" && e.payload.threadId === "write-the-docs"));
+    // It hears that the task is done, and the user can take back what it remembered.
+    await until((s) => !s.chat.running);
+    await waitForEvent((e) => e.type === "threads-finished");
+    await until((s) => !s.chat.running);
+    await send({ type: "undoMemory", id: answer.memory[0]!.undo!.id });
+    assert.deepEqual(errors(), []);
+    assert.equal((await ac.snapshot()).memory.sections.find((s) => s.heading === "Conventions")?.body, "");
+    await send({ type: "saveSettings", settings: { startTasks: true } });
+  });
+
+  it("starts the work itself, one after another when there is one slot, and hears of each", async () => {
+    await send({ type: "saveSettings", settings: { tasksAtOnce: 1 } });
+    try {
+      const work = ["First job", "Second job"].map((name) => ({ type: "start-task", name, task: `say: ${name} done.`, where: "read-only" }));
+      const events = await ask(`say: On it.\n\n\`\`\`coordinator\n${JSON.stringify({ do: work })}\n\`\`\``);
+      assert.equal(events.filter((e) => e.type === "suggestion-done" && e.payload.by === "coordinator").length, 2);
+      assert.deepEqual(await said("second-job"), ["say: Second job done.", "Second job done."]);
+      const [first, second] = await Promise.all(["first-job", "second-job"].map((id) => ac.events(id)));
+      const at = (log: typeof first, type: string) => Date.parse(log!.find((e) => e.type === type)!.ts);
+      assert.ok(at(second, "user-message") >= at(first, "turn-complete"), "the second started before the first was done");
+      await waitForEvent((e) => e.type === "threads-finished" && e.payload.threads.some((t) => t.id === "second-job"));
+      await until((s) => !s.chat.running);
+    } finally {
+      await send({ type: "saveSettings", settings: { tasksAtOnce: 5 } });
+    }
   });
 
   it("creates a thread with its first message, and lands in it", async () => {
@@ -117,10 +150,12 @@ describe("the coordinator chat in VS Code", () => {
     assert.ok(!existsSync(path.join(vscode.workspace.workspaceFolders![0]!.uri.fsPath, "coordinator-made-this.txt")));
   });
 
-  it("starts over with New chat, keeping the old log", async () => {
-    await send({ type: "newChat" });
-    assert.deepEqual(await chat(), []);
-    const { root } = (await ac.snapshot()).project!;
-    assert.ok(readdirSync(root).some((f) => /^chat-.+\.jsonl$/.test(f)));
+  it("gets a fresh start on Restart, and keeps the conversation", async () => {
+    const before = await chat();
+    await send({ type: "restartCoordinator" });
+    const after = await chat();
+    assert.deepEqual(after.slice(0, -1), before);
+    assert.equal(after.at(-1)?.type, "restarted");
+    assert.ok((await ask("say: Hello again.")).filter((e) => e.type === "session-started").length > 1);
   });
 });

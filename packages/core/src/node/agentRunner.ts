@@ -14,6 +14,8 @@ export interface RunnerHooks {
   activity(threadId: string, text: string | null): void;
   /** The thread's turn is over, or its agent never got to it. Not called when the user stopped it, or when it goes on with a message that waited. */
   finished?(threadId: string, status: "completed" | "failed"): void;
+  /** The thread can take a message again, and its slot is free. */
+  freed?(threadId: string): void;
   /** Something went wrong outside a turn (storing an event failed). */
   failed(threadId: string, err: unknown): void;
   /** The model for threads that have none of their own. */
@@ -109,6 +111,7 @@ export class AgentRunner {
     if (this.live.get(threadId)?.turn) return;
     this.busy.delete(threadId);
     await this.threads.leases.release(threadId).catch(() => undefined);
+    this.hooks.freed?.(threadId);
   }
 
   /**

@@ -1,42 +1,38 @@
 import * as vscode from "vscode";
 import {
-  type CleanupPolicy,
   diffStats,
   type DiffStats,
   type ThreadDiff,
-  type WorktreeSettings,
   type WorktreeUsage,
 } from "@agent-coordinator/core";
 import {
-  autoCleanupIds,
   cleanupCandidates,
   exists,
   folderSize,
   threadDiff,
   type ThreadService,
+  unneededCopies,
 } from "@agent-coordinator/core/node";
 import type { Host } from "./host";
 
-const GB = 1024 ** 3;
 const HOUR = 60 * 60 * 1000;
 const COUNT_DELAY_MS = 300;
 
 /**
  * Looks after the threads' worktrees in the background: what each has changed, how much disk
- * they take, and removing the ones the user's settings or "Clean up" say can go.
+ * they take, and removing the ones nobody needs or that the user picks in "Clean up".
  */
 export class WorktreeCare implements vscode.Disposable {
   /** Changes on each thread's branch, computed in the background after turns and merges. */
   private readonly stats = new Map<string, DiffStats>();
   private sizes = new Map<string, number>();
   private sizesAt: string | null = null;
-  private warned = false;
   private measureTimer: NodeJS.Timeout | undefined;
   private readonly unmeasured = new Set<string>();
   private countTimer: NodeJS.Timeout | undefined;
   private counting = false;
   private readonly stale = new Set<string>();
-  private readonly cleanupTimer = setInterval(() => void this.autoCleanup(), HOUR);
+  private readonly cleanupTimer = setInterval(() => void this.dropUnneeded(), HOUR);
 
   constructor(private readonly host: Host) {}
 
@@ -45,7 +41,6 @@ export class WorktreeCare implements vscode.Disposable {
     this.stats.clear();
     this.sizes = new Map();
     this.sizesAt = null;
-    this.warned = false;
   }
 
   /** The change counts shown in the thread list and the diff bar. */
@@ -72,27 +67,33 @@ export class WorktreeCare implements vscode.Disposable {
     this.countTimer = setTimeout(() => void this.recount(), delay);
   }
 
+  /** Counts one thread's changes right away, for whoever has to know them now. */
+  async countNow(id: string): Promise<void> {
+    this.stale.delete(id);
+    await this.count(id);
+  }
+
   private async recount(): Promise<void> {
     this.countTimer = undefined;
     this.counting = true;
     const ids = [...this.stale];
     this.stale.clear();
-    const threads = this.host.threads();
-    const repo = this.host.repository();
-    if (threads && repo) {
-      for (const id of ids) {
-        if (!threads.has(id)) continue;
-        const t = threads.get(id);
-        try {
-          this.noteChanges(id, t.discarded ? null : await threadDiff(repo.git, repo.root, t));
-        } catch (err) {
-          this.host.log.warn(`could not read changes for ${id}: ${String(err)}`);
-        }
-      }
-      this.host.schedulePush();
-    }
+    for (const id of ids) await this.count(id);
+    this.host.schedulePush();
     this.counting = false;
     if (this.stale.size) this.refreshStats([]);
+  }
+
+  private async count(id: string): Promise<void> {
+    const threads = this.host.threads();
+    const repo = this.host.repository();
+    if (!threads?.has(id) || !repo) return;
+    const t = threads.get(id);
+    try {
+      this.noteChanges(id, t.discarded ? null : await threadDiff(repo.git, repo.root, t));
+    } catch (err) {
+      this.host.log.warn(`could not read changes for ${id}: ${String(err)}`);
+    }
   }
 
   /** Measures these threads' worktrees after a while; the others' sizes are kept. */
@@ -118,76 +119,41 @@ export class WorktreeCare implements vscode.Disposable {
     this.host.schedulePush();
   }
 
-  settings(): WorktreeSettings {
-    const c = configuration();
-    const cleanup = c.get<string>("worktrees.cleanup");
-    return {
-      cleanup: (cleanup === "idle" || cleanup === "never" ? cleanup : "onMerge") satisfies CleanupPolicy,
-      idleDays: Math.max(1, Math.floor(c.get<number>("worktrees.idleDays") ?? 7)),
-      deleteMergedBranches: c.get<boolean>("worktrees.deleteMergedBranches") ?? true,
-    };
-  }
-
   async usage(threads: ThreadService): Promise<WorktreeUsage> {
-    const c = configuration();
     let count = 0;
     for (const t of threads.list()) if (t.worktreePath && (await exists(t.worktreePath))) count++;
     return {
       count,
       bytes: this.sizesAt ? [...this.sizes.values()].reduce((a, b) => a + b, 0) : null,
       perThread: Object.fromEntries(this.sizes),
-      maxCount: Math.max(1, Math.floor(c.get<number>("worktrees.maxCount") ?? 8)),
-      maxBytes: Math.max(0.5, c.get<number>("worktrees.maxSizeGB") ?? 5) * GB,
       measuredAt: this.sizesAt,
     };
   }
 
-  /**
-   * Tells the user that one more worktree goes past their limit. It only tells: the thread starts
-   * anyway, and they hear about it once, not for each thread after that.
-   */
-  async warnAtLimit(threads: ThreadService): Promise<void> {
-    const u = await this.usage(threads);
-    const full = u.count >= u.maxCount;
-    const large = u.bytes !== null && u.bytes >= u.maxBytes;
-    if (!full && !large) this.warned = false;
-    if ((!full && !large) || this.warned) return;
-    this.warned = true;
-    const choice = await vscode.window.showWarningMessage(
-      full
-        ? `This project now has ${u.count + 1} copies of the repo; its limit is ${u.maxCount}.`
-        : `This project's copies of the repo take more than their limit of ${u.maxBytes / GB} GB.`,
-      "Clean up",
-    );
-    if (choice) await vscode.commands.executeCommand("agentCoordinator.cleanUpWorktrees");
-  }
-
-  /** With the "idle" policy, removes worktrees of idle threads (never ones with changes). */
-  async autoCleanup(): Promise<void> {
+  /** Removes the copies of threads that turned out to change nothing. They come back if the thread goes on. */
+  async dropUnneeded(): Promise<void> {
     const threads = this.host.threads();
-    const s = this.settings();
-    if (!threads || s.cleanup !== "idle") return;
-    let removed = 0;
-    for (const id of autoCleanupIds(threads.list(), s.cleanup, s.idleDays, new Date())) {
+    if (!threads) return;
+    for (const { id } of threads.list()) {
+      if (!unneededCopies([threads.get(id)], () => null, new Date()).length) continue;
+      await this.countNow(id);
+      if (this.changesOf(id)) continue;
       try {
-        await this.remove(threads, id, "idle");
-        removed++;
+        this.host.runner()?.assertIdle(id, "removing its copy");
+        await this.remove(threads, id, "unchanged");
+        this.host.log.info(`removed the unchanged worktree of ${id}`);
       } catch {
-        // Kept (changes, or git refused); Clean up now lists it with the reason.
+        // Kept: it has changes after all, or git refused. "Clean up" lists it with the reason.
       }
     }
-    if (removed) {
-      this.host.log.info(`removed ${removed} idle worktree(s)`);
-      this.scheduleMeasure([]);
-    }
+    this.scheduleMeasure([]);
   }
 
   /** Sends the views what "Clean up" can remove, and what it keeps and why. */
   async postCandidates(threads: ThreadService): Promise<void> {
     const repo = this.host.repository();
-    if (!repo) throw new Error("Threads need a git repository.");
+    if (!repo) throw new Error("Tasks need a git repository.");
     const candidates = await cleanupCandidates(repo.git, threads.list(), {
-      idleDays: this.settings().idleDays,
       now: new Date(),
       sizes: Object.fromEntries(this.sizes),
       exists,
@@ -211,9 +177,9 @@ export class WorktreeCare implements vscode.Disposable {
   }
 
   /** The agent's process runs inside the worktree, so it goes first. */
-  private async remove(threads: ThreadService, id: string, reason: "idle" | "cleanup"): Promise<void> {
+  private async remove(threads: ThreadService, id: string, reason: "unchanged" | "cleanup"): Promise<void> {
     await this.host.runner()?.stop(id);
-    const { events } = await threads.removeWorktree(id, { reason, deleteMergedBranch: this.settings().deleteMergedBranches });
+    const { events } = await threads.removeWorktree(id, reason);
     if (events.length) this.host.post({ type: "appendEvents", threadId: id, events });
   }
 
@@ -222,8 +188,4 @@ export class WorktreeCare implements vscode.Disposable {
     clearTimeout(this.countTimer);
     clearInterval(this.cleanupTimer);
   }
-}
-
-function configuration(): vscode.WorkspaceConfiguration {
-  return vscode.workspace.getConfiguration("agentCoordinator", vscode.workspace.workspaceFolders?.[0]?.uri);
 }

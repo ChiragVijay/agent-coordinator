@@ -34,10 +34,10 @@ export class Attention implements vscode.Disposable {
     }
   }
 
-  /** The coordinator is done with a question asked in this window. */
-  answered(failed: boolean): void {
+  /** The coordinator is done answering in this window: the user, or (`unasked`) the news of finished threads. */
+  answered(failed: boolean, unasked: boolean): void {
     this.soon(COORDINATOR, () =>
-      this.show(failed ? "The coordinator could not answer." : "The coordinator has answered.", failed, { type: "navigate", view: "chat" }),
+      this.show(failed ? "The coordinator could not answer." : unasked ? "The coordinator has news for you." : "The coordinator has answered.", failed, { type: "navigate", view: "chat" }),
     );
   }
 
@@ -62,6 +62,8 @@ export class Attention implements vscode.Disposable {
     if (!t || t.status === "running") return;
     const waiting = t.status === "awaiting-approval";
     if (waiting && this.told.has(threadId)) return;
+    // The coordinator hears of the work it gave out, and speaks up when there is something to say.
+    if (!waiting && !failed && t.askedBy === "coordinator") return;
     if (waiting) this.told.add(threadId);
     const name = plain(t.name);
     const text = waiting ? `${name} is waiting for your approval.` : failed ? `${name} stopped with an error.` : `${name} is done.`;

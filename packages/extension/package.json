@@ -1,7 +1,7 @@
 {
   "name": "agent-coordinator",
   "displayName": "Agent Coordinator",
-  "description": "A project coordinator for your coding agents: shared project memory and named threads, each in its own git worktree.",
+  "description": "A project coordinator for your coding agents. Tell it what you want: it starts the tasks, follows them up and keeps the project memory.",
   "version": "0.1.0",
   "publisher": "chiragvijay",
   "license": "MIT",
@@ -35,7 +35,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "Agent Coordinator runs git in this folder to manage thread worktrees, and git can run code from a repository's own settings, so it only runs in trusted folders."
+      "description": "Agent Coordinator runs git in this folder to manage worktrees, and git can run code from a repository's own settings, so it only runs in trusted folders."
     },
     "virtualWorkspaces": false
   },
@@ -60,19 +60,19 @@
     },
     "commands": [
       {
-        "command": "agentCoordinator.newThread",
-        "title": "New Thread",
+        "command": "agentCoordinator.newTask",
+        "title": "New Task",
         "category": "Agent Coordinator",
         "icon": "$(add)"
       },
       {
-        "command": "agentCoordinator.showChat",
-        "title": "Show Chat",
+        "command": "agentCoordinator.showHome",
+        "title": "Show Home",
         "category": "Agent Coordinator"
       },
       {
-        "command": "agentCoordinator.showThreads",
-        "title": "Show Threads",
+        "command": "agentCoordinator.showTasks",
+        "title": "Show Tasks",
         "category": "Agent Coordinator"
       },
       {
@@ -81,25 +81,18 @@
         "category": "Agent Coordinator"
       },
       {
-        "command": "agentCoordinator.openMemoryFile",
-        "title": "Open memory.md in Editor",
-        "category": "Agent Coordinator",
-        "icon": "$(go-to-file)"
-      },
-      {
-        "command": "agentCoordinator.switchStorage",
-        "title": "Switch Memory Storage (Extension / Repo)",
+        "command": "agentCoordinator.showSettings",
+        "title": "Settings",
         "category": "Agent Coordinator"
       },
       {
         "command": "agentCoordinator.refresh",
         "title": "Refresh",
-        "category": "Agent Coordinator",
-        "icon": "$(refresh)"
+        "category": "Agent Coordinator"
       },
       {
-        "command": "agentCoordinator.rescanAgents",
-        "title": "Rescan Agents",
+        "command": "agentCoordinator.openMemoryFile",
+        "title": "Open Memory File",
         "category": "Agent Coordinator"
       },
       {
@@ -109,41 +102,41 @@
       },
       {
         "command": "agentCoordinator.showLogs",
-        "title": "Show Agent Logs",
+        "title": "Show Logs",
         "category": "Agent Coordinator"
       }
     ],
     "menus": {
       "view/title": [
         {
-          "command": "agentCoordinator.newThread",
+          "command": "agentCoordinator.newTask",
           "when": "view == agentCoordinator.home",
           "group": "navigation@1"
         },
         {
+          "command": "agentCoordinator.showSettings",
+          "when": "view == agentCoordinator.home",
+          "group": "1_view@1"
+        },
+        {
           "command": "agentCoordinator.refresh",
           "when": "view == agentCoordinator.home",
-          "group": "3_view@1"
+          "group": "1_view@2"
         },
         {
           "command": "agentCoordinator.openMemoryFile",
           "when": "view == agentCoordinator.home",
-          "group": "1_memory@1"
-        },
-        {
-          "command": "agentCoordinator.switchStorage",
-          "when": "view == agentCoordinator.home",
-          "group": "1_memory@2"
+          "group": "1_view@3"
         },
         {
           "command": "agentCoordinator.cleanUpWorktrees",
           "when": "view == agentCoordinator.home",
-          "group": "2_threads@1"
+          "group": "1_view@4"
         },
         {
-          "command": "agentCoordinator.rescanAgents",
+          "command": "agentCoordinator.showLogs",
           "when": "view == agentCoordinator.home",
-          "group": "2_threads@2"
+          "group": "1_view@5"
         }
       ]
     },
@@ -159,22 +152,22 @@
           "default": "extension",
           "scope": "resource",
           "enumDescriptions": [
-            "Private to this machine, in VS Code's storage for this repository. Nothing shows in git status.",
-            "In .coordinator/ at the repository root, so memory travels with the code. Event logs are git-ignored."
+            "On this computer only, in VS Code's storage for this repository. Nothing shows in git status.",
+            "In .coordinator/ at the repository root, so the memory travels with the code. Conversations are git-ignored."
           ],
-          "markdownDescription": "Where project memory and threads are kept. Use **Agent Coordinator: Switch Memory Storage** to move existing data. Worktrees have their own setting, `#agentCoordinator.worktreesFolder#`."
+          "markdownDescription": "Where the project's memory and tasks are kept. Change it on Agent Coordinator's own **Settings** page, which moves what is there. Worktrees have their own setting, `#agentCoordinator.worktreesFolder#`."
         },
         "agentCoordinator.worktreesFolder": {
           "type": "string",
           "default": "",
           "scope": "resource",
-          "markdownDescription": "Folder where each new thread gets its worktree. Leave empty for a folder next to the repository named after it, such as `../my-app.worktrees`. A relative path starts from the repository, and `~` is your home folder. Existing threads keep their worktrees where they are."
+          "markdownDescription": "Folder where a task that changes code gets its worktree. Leave empty for a folder next to the repository named after it, such as `../my-app.worktrees`. A relative path starts from the repository, and `~` is your home folder. Existing worktrees stay where they are."
         },
         "agentCoordinator.coordinator.model": {
           "type": "string",
           "default": "",
           "scope": "resource",
-          "markdownDescription": "The model the coordinator chat uses, such as `gpt-6.3-astra`. Leave empty for Codex's own default. The menu under the chat's message box sets this too."
+          "markdownDescription": "The model the coordinator uses, such as `gpt-6.3-astra`. Leave empty for Codex's own default. The menu under the message box on Home sets this too."
         },
         "agentCoordinator.coordinator.reasoning": {
           "type": "string",
@@ -193,13 +186,27 @@
           "scope": "resource",
           "markdownDescription": "How hard the coordinator thinks before it answers. More is slower and uses more of your plan. Leave empty for the default. A level the model does not offer counts as empty."
         },
-        "agentCoordinator.threads.model": {
+        "agentCoordinator.coordinator.startTasks": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "Let the coordinator start the tasks your request needs. When off, it suggests each one and you click to start it. You always review and merge the changes yourself."
+        },
+        "agentCoordinator.tasks.atOnce": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 10,
+          "scope": "resource",
+          "markdownDescription": "How many tasks work at the same time. More wait in a queue and start by themselves. Tasks you start yourself do not wait. More at once use up your plan faster."
+        },
+        "agentCoordinator.tasks.model": {
           "type": "string",
           "default": "",
           "scope": "resource",
-          "markdownDescription": "The model threads use unless you pick another one in the thread. Leave empty for Codex's own default."
+          "markdownDescription": "The model tasks use unless you pick another one in the task. Leave empty for Codex's own default."
         },
-        "agentCoordinator.threads.reasoning": {
+        "agentCoordinator.tasks.reasoning": {
           "type": "string",
           "enum": [
             "",
@@ -214,56 +221,25 @@
           ],
           "default": "",
           "scope": "resource",
-          "markdownDescription": "How hard threads think, unless you pick something else in the thread. More is slower and uses more of your plan. Leave empty for the default. A level the model does not offer counts as empty."
+          "markdownDescription": "How hard tasks think, unless you pick something else in the task. More is slower and uses more of your plan. Leave empty for the default. A level the model does not offer counts as empty."
+        },
+        "agentCoordinator.memory.automatic": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "Let the coordinator keep the project memory up to date. It still asks before it changes or removes something you wrote, and you can undo each change. When off, it asks every time."
+        },
+        "agentCoordinator.worktrees.removeAfterMerge": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "When you merge a task, remove its worktree and its branch, and archive the task. You can change this for each merge."
         },
         "agentCoordinator.codex.path": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Full path to the `codex` executable. Leave empty to find it on your PATH. Run **Agent Coordinator: Rescan Agents** after changing it."
-        },
-        "agentCoordinator.worktrees.cleanup": {
-          "type": "string",
-          "enum": [
-            "onMerge",
-            "idle",
-            "never"
-          ],
-          "default": "onMerge",
-          "scope": "resource",
-          "enumDescriptions": [
-            "Remove a thread's worktree when you merge it (you can untick this in the merge sheet).",
-            "Also remove worktrees of threads idle for the number of days in `#agentCoordinator.worktrees.idleDays#`. The thread and its branch stay, and the worktree comes back when you use the thread again.",
-            "Never remove worktrees on its own. Use **Clean Up Worktrees…** when you want space back."
-          ],
-          "markdownDescription": "When thread worktrees are removed. A worktree with uncommitted changes is always kept, and a running thread's worktree is never touched."
-        },
-        "agentCoordinator.worktrees.idleDays": {
-          "type": "integer",
-          "default": 7,
-          "minimum": 1,
-          "scope": "resource",
-          "markdownDescription": "Days without activity before a thread's worktree counts as idle, for cleanup."
-        },
-        "agentCoordinator.worktrees.deleteMergedBranches": {
-          "type": "boolean",
-          "default": true,
-          "scope": "resource",
-          "markdownDescription": "Delete a thread's branch along with its worktree once the thread is merged. Unmerged branches are only deleted when you discard the thread."
-        },
-        "agentCoordinator.worktrees.maxCount": {
-          "type": "integer",
-          "default": 8,
-          "minimum": 1,
-          "scope": "resource",
-          "markdownDescription": "How many thread worktrees this project can have before Agent Coordinator suggests a cleanup. New threads still start past the limit, and nothing is removed without your click."
-        },
-        "agentCoordinator.worktrees.maxSizeGB": {
-          "type": "number",
-          "default": 5,
-          "minimum": 0.5,
-          "scope": "resource",
-          "markdownDescription": "How much disk space, in GB, this project's thread worktrees can use before Agent Coordinator suggests a cleanup. New threads still start past the limit. The thread list warns at 80%."
+          "markdownDescription": "Full path to the `codex` executable. Leave empty to find it on your PATH."
         }
       }
     }
