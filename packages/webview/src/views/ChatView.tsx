@@ -6,13 +6,16 @@ import { ContextRing } from "../components/ContextRing";
 import { Follow } from "../components/Follow";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
+import { MessageFoot } from "../components/MessageFoot";
 import { ModelPicker } from "../components/ModelPicker";
 import { Activity, AgentNotice, Announce, CommitFirst, noCommit, NoRepo, Problem } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
 import { markOf, needsYou, type Now, useNow, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
+import { Worked, Working } from "../components/Working";
 import { send } from "../host";
 import { CHAT_BOX, useStore } from "../store";
+import { PASSING } from "./Timeline";
 
 type Ev<T extends ChatEvent["type"]> = Extract<ChatEvent, { type: T }>;
 type Done = Ev<"suggestion-done">["payload"];
@@ -218,6 +221,29 @@ function cardsOf(events: readonly ChatEvent[], done: Map<string, Done>): Cards {
   return { ...cards, newest: new Set([...cards.last].flatMap(([id, e]) => (e === end ? [id] : []))) };
 }
 
+/**
+ * What the coordinator said on the way to an answer ("I'll check the docs first"), which is of
+ * no use once the answer is there. The first of a turn stands for all of them.
+ */
+function passingOf(events: readonly ChatEvent[]): Map<ChatEvent, { texts: string[]; ms: number }> {
+  const out = new Map<ChatEvent, { texts: string[]; ms: number }>();
+  let asked = "";
+  let said: Ev<"agent-message">[] = [];
+  for (const e of events) {
+    if (startsTurn(e)) {
+      asked = e.ts;
+      said = [];
+    } else if (e.type === "agent-message") said.push(e);
+    else if (e.type === "turn-complete" && e.payload.status === "completed") {
+      const answer = said.pop();
+      const words = said.filter(({ payload: p }) => p.text.length <= PASSING && !p.suggestions.length && !p.memory.length);
+      words.forEach((w, i) => out.set(w, { texts: i ? [] : words.map((x) => x.payload.text), ms: Date.parse(answer!.ts) - Date.parse(asked) }));
+      said = [];
+    }
+  }
+  return out;
+}
+
 /** Everything stored so far. Streamed text is separate, so a token never re-renders this. */
 const Conversation = memo(function Conversation({
   events,
@@ -235,10 +261,11 @@ const Conversation = memo(function Conversation({
   busy: boolean;
 }) {
   const undone = new Set(events.flatMap((e) => (e.type === "memory-undone" ? [e.payload.changeId] : [])));
+  const passing = passingOf(events);
   return events.map((e, i) => {
     switch (e.type) {
       case "user-message":
-        return <UserMessage key={i} text={e.payload.text} />;
+        return <UserMessage key={i} text={e.payload.text} ts={e.ts} />;
       case "threads-finished":
         return (
           <div key={i}>
@@ -253,10 +280,29 @@ const Conversation = memo(function Conversation({
             The coordinator was restarted
           </p>
         );
-      case "agent-message":
+      case "agent-message": {
+        const said = passing.get(e);
+        if (said) {
+          return (
+            said.texts.length > 0 && (
+              <Worked key={i} ms={said.ms}>
+                {said.texts.map((text, n) => (
+                  <li key={n} className="step-note">
+                    <Markdown text={text} />
+                  </li>
+                ))}
+              </Worked>
+            )
+          );
+        }
         return (
-          <div key={i} className="reply">
-            {e.payload.text && <Markdown text={e.payload.text} />}
+          <div key={i} className="said reply">
+            {e.payload.text && (
+              <>
+                <Markdown text={e.payload.text} />
+                <MessageFoot text={e.payload.text} ts={e.ts} />
+              </>
+            )}
             <ul className="cards">
               {e.payload.suggestions.map((s) => (
                 <SuggestionCard
@@ -273,6 +319,7 @@ const Conversation = memo(function Conversation({
             {e.payload.memory.map((c) => c.applied && <MemoryLine key={c.heading} change={c} undone={!!c.undo && undone.has(c.undo.id)} />)}
           </div>
         );
+      }
       case "turn-complete":
         return <TurnEnd key={i} event={e} retry={i === events.length - 1 && canAct && !busy ? lastAsked(events) : null} />;
       default:
@@ -474,14 +521,15 @@ function Streaming({ running, elsewhere }: { running: boolean; elsewhere: boolea
   const text = useStore((s) => s.chat.text);
   const activity = useStore((s) => s.chat.activity);
   const last = useStore((s) => s.chat.events.at(-1));
+  const since = useStore((s) => s.chat.events.findLast(startsTurn)?.ts ?? null);
   const replies = Object.entries(text).map(([id, raw]) => ({ id, raw, shown: splitReply(raw).text }));
   // Once the action block starts, the text stands still while the rest is written.
   const suggesting = replies.some((r) => r.raw.includes(ACTIONS_FENCE));
-  const doing = activity ?? (suggesting ? "Writing suggestions" : replies.some((r) => r.shown) ? null : "Thinking");
+  const doing = activity ?? (suggesting ? "Writing suggestions" : null);
   return (
     <>
       {replies.map((r) => r.shown && <Reply key={r.id} text={r.shown} />)}
-      {elsewhere ? <Activity text="Answering in another VS Code window. The reply will show here." /> : running && doing && <Activity text={doing} />}
+      {elsewhere ? <Activity text="Answering in another VS Code window. The reply will show here." /> : running && <Working since={last?.type === "turn-complete" ? null : since} doing={doing} />}
       <Announce working={running} now="The coordinator is answering." then={last?.type === "turn-complete" ? ENDED[last.payload.status] : ""} />
     </>
   );

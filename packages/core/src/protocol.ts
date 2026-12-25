@@ -202,6 +202,8 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   /** Saved in VS Code's settings, so it holds for every project. */
   z.object({ type: z.literal("saveSettings"), settings: Settings.partial() }),
   z.object({ type: z.literal("renameThread"), id, name }),
+  /** The user is done with a thread that waits for them, or takes that back. */
+  z.object({ type: z.literal("markDone"), id, done: z.boolean() }),
   z.object({ type: z.literal("archiveThread"), id }),
   z.object({ type: z.literal("restoreThread"), id }),
   z.object({ type: z.literal("discardThread"), id }),

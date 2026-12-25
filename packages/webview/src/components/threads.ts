@@ -32,6 +32,7 @@ export function wants(now: Now, t: Thread): Want | null {
   if (t.status === "awaiting-approval") return "Needs approval";
   if (t.status !== "idle" || t.merged || t.queued) return null;
   if (now.app.mergeFailed[t.id]) return "Merge failed";
+  if (t.markedDone) return null;
   if (t.note) return "Stopped";
   return now.app.stats[t.id] ? "Ready to review" : null;
 }
@@ -71,6 +72,9 @@ export function waiting({ app }: Now, t: Thread): string {
   return { merged: `Starts when you merge ${name}`, done: `Starts when ${name} is done`, folder: `Starts when ${name} is out of your folder` }[wait.until];
 }
 
+/** An archived thread that can go on. A merge can delete the branch, and then there is nothing left to bring back. */
+export const restorable = (t: Thread): boolean => !t.discarded && (!hasCopy(t) || t.branch !== null || !t.merged);
+
 /** Where a thread works, when that is not its own copy. */
 export const placeOf = (t: Thread): string | null => (hasCopy(t) ? null : t.place === "folder" ? "In your folder" : "Read-only");
 
@@ -95,6 +99,6 @@ export function standing(now: Now, t: Thread, activity: string | null): string {
   if (t.queued) return waiting(now, t);
   if (t.merged) return `Merged into ${t.merged.into}`;
   const stats = app.stats[t.id];
-  if (stats) return `${count(stats.files, "file")} to review`;
+  if (stats) return `${count(stats.files, "file")} ${t.markedDone ? "not merged" : "to review"}`;
   return (t.said && plain(t.said)) || (hasCopy(t) ? "No changes yet" : placeOf(t)!);
 }

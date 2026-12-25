@@ -164,7 +164,7 @@ describe("Agent Coordinator in VS Code", () => {
     assert.ok(posted.some((m) => m.type === "error" && /being merged already/.test(m.message)));
   });
 
-  it("keeps saying that a merge failed, with what git said, until the thread is archived", async () => {
+  it("keeps saying that a merge failed, with what git said, until the user is done with the thread", async () => {
     const ac = await api();
     await ac.receive({ type: "createThread", name: "Not merged", agent: "codex" });
     const t = (await ac.snapshot()).threads.find((x) => x.name === "Not merged")!;
@@ -181,8 +181,11 @@ describe("Agent Coordinator in VS Code", () => {
     assert.deepEqual(merging, []);
     assert.match(mergeFailed[t.id]?.output ?? "", /one\.ts:1 no-var/);
     assert.equal(r.ok && r.empty, false);
+    await ac.receive({ type: "markDone", id: t.id, done: true });
+    const settled = await ac.snapshot();
+    assert.equal(settled.mergeFailed[t.id], undefined);
+    assert.equal(settled.threads.find((x) => x.id === t.id)?.markedDone, true);
     await ac.receive({ type: "archiveThread", id: t.id });
-    assert.equal((await ac.snapshot()).mergeFailed[t.id], undefined);
   });
 
   it("saves what the Settings page changes, and leaves nothing behind when it goes back to the default", async () => {

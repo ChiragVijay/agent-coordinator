@@ -52,10 +52,10 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=worktree-manager&approval=edit", "Codex wants to edit .git/config, which Codex protectsAllow"],
   ["?thread=worktree-manager&approval=network", "Codex wants to connect to registry.npmjs.orgTo install"],
   ["?thread=worktree-manager&approval=tool", 'Codex wants to use github · create_issue{"title":"Torn last line"'],
-  ["?thread=event-log-store", "Running pnpm test"],
+  ["?thread=event-log-store", /2 earlier steps.*Working for 3m · Running pnpm test/],
   ["?thread=memory-page-ui", "Review and merge"],
-  ["?thread=memory-page-ui", "Done 18m ago"],
-  ["?thread=memory-page-ui", "rg -n worktree", () => click(/^Ran 1 command/)],
+  ["?thread=memory-page-ui", "Worked for 2m +17 −1I added"],
+  ["?thread=memory-page-ui", "rg -n worktree", () => click(/^Worked for/)],
   ["?thread=memory-page-ui", "Open a terminal here", () => click("More actions")],
   ["?thread=memory-page-ui&usage=high", "Total used", () => click("Context 67% full")],
   ["?thread=memory-page-ui&codex=missing", "npm install -g @openai/codex"],
@@ -66,7 +66,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=mcp-spike", "Only its history is left"],
   ["?thread=old-sketch", "Restore"],
   ["?thread=worktree-manager&threads=elsewhere", "Running in another VS Code window"],
-  ["?thread=long&threads=long", "Ran 1 command"],
+  ["?thread=long&threads=long", "Worked for 2m"],
   ["?thread=memory-page-ui&review=1", /git\.ts.*4 files|4 files.*git\.ts/],
   ["?thread=routing-evals&review=1", "No changes yet"],
   ["?thread=memory-page-ui&review=1", "No conflicts with main", () => click("Merge…"), () => pass(500)],
@@ -122,6 +122,8 @@ describe("the whole way through", () => {
     await click("Allow");
     expect(text()).toContain("Running pnpm test");
     await pass(6000);
+    expect(text()).not.toContain("You allowed");
+    await click(/^Worked for/);
     expect(text()).toContain("You allowed pnpm test");
     await click("Review and merge");
     await pass(200);
@@ -141,7 +143,7 @@ describe("the whole way through", () => {
     await pass(1700);
     expect(text()).toContain("Three tasks need you");
     await reopen();
-    expect(text()).toMatch(/What next\?Three tasks need you/);
+    expect(text()).toMatch(/What next\?\d+:\d+ .MThree tasks need you/);
     expect(text().match(/Three tasks need you/g)).toHaveLength(1);
     await click("Tasks");
     await click("Home");
@@ -272,6 +274,88 @@ describe("the whole way through", () => {
     check();
   });
 
+  const group = (name: string) => document.querySelector(`section[aria-label="${name}"]`)?.textContent ?? "";
+  const focused = () => (document.activeElement as HTMLElement).dataset.task;
+  const rightClick = async (id: string) => {
+    const ok = document.querySelector(`[data-task="${id}"]`)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }));
+    expect(ok, "VS Code's own menu stays away").toBe(false);
+    await pass(20);
+    return [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent);
+  };
+
+  it("settles a task from the list, and takes it back", async () => {
+    await open("?view=threads");
+    expect(group("Needs you")).toContain("Memory page UI");
+    expect(await rightClick("memory-page-ui")).toEqual(["Review and merge", "Mark as done", "Rename", "Open its copy in a new window", "Open a terminal here", "Archive", "Discard…"]);
+    await click("Mark as done");
+    await pass(200);
+    expect(group("Needs you")).not.toContain("Memory page UI");
+    expect(group("Done")).toMatch(/Memory page UInow4 files not merged/);
+    expect(focused()).toBeTruthy();
+    await click("Undo");
+    await pass(200);
+    expect(group("Needs you")).toContain("Memory page UI");
+    expect(text()).not.toContain("Marked Memory page UI as done.");
+    // The button on the row does the same.
+    await click("Mark as done: Memory page UI");
+    await pass(200);
+    expect(await rightClick("memory-page-ui")).toContain("Mark as not done");
+    await click("Mark as not done");
+    await pass(200);
+    expect(group("Needs you")).toContain("Memory page UI");
+    check();
+  });
+
+  it("archives a task from the list, and takes it back", async () => {
+    await open("?view=threads");
+    await click("Archive: Routing evals");
+    await pass(600);
+    expect(group("Done")).not.toContain("Routing evals");
+    expect(text()).toContain("Archived Routing evals.");
+    // The keyboard goes on from the task that took its place.
+    expect(focused()).toBe("unsafe-writes");
+    await click("Undo");
+    await pass(600);
+    expect(group("Done")).toContain("Routing evals");
+    await click(/^Archived \(/);
+    await click("Restore: Old sketch");
+    await pass(600);
+    expect(group("Done")).toContain("Old sketch");
+    check();
+  });
+
+  it("offers only what a task can do now", async () => {
+    await open("?view=threads");
+    expect(await rightClick("worktree-manager")).toEqual(["Stop", "Rename", "Open its copy in a new window", "Open a terminal here"]);
+    await press("Stop", "Escape");
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(focused()).toBe("worktree-manager");
+    expect(await rightClick("store-docs")).toEqual(["Start now", "Rename", "Archive"]);
+    await click("Rename");
+    await type("Task name", "Store docs");
+    await press("Task name", "Enter");
+    await pass(200);
+    expect(text()).toContain("Store docs");
+    check();
+  });
+
+  it("copies a message as it was written", async () => {
+    await open("?thread=memory-page-ui");
+    const write = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: write } });
+    try {
+      // The last one is the answer.
+      await click("Copy message");
+      expect(write.mock.calls[0]?.[0]).toContain("I added `listWorktrees` to the git client:\n\n- It reads");
+      expect(controls()).toContain("Copied");
+      await pass(1600);
+      expect(controls()).not.toContain("Copied");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    check();
+  });
+
   it("does not take the second half of a double click on Merge… for a yes", async () => {
     await open("?thread=memory-page-ui&review=1");
     await click("Merge…");
@@ -311,7 +395,7 @@ describe("the whole way through", () => {
 
   it("opens a file the thread edited from its log", async () => {
     await open("?thread=memory-page-ui");
-    await click(/edited \d+ file/i);
+    await click(/^Worked for/);
     const asked = vi.mocked(console.info);
     asked.mockClear();
     await click(/^Open .* in the diff editor$/);

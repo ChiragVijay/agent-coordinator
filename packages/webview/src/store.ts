@@ -19,6 +19,11 @@ import { loadUiState, saveUiState, send } from "./host";
 import { back, over, readSaved, type Screen, taskOf } from "./screen";
 
 /** What an agent is doing right now: streamed text not yet stored, and its current step. */
+export interface Notice {
+  text: string;
+  undo?: WebviewMessage;
+}
+
 export interface Live {
   text: Record<string, string>;
   activity: string | null;
@@ -65,12 +70,14 @@ interface UiStore {
   cleanup: CleanupCandidate[] | null;
   busy: string | null;
   error: string | null;
-  /** Good news about something that is not on this page any more. */
-  notice: string | null;
+  /** Good news about something that is not on this page any more, and what takes it back. */
+  notice: Notice | null;
   /** Counts errors, so the same message twice still reads as a new error. */
   errorSeq: number;
   showArchived: boolean;
   go(screen: Screen): void;
+  /** Asks the host for something that needs no answer but this notice. */
+  act(msg: WebviewMessage, notice: Notice): void;
   loadEvents(id: string): void;
   loadChat(): void;
   setDraft(box: string, text: string): void;
@@ -113,6 +120,10 @@ export const useStore = create<UiStore>((set, get) => ({
   errorSeq: 0,
   showArchived: false,
   go: (screen) => set({ screen, error: null, notice: null }),
+  act(msg, notice) {
+    set({ error: null, notice });
+    send(msg);
+  },
   loadEvents(id) {
     const { events } = get();
     // The entry is made before the log arrives, to catch events that cross with it.
@@ -228,7 +239,7 @@ export const useStore = create<UiStore>((set, get) => ({
           const task = s.app?.threads.find((t) => t.id === msg.threadId);
           if (done && task && screen.at === "review" && screen.id === task.id) {
             s.go({ at: screen.from ?? "threads" });
-            set({ notice: `Merged ${task.name} into ${msg.result.into} as ${msg.result.commit.slice(0, 7)}.` });
+            set({ notice: { text: `Merged ${task.name} into ${msg.result.into} as ${msg.result.commit.slice(0, 7)}.` } });
           }
         }
         return;
@@ -247,6 +258,7 @@ export const useStore = create<UiStore>((set, get) => ({
         const lost = s.firstTask && !s.events[s.firstTask.id]?.events.some((e) => e.type === "user-message") ? s.firstTask : null;
         set({
           error: msg.message,
+          notice: null,
           errorSeq: s.errorSeq + 1,
           busy: null,
           sending: {},

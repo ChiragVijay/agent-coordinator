@@ -53,6 +53,17 @@ describe("ThreadService", () => {
     expect(records.map((e) => e.type)).toEqual(["thread-created", "thread-renamed", "status-changed", "worktree-removed"]);
   });
 
+  it("marks a thread as done once, and only while it is not working", async () => {
+    const { threads } = await setup();
+    const t = await threads.create({ name: "Settled", agent: "codex" });
+    expect(await threads.markDone(t.id, true)).toMatchObject({ markedDone: true, status: "idle", worktreePath: t.worktreePath });
+    await threads.markDone(t.id, true);
+    expect((await threads.events(t.id)).records.filter((e) => e.type === "marked-done")).toHaveLength(1);
+    await threads.record(t.id, [{ type: "turn-started", payload: { turnId: "u" } }]);
+    expect(threads.get(t.id).markedDone).toBe(false);
+    await expect(threads.markDone(t.id, true)).rejects.toThrow(/is working/);
+  });
+
   it("archives a clean thread by removing its worktree but keeping its branch", async () => {
     const { repo, threads } = await setup();
     const t = await threads.create({ name: "Clean", agent: "codex" });

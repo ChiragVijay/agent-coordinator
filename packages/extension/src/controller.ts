@@ -64,6 +64,7 @@ type ThreadAction = Extract<
     type:
       | "createThread"
       | "renameThread"
+      | "markDone"
       | "archiveThread"
       | "restoreThread"
       | "discardThread";
@@ -845,8 +846,9 @@ export class Controller implements vscode.Disposable {
       if (thread.queued && !waitsFor(thread, threads.list())) this.live.activityNow(threadId, STARTING);
       if (msg.type === "createThread") this.post({ type: "openThread", id: thread.id });
     } finally {
-      if (msg.type !== "renameThread") this.worktrees.scheduleMeasure([]);
-      if (threadId && threads.has(threadId) && threads.get(threadId).status === "archived") this.mergeFailed.delete(threadId);
+      if (msg.type !== "renameThread" && msg.type !== "markDone") this.worktrees.scheduleMeasure([]);
+      const now = threadId && threads.has(threadId) ? threads.get(threadId) : null;
+      if (now && (now.status === "archived" || now.markedDone)) this.mergeFailed.delete(now.id);
       await this.pushState();
       if (threadId && threads.has(threadId)) await this.postEvents(threads, threadId);
     }
@@ -1041,6 +1043,8 @@ function applyThreadAction(threads: ThreadService, msg: ThreadAction): Promise<T
       });
     case "renameThread":
       return threads.rename(msg.id, msg.name);
+    case "markDone":
+      return threads.markDone(msg.id, msg.done);
     case "archiveThread":
       return threads.archive(msg.id);
     case "restoreThread":

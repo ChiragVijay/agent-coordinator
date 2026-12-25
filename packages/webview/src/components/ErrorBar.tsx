@@ -1,3 +1,4 @@
+import { send } from "../host";
 import { useStore } from "../store";
 import { Icon } from "./Icon";
 
@@ -24,7 +25,19 @@ export function NoticeBar() {
   return (
     <div className="notice-bar" role="status">
       <Icon name="check" />
-      <span className="grow">{notice}</span>
+      <span className="grow">{notice.text}</span>
+      {notice.undo && (
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            send(notice.undo!);
+            dismiss();
+          }}
+        >
+          Undo
+        </button>
+      )}
       <button type="button" className="icon-btn" aria-label="Dismiss" onClick={dismiss}>
         <Icon name="close" />
       </button>

@@ -7,6 +7,9 @@
 - Up to 5 tasks work at once, or 1 to 10 as you set it. More wait in a queue, and a task that builds on another starts once that one is merged.
 - A task gets a worktree only when it changes code. It can also read your folder without changing it, or edit your folder directly.
 - The memory keeps itself up to date from the conversation and from finished tasks. Each change can be undone, and changing or removing your own words is always asked first.
+- Right-click a task for everything you can do with it. **Mark as done** settles one that waits for you without merging it, and **Archive** puts it away. Both are on the row too when you point at it, and both can be undone.
+- While an agent works you see its latest steps, how long it has worked and what it is doing. When it is done, all of that folds into one line, **Worked for 2m 14s**, above its answer.
+- Point at a message to copy it or see when it was sent.
 - A **Settings** page in the three-dot menu.
 - **Themes** for the sidebar, with code colors to match. Auto follows VS Code, and high contrast in VS Code always comes first.
 - Back always goes to the page you came from, Home and the task list keep your place, and a merge takes you back by itself.

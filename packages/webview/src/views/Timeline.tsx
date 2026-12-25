@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { agentLabel, count, type Thread, type ThreadEvent } from "@agent-coordinator/core";
+import { memo, useEffect, useRef, useState } from "react";
+import { agentLabel, count, hasTurnInProgress, type Thread, type ThreadEvent } from "@agent-coordinator/core";
 import { Ago } from "../components/Ago";
 import { UserMessage } from "../components/Clamp";
 import { unwrapped } from "../components/command";
@@ -7,54 +7,120 @@ import { focusComposer } from "../components/Composer";
 import { placeFocus } from "../components/focus";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
-import { Activity, Problem } from "../components/notices";
+import { MessageFoot } from "../components/MessageFoot";
+import { Problem } from "../components/notices";
 import { FilePath } from "../components/FilePath";
 import { Ring } from "../components/Ring";
 import { DiffCount } from "../components/ThreadRow";
 import { usePending } from "../components/usePending";
+import { Worked, Working } from "../components/Working";
 import { send } from "../host";
 import { useStore } from "../store";
 
 type Ev<T extends ThreadEvent["type"]> = Extract<ThreadEvent, { type: T }>;
 type Step = Ev<"tool-call"> | Ev<"file-change">;
+type Item = Step | Ev<"agent-message"> | Ev<"approval-request">;
 
-/** One row: an event, or a run of tool steps folded together. `at` is where it starts in the log, which never changes. */
-type Row = { at: number; event: Exclude<ThreadEvent, Step> } | { at: number; steps: Step[] };
+/** What the agent did in one go: its steps, what it said in passing, and what the user allowed. */
+interface Work {
+  items: Item[];
+  /** How long it took, without the time it waited for the user. */
+  ms: number;
+  turn: number;
+}
 
-/** What a log says beyond its rows, gathered in one pass. */
-interface Reading {
+/** One row: an event, or work folded together. `at` is where it starts in the log, which never changes. */
+type Row = { at: number; event: ThreadEvent } | { at: number; work: Work };
+
+/** The turn the log ends with. */
+export interface Turn {
+  number: number;
+  since: string | null;
+  /** How long it has waited for the user, in milliseconds. */
+  waited: number;
+  over: boolean;
+}
+
+/** What a log says beyond its rows, gathered in one go. */
+export interface Reading {
   rows: Row[];
   decisions: Map<string, Ev<"approval-decision">>;
   /** Rows of sessions that replaced an earlier one, so the agent lost what was said before. */
   fresh: Set<number>;
   /** The error that stopped the thread, when nothing has happened since. */
   stoppedAt: number;
+  turn: Turn;
 }
 
+/** Longer than this, what an agent says between two steps is an answer, not a word in passing, and stays in sight. */
+export const PASSING = 400;
+
 export function read(events: readonly ThreadEvent[]): Reading {
-  const out: Reading = { rows: [], decisions: new Map(), fresh: new Set(), stoppedAt: -1 };
+  const out: Reading = { rows: [], decisions: new Map(), fresh: new Set(), stoppedAt: -1, turn: { number: 0, since: null, waited: 0, over: true } };
+  // Where each turn's last message and last step are. The last message is the answer, whatever comes after it.
+  const last: { message: number; step: number }[] = [];
+  let n = 0;
+  let over = true;
+  events.forEach((e, at) => {
+    if (e.type === "approval-decision") out.decisions.set(e.payload.requestId, e);
+    if (startsTurn(e, over)) n++;
+    over = e.type === "turn-complete" || (over && e.type !== "user-message" && e.type !== "turn-started");
+    const turn = (last[n] ??= { message: -1, step: -1 });
+    if (e.type === "agent-message") turn.message = at;
+    if (e.type === "tool-call" || e.type === "file-change") turn.step = at;
+  });
+
+  const { turn } = out;
   let sessions = 0;
   let merged = false;
+  let work: { row: Work; from: number; waited: number } | null = null;
+  /** When what comes next began. */
+  let from = events[0]?.ts ?? "";
+  let asked = new Set<string>();
+  let askedAt = "";
+  const close = (ts: string) => {
+    if (work) work.row.ms = Math.max(0, Date.parse(ts) - work.from - (turn.waited - work.waited));
+    work = null;
+  };
+
   events.forEach((e, at) => {
-    switch (e.type) {
-      case "tool-call":
-      case "file-change": {
-        const last = out.rows.at(-1);
-        if (last && "steps" in last) last.steps.push(e);
-        else out.rows.push({ at, steps: [e] });
-        return;
+    if (startsTurn(e, turn.over)) {
+      close(e.ts);
+      Object.assign(turn, { number: turn.number + 1, since: e.ts, waited: 0, over: false } satisfies Turn);
+      asked = new Set();
+      from = e.ts;
+    }
+    const ends = last[turn.number]!;
+    const passing = e.type === "agent-message" && at < ends.message && at < ends.step && e.payload.text.length <= PASSING;
+    if (e.type === "approval-request") {
+      if (!asked.size) askedAt = e.ts;
+      asked.add(e.payload.requestId);
+    }
+    if (e.type === "tool-call" || e.type === "file-change" || passing || (e.type === "approval-request" && out.decisions.has(e.payload.requestId))) {
+      if (!work) {
+        work = { row: { items: [], ms: 0, turn: turn.number }, from: Date.parse(from), waited: turn.waited };
+        out.rows.push({ at, work: work.row });
       }
+      work.row.items.push(e as Item);
+      work.row.ms = Math.max(0, Date.parse(e.ts) - work.from - (turn.waited - work.waited));
+      return;
+    }
+    switch (e.type) {
       case "usage":
+      case "model-changed": // The menu under the message box shows it.
+      case "queued":
+      case "marked-done": // The list and the menu show it.
         return;
       case "turn-started":
         out.stoppedAt = -1;
         return;
       case "approval-decision":
-        out.decisions.set(e.payload.requestId, e);
+        if (asked.delete(e.payload.requestId) && !asked.size) turn.waited += Math.max(0, Date.parse(e.ts) - Date.parse(askedAt));
         return;
       case "session-started":
-        if (sessions++ && !e.payload.resumed) out.fresh.add(at);
         out.stoppedAt = -1;
+        if (!sessions++ || e.payload.resumed) return;
+        out.fresh.add(at);
         break;
       case "user-message":
         out.stoppedAt = -1;
@@ -72,39 +138,60 @@ export function read(events: readonly ThreadEvent[]): Reading {
         out.stoppedAt = at;
         break;
       case "turn-complete": {
+        turn.over = true;
+        close(e.ts);
+        // The answer above, or the work, says that it is done.
+        if (e.payload.status === "completed" && !e.payload.error && (ends.message >= 0 || ends.step >= 0)) return;
         // The card above already says why the turn failed.
         const cause = events[out.stoppedAt];
         if (cause?.type === "error" && cause.payload.message === e.payload.error) return;
         break;
       }
     }
+    close(e.ts);
+    from = e.ts;
     out.rows.push({ at, event: e });
   });
   return out;
 }
 
+/** The user asks something, or the agent goes on by itself after it was done. */
+const startsTurn = (e: ThreadEvent, over: boolean) => e.type === "user-message" || (over && e.type === "turn-started");
+
 /** The stored history. Rows are memoised and keyed by their place in the log, so new events only add rows. */
 export const Timeline = memo(function Timeline({
   thread,
-  events,
+  reading: log,
   elsewhere,
 }: {
   thread: Thread;
-  events: readonly ThreadEvent[];
+  reading: Reading;
   /** Another VS Code window is running this turn; its approvals are answered there. */
   elsewhere: boolean;
 }) {
-  const log = useMemo(() => read(events), [events]);
   const agent = agentLabel(thread.agent);
-  return log.rows.map((row) => {
-    if ("steps" in row) return <Steps key={row.at} steps={row.steps} threadId={thread.branch ? thread.id : null} />;
+  const open = !log.turn.over && hasTurnInProgress(thread);
+  return log.rows.map((row, i) => {
+    if ("work" in row) {
+      const going = open && row.work.turn === log.turn.number;
+      return (
+        <WorkLog
+          key={row.at}
+          work={row.work}
+          size={row.work.items.length}
+          ms={row.work.ms}
+          state={!going ? "over" : i === log.rows.length - 1 ? "latest" : "earlier"}
+          decisions={log.decisions}
+          threadId={thread.branch ? thread.id : null}
+        />
+      );
+    }
     const e = row.event;
     if (e.type === "approval-request") {
-      const id = e.payload.requestId;
-      return thread.pendingApprovals.includes(id) ? (
+      return thread.pendingApprovals.includes(e.payload.requestId) ? (
         <ApprovalCard key={row.at} threadId={thread.id} event={e} agent={agent} elsewhere={elsewhere} />
       ) : (
-        <Decided key={row.at} event={e} decision={log.decisions.get(id)} />
+        <Decided key={row.at} event={e} decision={undefined} />
       );
     }
     if (e.type === "error") {
@@ -118,110 +205,153 @@ export const Timeline = memo(function Timeline({
 });
 
 /** The reply as it arrives, and what the agent is doing. The only part that follows every token. */
-export function Streaming({ id, status, agent }: { id: string; status: Thread["status"]; agent: string }) {
+export function Streaming({ id, status, turn }: { id: string; status: Thread["status"]; turn: Turn }) {
   const live = useStore((s) => s.live[id]);
-  const texts = Object.entries(live?.text ?? {});
   // Codex announces a command before it asks to run it, so nothing is "running" while it waits.
-  const doing = status === "awaiting-approval" ? null : (live?.activity ?? (status === "running" && !texts.length ? `${agent} is working` : null));
+  const working = status !== "awaiting-approval" && (status === "running" || !!live?.activity);
   return (
     <>
-      {texts.map(([itemId, text]) => (
+      {Object.entries(live?.text ?? {}).map(([itemId, text]) => (
         <div key={itemId} className="reply streaming">
           <Markdown text={text} />
         </div>
       ))}
-      {doing && <Activity text={doing} />}
+      {working && <Working since={turn.over ? null : turn.since} waited={turn.waited} doing={live?.activity ?? null} />}
     </>
   );
 }
 
-const Steps = memo(
-  function Steps({ steps, threadId }: { steps: Step[]; /** Null once there is nothing left to compare its files with. */ threadId: string | null }) {
-    const [open, setOpen] = useState(false);
-    const commands = steps.filter((s) => s.type === "tool-call" && s.payload.tool === "command").length;
-    const tools = steps.filter((s) => s.type === "tool-call" && s.payload.tool !== "command").length;
-    const files = new Set<string>();
-    let added = 0;
-    let removed = 0;
-    for (const s of steps) {
-      if (s.type !== "file-change" || s.payload.status !== "completed") continue;
-      for (const f of s.payload.files) {
-        files.add(f.path);
-        added += f.added;
-        removed += f.removed;
-      }
-    }
-    const parts = [
-      commands && `ran ${count(commands, "command")}`,
-      files.size && `edited ${count(files.size, "file")}`,
-      tools && `used ${count(tools, "tool")}`,
-    ].filter(Boolean) as string[];
-    const summary = parts.join(", ") || "did some work";
-    const failed = steps.filter((s) => s.payload.status === "failed").length;
+/** While the agent works, this many of its latest steps are in sight. */
+const IN_SIGHT = 3;
 
+/**
+ * Work, folded away. It says how long it took once the turn is over. Until then the latest steps
+ * are in sight, and the ones before them a click away.
+ */
+const WorkLog = memo(
+  function WorkLog({
+    work,
+    ms,
+    state,
+    decisions,
+    threadId,
+  }: {
+    work: Work;
+    /** `work` grows in place, so these two say when it has. */
+    size: number;
+    ms: number;
+    state: "latest" | "earlier" | "over";
+    decisions: Reading["decisions"];
+    /** Null once there is nothing left to compare its files with. */
+    threadId: string | null;
+  }) {
+    const [all, setAll] = useState(false);
+    const list = (items: Item[]) =>
+      items.map((e) => <WorkItem key={work.items.indexOf(e)} item={e} decision={e.type === "approval-request" ? decisions.get(e.payload.requestId) : undefined} threadId={threadId} />);
+    if (state === "over") {
+      const { files, added, removed } = edited(work.items);
+      return (
+        <Worked ms={ms} more={files > 0 && <DiffCount added={added} removed={removed} />}>
+          {list(work.items)}
+        </Worked>
+      );
+    }
+    const hidden = state === "latest" ? Math.max(0, work.items.length - IN_SIGHT) : work.items.length;
     return (
       <div>
-        <button type="button" className="line-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <Icon name="chevron" />
-          <span>
-            {summary.charAt(0).toUpperCase() + summary.slice(1)}
-            {failed > 0 && (
-              <>
-                , <span className="failed">{failed} failed</span>
-              </>
-            )}{" "}
-            {files.size > 0 && <DiffCount added={added} removed={removed} />}
-          </span>
-        </button>
-        {open && (
-          <ul className="step-list">
-            {steps.map((s, i) => (
-              <li key={i}>
-                {s.type === "tool-call" ? (
-                  <>
-                    <div className="step-line">
-                      <Icon name={s.payload.tool === "command" ? "terminal" : "tool"} />
-                      <code className="cut grow" title={s.payload.title}>
-                        {unwrapped(s.payload.title)}
-                      </code>
-                      <StepStatus status={s.payload.status} exitCode={s.payload.exitCode} />
-                    </div>
-                    {s.payload.output && <pre className="well">{s.payload.output}</pre>}
-                  </>
-                ) : (
-                  s.payload.files.map((f) => (
-                    <div key={f.path} className="step-line">
-                      <Icon name="file" />
-                      {threadId && s.payload.status === "completed" ? (
-                        <button
-                          type="button"
-                          className="line-btn grow"
-                          aria-label={`Open ${f.path} in the diff editor`}
-                          onClick={() => send({ type: "openDiffFile", id: threadId, path: f.path })}
-                        >
-                          <FilePath path={f.path} title={`${f.path}\nOpen in the diff editor`} />
-                        </button>
-                      ) : (
-                        <FilePath path={f.path} />
-                      )}
-                      {s.payload.status === "completed" ? (
-                        <DiffCount added={f.added} removed={f.removed} />
-                      ) : (
-                        <StepStatus status={s.payload.status} exitCode={null} />
-                      )}
-                    </div>
-                  ))
-                )}
-              </li>
-            ))}
-          </ul>
+        {hidden > 0 && (
+          <button type="button" className="line-btn" aria-expanded={all} onClick={() => setAll(!all)}>
+            <Icon name="chevron" />
+            {count(hidden, "earlier step")}
+          </button>
         )}
+        <ul className="step-list">{list(all ? work.items : work.items.slice(hidden))}</ul>
       </div>
     );
   },
-  // A stored step never changes, so a run of them differs only when it grows.
-  (a, b) => a.steps.length === b.steps.length && a.threadId === b.threadId,
+  (a, b) => a.size === b.size && a.ms === b.ms && a.state === b.state && a.threadId === b.threadId,
 );
+
+function edited(items: readonly Item[]) {
+  const files = new Set<string>();
+  let added = 0;
+  let removed = 0;
+  for (const s of items) {
+    if (s.type !== "file-change" || s.payload.status !== "completed") continue;
+    for (const f of s.payload.files) {
+      files.add(f.path);
+      added += f.added;
+      removed += f.removed;
+    }
+  }
+  return { files: files.size, added, removed };
+}
+
+/** One step, on one line. A command shows what it printed on request. */
+const WorkItem = memo(function WorkItem({ item: s, decision, threadId }: { item: Item; decision: Ev<"approval-decision"> | undefined; threadId: string | null }) {
+  const [open, setOpen] = useState(false);
+  if (s.type === "agent-message") {
+    return (
+      <li className="step-note">
+        <Markdown text={s.payload.text} />
+      </li>
+    );
+  }
+  if (s.type === "approval-request") {
+    return (
+      <li className="step-line">
+        <Decided event={s} decision={decision} />
+      </li>
+    );
+  }
+  if (s.type === "tool-call") {
+    const { tool, title, status, exitCode, output } = s.payload;
+    const line = (
+      <>
+        <Icon name={tool === "command" ? "terminal" : "tool"} />
+        <code className="cut grow" title={title}>
+          {unwrapped(title)}
+        </code>
+        <StepStatus status={status} exitCode={exitCode} />
+      </>
+    );
+    return (
+      <li>
+        {output ? (
+          <button type="button" className="step-line" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {line}
+            <Icon name="chevron" />
+          </button>
+        ) : (
+          <div className="step-line">{line}</div>
+        )}
+        {open && <pre className="well">{output}</pre>}
+      </li>
+    );
+  }
+  return (
+    <li>
+      {s.payload.files.map((f) => (
+        <div key={f.path} className="step-line">
+          <Icon name="file" />
+          {threadId && s.payload.status === "completed" ? (
+            <button
+              type="button"
+              className="line-btn grow"
+              aria-label={`Open ${f.path} in the diff editor`}
+              onClick={() => send({ type: "openDiffFile", id: threadId, path: f.path })}
+            >
+              <FilePath path={f.path} title={`${f.path}\nOpen in the diff editor`} />
+            </button>
+          ) : (
+            <FilePath path={f.path} />
+          )}
+          {s.payload.status === "completed" ? <DiffCount added={f.added} removed={f.removed} /> : <StepStatus status={s.payload.status} exitCode={null} />}
+        </div>
+      ))}
+    </li>
+  );
+});
 
 function StepStatus({ status, exitCode }: { status: string; exitCode: number | null }) {
   if (status === "completed") return null;
@@ -358,11 +488,12 @@ const ErrorCard = memo(function ErrorCard({
 });
 
 const EventRow = memo(function EventRow({ event: e, agent, fresh }: { event: ThreadEvent; agent: string; fresh: boolean }) {
-  if (e.type === "user-message") return <UserMessage text={e.payload.text} from={e.payload.by === "coordinator" ? "From the coordinator" : undefined} />;
+  if (e.type === "user-message") return <UserMessage text={e.payload.text} ts={e.ts} from={e.payload.by === "coordinator" ? "From the coordinator" : undefined} />;
   if (e.type === "agent-message") {
     return (
-      <div className="reply">
+      <div className="said reply">
         <Markdown text={e.payload.text} />
+        <MessageFoot text={e.payload.text} ts={e.ts} />
       </div>
     );
   }
@@ -390,8 +521,6 @@ function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null 
       return inCopyOf(e.payload.baseBranch);
     case "thread-renamed":
       return `Renamed to “${e.payload.name}”.`;
-    case "model-changed": // The menu under the message box shows it.
-      return null;
     case "status-changed":
       return { idle: "Restored.", archived: "Archived.", running: null, "awaiting-approval": null }[e.payload.status];
     case "worktree-removed": {

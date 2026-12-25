@@ -1,4 +1,5 @@
 import { type ReactNode, useState } from "react";
+import { MessageFoot } from "./MessageFoot";
 
 /** Text that can be long: its first lines, and all of it on request. The children share the last row with that button. */
 export function Clamp({ text, lines, children }: { text: string; lines: number; children?: ReactNode }) {
@@ -24,11 +25,24 @@ export function Clamp({ text, lines, children }: { text: string; lines: number; 
 }
 
 /** What an agent was asked. A very long message is folded, so the answer is not pages away from the question. */
-export function UserMessage({ text, from }: { text: string; /** Whose words they are, when not the user's own. */ from?: string | undefined }) {
+export function UserMessage({
+  text,
+  ts,
+  from,
+}: {
+  text: string;
+  /** When it was sent, if it has been. */
+  ts?: string;
+  /** Whose words they are, when not the user's own. */
+  from?: string | undefined;
+}) {
   return (
-    <div className="msg">
-      {from && <p className="muted small">{from}</p>}
-      <Clamp text={text} lines={12} />
+    <div className="said mine">
+      <div className="msg">
+        {from && <p className="muted small">{from}</p>}
+        <Clamp text={text} lines={12} />
+      </div>
+      {ts && <MessageFoot text={text} ts={ts} />}
     </div>
   );
 }

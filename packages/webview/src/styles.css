@@ -608,6 +608,35 @@ summary {
   background: var(--hover);
 }
 
+.task-row {
+  position: relative;
+}
+
+.task-row.active > .thread-row {
+  background: var(--hover);
+}
+
+/* What is done most often, in place of the time, for as long as the pointer is there. */
+.row-actions {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  display: flex;
+  gap: 2px;
+  border-radius: 4px;
+  background: linear-gradient(var(--hover), var(--hover)), var(--bg);
+  opacity: 0;
+}
+
+.task-row:is(:hover, .active) > .row-actions,
+.row-actions:focus-within {
+  opacity: 1;
+}
+
+.row-actions > .icon-btn:disabled {
+  opacity: 0.5;
+}
+
 .thread-row:focus-visible {
   outline-offset: -1px;
 }
@@ -665,7 +694,7 @@ summary {
   align-items: center;
 }
 
-.needs-row .thread-row {
+.needs-row .task-row {
   flex: 1;
   min-width: 0;
 }
@@ -717,6 +746,40 @@ summary {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
+}
+
+/* A message, and what can be done with it. The room for that is always there, so nothing moves. */
+.said {
+  display: flex;
+  flex-direction: column;
+}
+
+.msg-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  margin: 0 -4px -8px;
+  color: var(--muted);
+  font-size: 12px;
+  opacity: 0;
+}
+
+.said:is(:hover, :focus-within) > .msg-foot {
+  opacity: 1;
+}
+
+.reply > .msg-foot {
+  margin-top: -6px;
+}
+
+.msg-foot > .icon-btn {
+  width: 20px;
+  height: 20px;
+}
+
+.mine > .msg-foot {
+  flex-direction: row-reverse;
 }
 
 .reply,
@@ -970,6 +1033,25 @@ summary {
   font-size: 12px;
 }
 
+button.step-line {
+  width: 100%;
+}
+
+button.step-line:hover code {
+  color: var(--fg);
+}
+
+.step-list:empty {
+  display: none;
+}
+
+.step-note {
+  padding: 3px 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .step-line > .icon {
   color: var(--muted);
 }
@@ -1093,6 +1175,11 @@ summary {
   width: max-content;
   max-width: calc(100vw - 16px);
   padding: 4px;
+}
+
+.menu.at-pointer {
+  position: fixed;
+  right: auto;
 }
 
 .menu-item {

@@ -37,6 +37,13 @@ const PATHS = {
   trash: <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" />,
   edit: <path d="M10.5 3l2.5 2.5L6 12.5H3.5V10z" />,
   check: <path d="M3.5 8.5l3 3 6-7" />,
+  copy: (
+    <>
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path d="M10.5 5.5V4A1.5 1.5 0 009 2.5H4A1.5 1.5 0 002.5 4v5A1.5 1.5 0 004 10.5h1.5" />
+    </>
+  ),
+  undo: <path d="M6 3L3 6l3 3M3 6h6.2a3.6 3.6 0 010 7.2H7" />,
   plus: <path d="M8 3.5v9M3.5 8h9" />,
   minus: <path d="M3.5 8h9" />,
   close: <path d="M4 4l8 8M12 4l-8 8" />,

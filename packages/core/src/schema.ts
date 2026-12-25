@@ -112,6 +112,8 @@ export const Thread = z.object({
   note: z.string().nullable().default(null),
   /** Approval requests in the current turn that have no answer yet. */
   pendingApprovals: z.array(z.string()).default([]),
+  /** The user is done with it as it is, merged or not. Anything that happens in it afterwards takes that back. */
+  markedDone: z.boolean().default(false),
   /** Set once the thread's branch has been merged. */
   merged: z
     .object({ commit: z.string(), into: z.string(), at: z.string(), tip: z.string() })
@@ -225,6 +227,7 @@ export const ThreadEvent = z.discriminatedUnion("type", [
     payload: z.object({ worktreePath: z.string(), branch: z.string(), baseBranch: z.string() }),
   }),
   z.object({ ...base, type: z.literal("queued"), payload: Queued }),
+  z.object({ ...base, type: z.literal("marked-done"), payload: z.object({ done: z.boolean() }) }),
   z.object({ ...base, type: z.literal("user-message"), payload: z.object({ text: z.string(), by: Editor.default("user") }) }),
   z.object({
     ...base,

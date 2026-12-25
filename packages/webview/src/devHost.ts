@@ -333,6 +333,10 @@ export function installDevHost(search = location.search): void {
         return push();
       case "renameThread":
         return record(msg.id, { type: "thread-renamed", payload: { name: msg.name } });
+      case "markDone":
+        await wait(100);
+        if (msg.done) delete state.mergeFailed[msg.id];
+        return record(msg.id, { type: "marked-done", payload: { done: msg.done } });
       case "archiveThread":
       case "discardThread": {
         const t = thread(msg.id);
@@ -621,6 +625,7 @@ function created(id: string, name: string, ago: number, place: Place = "worktree
     pendingApprovals: [],
     note: null,
     model: null,
+    markedDone: false,
     merged: null,
     createdAt: ts,
     updatedAt: ts,
@@ -648,9 +653,11 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
     [m, asked("Add a function that lists worktrees, with a test.")],
     [m, session()],
     [m, started],
-    [m - 1, ran("rg -n worktree packages/core/src", "packages/core/src/node/git.ts:42:  async addWorktree(")],
+    [m - 0.2, said("I'll see how worktrees are read now, then add the function.")],
+    [m - 0.4, ran("rg -n worktree packages/core/src", "packages/core/src/node/git.ts:42:  async addWorktree(")],
     [m - 1, edited("packages/core/src/node/git.ts", 12, 1)],
-    [m - 1, edited("packages/core/test/git.test.ts", 5, 0)],
+    [m - 1.6, edited("packages/core/test/git.test.ts", 5, 0)],
+    [m - 1.8, ran("pnpm test --filter @agent-coordinator/core", "Tests  184 passed (184)")],
     [m - 2, said("I added `listWorktrees` to the git client:\n\n- It reads `git worktree list --porcelain -z`.\n- **Bare** and detached worktrees are left out.\n\nThe new test covers both.")],
     [m - 2, used],
     [m - 2, ended()],
@@ -665,7 +672,7 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
     [1, started],
     [0, { type: "approval-request", payload: { requestId: "r0", cwd: null, ...(APPROVALS.find(([kind]) => is("approval", kind)) ?? APPROVALS[0]!)[1] } }],
   );
-  add("event-log-store", "Event log store", 90, [3, asked("Make appends survive a crash halfway through a line.")], [3, session()], [3, started], [2, edited("packages/core/src/node/store.ts", 6, 2)], [2, used]);
+  add("event-log-store", "Event log store", 90, [3, asked("Make appends survive a crash halfway through a line.")], [3, session()], [3, started], [2.8, ran("rg -n appendFile packages/core/src", "store.ts:88")], [2.6, ran("cat packages/core/src/node/store.ts", "export class Store {")], [2.4, said("The append and its newline are two writes. I'll make them one.")], [2.3, edited("packages/core/src/node/store.ts", 6, 2)], [2, ran("pnpm typecheck", "Done")], [2, used]);
   add("memory-page-ui", "Memory page UI", 200, ...turn(20));
   add("routing-evals", "Routing evals", 12_960);
   const readOnly = (id: string, name: string, ago: number, ...events: [number, NewEvent][]) => {
@@ -793,15 +800,16 @@ function news(at: (m: number, e: NewChat) => ChatEvent): ChatEvent[] {
   const ended = (m: number) => at(m, { type: "turn-complete", payload: { status: "completed", error: null } });
   return [
     at(40, { type: "user-message", payload: { text: "Build the memory page, and check if anything writes to disk in an unsafe way. Then document the store." } }),
-    said(40, "n1", "I started two tasks. The second only reads the code, so it needs no copy. The docs start once you merge the page.", [
+    said(39.9, "n0", "I'll look at what writes to disk before I split this up."),
+    said(39.6, "n1", "I started two tasks. The second only reads the code, so it needs no copy. The docs start once you merge the page.", [
       task("memory-page-ui", "Memory page UI", "auto"),
       task("unsafe-writes", "Find other unsafe writes", "read-only"),
       task("store-docs", "Docs for the store", "auto", "s-memory-page-ui"),
     ]),
-    started(40, "memory-page-ui"),
-    started(40, "unsafe-writes"),
-    started(40, "store-docs"),
-    ended(40),
+    started(39.6, "memory-page-ui"),
+    started(39.6, "unsafe-writes"),
+    started(39.6, "store-docs"),
+    ended(39.6),
     at(36, { type: "threads-finished", payload: { threads: [{ id: "unsafe-writes", name: "Find other unsafe writes", status: "completed" }] } }),
     said(36, "n2", "Two more places write the same way: `lease.ts` and `projects.ts`. I asked **Event log store** to cover both.", [], [
       { heading: "Decisions", applied: true, undo: { id: "u-news", before: "- One git worktree per thread", after: "- One git worktree per thread\n- Every write to disk is atomic", by: "user" } },

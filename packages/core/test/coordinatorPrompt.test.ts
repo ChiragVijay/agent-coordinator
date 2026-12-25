@@ -30,6 +30,7 @@ const thread = (over: Partial<Thread> = {}): Thread => ({
   note: null,
   pendingApprovals: [],
   model: null,
+  markedDone: false,
   merged: null,
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
@@ -159,6 +160,8 @@ describe("what agents are told", () => {
     });
     expect(JSON.parse(lines[4]!)).toEqual({ id: "old", name: "Old", status: "archived", merged: "into main" });
     expect(lines[5]).toContain("Decisions");
+    const settled = projectContext([{ thread: thread({ markedDone: true }), changes: null }], memory({}));
+    expect(JSON.parse(settled.split("\n")[2]!)).toMatchObject({ id: "fix-login", markedDone: true });
     expect(projectContext(null, memory({}))).toContain("not a git repository");
     expect(projectContext([], memory({}))).toContain("no tasks");
   });

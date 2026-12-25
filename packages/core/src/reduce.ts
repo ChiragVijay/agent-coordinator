@@ -36,15 +36,17 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
     case "worktree-created":
       return { ...t, ...event.payload };
     case "queued":
-      return { ...t, queued: event.payload };
+      return { ...t, queued: event.payload, markedDone: false };
+    case "marked-done":
+      return { ...t, markedDone: event.payload.done };
     case "user-message":
-      return { ...t, note: null, queued: null, askedBy: event.payload.by };
+      return { ...t, note: null, queued: null, askedBy: event.payload.by, markedDone: false };
     case "agent-message":
       return { ...t, said: start(event.payload.text) || t.said };
     case "session-started":
       return { ...t, agentSessionId: event.payload.sessionId };
     case "turn-started":
-      return { ...t, status: live(t, "running"), note: null, pendingApprovals: [] };
+      return { ...t, status: live(t, "running"), note: null, pendingApprovals: [], markedDone: false };
     case "approval-request":
       return {
         ...t,
@@ -69,7 +71,7 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
         note: event.payload.status === "failed" ? (event.payload.error ?? "The turn failed") : null,
       };
     case "error":
-      return { ...t, note: event.payload.message };
+      return { ...t, note: event.payload.message, markedDone: false };
     case "merged":
       return { ...t, merged: { commit: event.payload.commit, into: event.payload.into, at: event.ts, tip: event.payload.tip } };
     default:

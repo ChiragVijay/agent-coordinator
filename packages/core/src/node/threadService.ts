@@ -220,6 +220,7 @@ export class ThreadService {
         usage: null,
         pendingApprovals: [],
         note: null,
+        markedDone: false,
         merged: null,
         createdAt: at,
         updatedAt: at,
@@ -267,6 +268,16 @@ export class ThreadService {
     return this.serial(id, async () => {
       if (this.get(id).name === clean) return this.get(id);
       return this.commit(id, [{ type: "thread-renamed", payload: { name: clean } }]);
+    });
+  }
+
+  /** Settles a thread that waits for the user, without merging or archiving it. */
+  markDone(id: string, done: boolean): Promise<Thread> {
+    return this.serial(id, async () => {
+      await this.catchUp(id);
+      const t = this.get(id);
+      if (hasTurnInProgress(t)) throw new ThreadError(`${t.name} is working. Stop it before marking it as done.`);
+      return t.markedDone === done ? t : this.commit(id, [{ type: "marked-done", payload: { done } }]);
     });
   }
 

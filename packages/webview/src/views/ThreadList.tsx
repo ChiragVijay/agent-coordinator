@@ -1,3 +1,4 @@
+import { type FocusEvent, type RefObject, useLayoutEffect, useRef } from "react";
 import type { Thread } from "@agent-coordinator/core";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
@@ -20,6 +21,7 @@ export function ThreadList() {
   const showArchived = useStore((s) => s.showArchived);
   const toggleArchived = useStore((s) => s.toggleArchived);
   const list = useKeptScroll("threads");
+  const keepPlace = useKeptPlace(list.ref);
 
   if (!app.repo.ok) return <NoRepo app={app} />;
 
@@ -73,7 +75,7 @@ export function ThreadList() {
           />
         </div>
       )}
-      <div className="scroll groups" {...list}>
+      <div className="scroll groups" {...list} onFocus={keepPlace}>
         {groups.map(
           ([label, threads, more]) =>
             threads.length > 0 && (
@@ -102,6 +104,28 @@ export function ThreadList() {
       <DiskUse />
     </div>
   );
+}
+
+/**
+ * A task that changes groups is a new row, and one that is archived is none, so the keyboard would
+ * fall out of the list. It follows the task, or goes on from the one that took its place.
+ */
+function useKeptPlace(list: RefObject<HTMLElement | null>) {
+  const place = useRef<{ id: string; index: number; row: Element } | null>(null);
+  const threads = useStore((s) => s.app?.threads);
+  useLayoutEffect(() => {
+    const was = place.current;
+    if (!was || was.row.isConnected || document.activeElement !== document.body) return;
+    const rows = [...(list.current?.querySelectorAll<HTMLElement>("[data-task]") ?? [])];
+    const t = threads?.find((x) => x.id === was.id);
+    const same = t && !t.markedDone && t.status !== "archived" && rows.find((r) => r.dataset.task === was.id);
+    (same || rows[Math.min(was.index, rows.length - 1)])?.focus({ preventScroll: !same });
+  });
+  return (e: FocusEvent) => {
+    const row = e.target.closest(".task-row")?.querySelector<HTMLElement>("[data-task]");
+    const rows = [...(list.current?.querySelectorAll("[data-task]") ?? [])];
+    place.current = row ? { id: row.dataset.task!, index: rows.indexOf(row), row } : null;
+  };
 }
 
 /** How much room the tasks' copies of the repo take. */
