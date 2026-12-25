@@ -77,7 +77,7 @@ function NeedsYou({ now }: { now: Now }) {
           key={thread.id}
           thread={thread}
           want={want}
-          to={{ at: want === "Ready to review" ? "review" : "thread", id: thread.id, from: "chat" }}
+          to={{ at: want === "Ready to review" || want === "Merge failed" ? "review" : "thread", id: thread.id, from: "chat" }}
         />
       ))}
       {all.length > shown.length && (

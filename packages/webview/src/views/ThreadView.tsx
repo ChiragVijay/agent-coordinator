@@ -3,11 +3,12 @@ import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Thread } f
 import { Composer } from "../components/Composer";
 import { Follow } from "../components/Follow";
 import { formatBytes, formatTokens } from "../components/format";
+import { Icon } from "../components/Icon";
 import { Menu, type MenuItem, useDismiss } from "../components/Menu";
 import { AgentNotice, Announce, Merging, Notice } from "../components/notices";
 import { PageHead } from "../components/PageHead";
 import { DiffCount } from "../components/ThreadRow";
-import { markOf, useNow, wants } from "../components/threads";
+import { markOf, useNow, type Want, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, type Screen } from "../screen";
@@ -72,7 +73,7 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
           <Merging />
         </footer>
       ) : (
-        thread && <Footer thread={thread} screen={screen} agent={agent} elsewhere={elsewhere} working={working} reviewable={wants(now, thread) === "Ready to review"} />
+        thread && <Footer thread={thread} screen={screen} agent={agent} elsewhere={elsewhere} working={working} want={wants(now, thread)} />
       )}
     </div>
   );
@@ -103,15 +104,14 @@ function Footer({
   agent,
   elsewhere,
   working,
-  reviewable,
+  want,
 }: {
   thread: Thread;
   screen: Extract<Screen, { at: "thread" | "review" }>;
   agent: AgentStatus | undefined;
   elsewhere: boolean;
   working: boolean;
-  /** Reviewing is the one thing to do next. */
-  reviewable: boolean;
+  want: Want | null;
 }) {
   const stats = useStore((s) => s.app?.stats[t.id]);
   const go = useStore((s) => s.go);
@@ -120,20 +120,31 @@ function Footer({
   const label = agentLabel(t.agent);
   // A merge can delete the branch, and then there is nothing left to bring back.
   const restorable = !t.discarded && t.branch !== null;
+  // The page with the changes says what stood in the way, and what to do about it.
+  const failed = want === "Merge failed";
 
   return (
     <footer className="foot">
-      {stats && !t.discarded && (
+      {(failed || (stats && !t.discarded)) && (
         <div className="row">
-          <span className="grow">
-            {count(stats.files, "file")} <DiffCount {...stats} />
-          </span>
+          {failed ? (
+            <span className="grow card-head problem">
+              <Icon name="alert" />
+              Merge failed
+            </span>
+          ) : (
+            stats && (
+              <span className="grow">
+                {count(stats.files, "file")} <DiffCount {...stats} />
+              </span>
+            )
+          )}
           <button
             type="button"
-            className={reviewable ? "btn" : "btn btn-secondary"}
+            className={failed || want === "Ready to review" ? "btn" : "btn btn-secondary"}
             onClick={() => go({ ...screen, at: "review" })}
           >
-            {t.merged || t.status === "archived" || working ? "See changes" : "Review and merge"}
+            {failed ? "See why" : t.merged || t.status === "archived" || working ? "See changes" : "Review and merge"}
           </button>
         </div>
       )}

@@ -3,6 +3,7 @@
  * other console error fails the test, so a page that would come up blank never ships.
  */
 import { afterEach, describe, expect, it } from "vitest";
+import type { MergeFailure } from "@agent-coordinator/core";
 import { useStore } from "../src/store";
 import { click, close, control, nameOf, open, pass, press, problems, reopen, text, type } from "./app";
 
@@ -45,7 +46,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?view=new-thread", "What should Codex do?"],
   ["?view=new-thread&limit=1", "You can go on, or make room first"],
   ["?view=new-thread&codex=signed-out", "codex login"],
-  ["?view=new-thread&create=refused", "main has no commits yet", () => type("What should Codex do?", "Fix it"), () => click("Start thread"), () => pass(900)],
+  ["?view=new-thread&create=refused", "This repository has no commits yet", () => type("What should Codex do?", "Fix it"), () => click("Start thread"), () => pass(900)],
   ["?thread=worktree-manager", /wants to run this commandpnpm test.*Codex says: The tests write.*reach the network and files outside this thread's copy.*this exact command until Codex restarts/],
   ["?thread=worktree-manager&approval=edit", "Codex wants to edit .git/config, which Codex protectsAllow"],
   ["?thread=worktree-manager&approval=network", "Codex wants to connect to registry.npmjs.orgTo install"],
@@ -72,6 +73,10 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui&review=1&merge=blocked", "Commit or stash them first", () => click("Merge…"), () => pass(500)],
   ["?thread=memory-page-ui&review=1&merge=conflict", "Ask Codex to fix it", () => click("Merge…"), () => pass(500)],
   ["?thread=memory-page-ui&review=1&merge=fails", "Merge stopped", () => click("Merge…"), () => pass(500), () => click("Merge and clean up"), () => pass(900)],
+  ["?merge=failed", /Worktree manager.*Needs approval.*Memory page UIMerge failed.*Crash on start.*Stopped/],
+  ["?view=threads&merge=failed", /Needs you.*Worktree manager.*Memory page UI18mMerge failedCrash on start.*Working/],
+  ["?thread=memory-page-ui&merge=failed", "Merge failedSee why"],
+  ["?thread=memory-page-ui&review=1&merge=failed", "could not be committed.Nothing was merged. main is as it was."],
   ["?view=cleanup", "Remove 1 and free"],
   ["?view=cleanup&cleanup=none", "Nothing to clean up"],
   ["?view=memory", "suggests a change to"],
@@ -332,6 +337,93 @@ describe("a merge that takes a while", () => {
     await pass(8000);
     await click("Archived (3)");
     expect(text()).toMatch(/Memory page UInowMerged into main/);
+    check();
+  });
+});
+
+describe("a merge that failed", () => {
+  const merge = async () => {
+    await click("Merge…");
+    await pass(500);
+    await click("Merge and clean up");
+    await pass(900);
+  };
+  const card = () => document.querySelector<HTMLElement>('[role="alert"] .card');
+  /** The host sends its state with this failure in it. */
+  const fail = async (failure: Partial<MergeFailure>) => {
+    const { app, onHost } = useStore.getState();
+    const failed = { ok: false as const, message: "Git stopped the merge.", output: null, conflicts: [], ...failure };
+    onHost({ type: "state", state: { ...app!, mergeFailed: { "memory-page-ui": failed } } });
+    await pass(50);
+  };
+  const box = () => (control("Message Codex") as HTMLTextAreaElement).value;
+
+  it("says what a hook printed, takes the keyboard there, and hands it to Codex", async () => {
+    await open("?thread=memory-page-ui&review=1&merge=refused");
+    await merge();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.activeElement).toBe(card());
+    const output = card()!.querySelector(".well")!.textContent!;
+    expect(output.split("\n")).toHaveLength(59);
+    // The next step is the fix, so the same merge again is not the main one.
+    expect(document.querySelectorAll(".btn:not(.btn-secondary, .btn-quiet)")).toHaveLength(1);
+    expect(marks()).toEqual(["Merge failed"]);
+    // A second try starts without the first one's failure, and ends in its own.
+    await click("Merge…");
+    await pass(500);
+    await click("Merge and clean up");
+    await pass(200);
+    expect(document.querySelector("dialog")).not.toBeNull();
+    expect(card()).toBeNull();
+    await pass(700);
+    expect(document.activeElement).toBe(card());
+
+    await click("Ask Codex to fix it");
+    expect(box()).toBe(`This branch could not be merged into main. The thread's changes could not be committed. Fix what caused it. The output:\n\n${output}`);
+    expect(document.activeElement).toBe(control("Message Codex"));
+    // Asking twice does not say it twice.
+    const asked = box();
+    await click("See why");
+    await click("Ask Codex to fix it");
+    expect(box()).toBe(asked);
+    await click("Send");
+    await pass(6000);
+    expect(text()).not.toContain("Merge failed");
+    check();
+  });
+
+  it("is still there for a user who left while it ran, one step away from the thread", async () => {
+    await open("?thread=memory-page-ui&review=1&merge=refused");
+    await click("Merge…");
+    await pass(500);
+    await click("Merge and clean up");
+    await reopen();
+    await click("Back to the thread");
+    await click("Back to threads");
+    await pass(900);
+    expect(text()).toContain("Merge failed");
+    await click(/^Memory page UI/);
+    await click("See why");
+    expect(card()).not.toBeNull();
+    await click("Back to the thread");
+    await click("Back to threads");
+    await click("Chat");
+    await click(/^Memory page UI/);
+    expect(document.activeElement).toBe(card());
+    check();
+  });
+
+  it("asks Codex only for what it can fix, and with the end of a very long output", async () => {
+    await open("?thread=memory-page-ui&review=1");
+    await fail({ message: "main has changes that are not committed. Commit or stash them first." });
+    expect(card()!.textContent).toContain("Nothing was merged.");
+    expect(controls()).not.toContain("Ask Codex to fix it");
+    await fail({ message: "Merge stopped: 2 conflicts with main.", conflicts: ["a.ts", "b.ts"] });
+    expect(controls()).toContain("Ask Codex to fix it");
+    await fail({ output: `${"a line of output\n".repeat(2000)}2000 problems` });
+    await click("Ask Codex to fix it");
+    expect(box().length).toBeLessThan(10_200);
+    expect(box()).toMatch(/The output:\n\n…\na line of output\n[^]*\n2000 problems$/);
     check();
   });
 });

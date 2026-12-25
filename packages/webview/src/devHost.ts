@@ -18,7 +18,9 @@
  *   threads=none|many|elsewhere|long
  *   create=refused                  Start thread ends in an error
  *   limit=1                         at the worktree limit
- *   merge=blocked|conflict|fails    checks that fail, or a merge that stops
+ *   merge=blocked|conflict          checks that fail
+ *   merge=fails|refused             a merge that stops at a conflict, or that a commit hook refuses
+ *   merge=failed                    a hook has refused memory-page-ui already
  *   merge=slow|running              a merge that takes 8 seconds, or one that memory-page-ui is in the middle of
  *   usage=high                      conversations that are well filled
  *   cleanup=none                    nothing to clean up
@@ -34,6 +36,7 @@ import {
   diffStats,
   type HostMessage,
   type MergeCheck,
+  type MergeFailure,
   nameFromTask,
   parseUnifiedDiff,
   replay,
@@ -86,6 +89,7 @@ export function installDevHost(search = location.search): void {
   const thread = (id: string) => state.threads.find((t) => t.id === id)!;
 
   const record = (id: string, ...events: NewEvent[]) => {
+    if (events.some((e) => e.type === "user-message" || (e.type === "status-changed" && e.payload.status === "archived"))) delete state.mergeFailed[id];
     const stamped = events.map((e) => ({ v: 1, ts: min(0), threadId: id, ...e }) as ThreadEvent);
     logs.set(id, [...(logs.get(id) ?? []), ...stamped]);
     state.threads = state.threads.map((t) => (t.id === id ? stamped.reduce((x, e) => applyEvent(x, e) ?? x, t) : t));
@@ -261,7 +265,7 @@ export function installDevHost(search = location.search): void {
       }
       case "createThread": {
         const name = msg.name ?? nameFromTask(msg.task ?? "New thread");
-        post({ type: "busy", busy: true, label: "Creating worktree…" });
+        post({ type: "busy", busy: true, label: "Creating the thread…" });
         await wait(700);
         if (is("create", "refused")) fail(REFUSED);
         else {
@@ -278,7 +282,7 @@ export function installDevHost(search = location.search): void {
         const t = thread(msg.id);
         if (t.status !== "idle" && t.status !== "archived") return fail(`${t.name} is working. Stop its turn before archiving it.`);
         const discarded = msg.type === "discardThread";
-        if (discarded && !t.worktreePath && !t.branch) return fail("There is nothing left to discard: this thread's worktree and branch are gone already.");
+        if (discarded && !t.worktreePath && !t.branch) return fail("There is nothing left to discard: this thread's copy and branch are gone already.");
         if (discarded) diffs.delete(msg.id);
         countDiff(msg.id);
         return record(
@@ -316,13 +320,15 @@ export function installDevHost(search = location.search): void {
         return post({ type: "mergePreflight", threadId: msg.id, checks: checks(is), message: thread(msg.id).name });
       case "mergeThread": {
         state.merging = [msg.id];
+        delete state.mergeFailed[msg.id];
         push();
         await wait(is("merge", "slow") ? 8000 : 700);
         state.merging = [];
         // The host says that it is over after it has said how it went.
         setTimeout(push);
-        if (is("merge", "fails")) {
-          const result = { ok: false as const, message: "Merge stopped: 1 conflict with main.", output: null, conflicts: ["packages/core/src/node/store.ts"] };
+        if (is("merge", "fails") || is("merge", "refused")) {
+          const result = is("merge", "fails") ? CONFLICT : HOOK_REFUSED;
+          state.mergeFailed[msg.id] = result;
           return post({ type: "mergeResult", threadId: msg.id, result });
         }
         const files = state.stats[msg.id]?.files ?? 0;
@@ -425,7 +431,7 @@ export function installDevHost(search = location.search): void {
 
 const EMPTY: Record<string, string> = { threads: "none", chat: "empty", memory: "empty" };
 const WORKTREES = "/home/dev/code/agent-coordinator.worktrees";
-const REFUSED = "Could not create the worktree: main has no commits yet. Make a first commit, then try again.";
+const REFUSED = "This repository has no commits yet. Make a first commit, then start a thread.";
 
 function startScreen(params: URLSearchParams): Screen | null {
   const id = params.get("thread");
@@ -449,6 +455,21 @@ const CODEX: AppState["agents"][number] = {
   account: "ChatGPT",
   fix: null,
   message: null,
+};
+
+const CONFLICT: MergeFailure = { ok: false, message: "Merge stopped: 1 conflict with main.", output: null, conflicts: ["packages/core/src/node/store.ts"] };
+const HOOK_REFUSED: MergeFailure = {
+  ok: false,
+  message: "The thread's changes could not be committed.",
+  output: [
+    "[STARTED] Running tasks for staged files...",
+    "[FAILED] eslint --max-warnings 0 [FAILED]",
+    ...Array.from({ length: 27 }, (_, i) => `packages/core/src/node/git.ts\n  ${40 + i}:12  error  'found' is assigned a value but never used  no-unused-vars`),
+    "✖ 27 problems (27 errors, 0 warnings)",
+    "",
+    "husky - pre-commit script failed (code 1)",
+  ].join("\n"),
+  conflicts: [],
 };
 
 type Is = (key: string, value: string) => boolean;
@@ -497,7 +518,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
     chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere"), previous: false },
     merging: is("merge", "running") ? ["memory-page-ui"] : [],
-    mergeFailed: {},
+    mergeFailed: is("merge", "failed") ? { "memory-page-ui": HOOK_REFUSED } : {},
     memory: {
       preamble: "# Project memory",
       sections: [
@@ -610,7 +631,7 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
     "Old sketch",
     9000,
     [8000, { type: "status-changed", payload: { status: "archived" } }],
-    [8000, { type: "worktree-kept", payload: { reason: "The worktree has uncommitted changes, so it was kept." } }],
+    [8000, { type: "worktree-kept", payload: { reason: "Its copy has uncommitted changes, so it was kept." } }],
   );
   if (is("threads", "many")) for (let i = 1; i <= 12; i++) add(`task-${i}`, `Small task number ${i}`, 300 + i);
   if (is("threads", "long")) {

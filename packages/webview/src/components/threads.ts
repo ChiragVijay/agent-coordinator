@@ -16,8 +16,11 @@ export function useNow(): Now {
   return { app, starting };
 }
 
-/** What a thread wants from the user. The most pressing comes first. */
-const WANTS = ["Needs approval", "Stopped", "Ready to review"] as const;
+/**
+ * What a thread wants from the user. The most pressing comes first: an agent that waits, then a
+ * merge the user may think went through.
+ */
+const WANTS = ["Needs approval", "Merge failed", "Stopped", "Ready to review"] as const;
 export type Want = (typeof WANTS)[number];
 
 /** Its agent is starting, or it is being merged: at work, though the thread itself is idle. */
@@ -28,6 +31,7 @@ export function wants(now: Now, t: Thread): Want | null {
   if (now.app.elsewhere.includes(t.id) || busy(now, t)) return null;
   if (t.status === "awaiting-approval") return "Needs approval";
   if (t.status !== "idle" || t.merged) return null;
+  if (now.app.mergeFailed[t.id]) return "Merge failed";
   if (t.note) return "Stopped";
   return now.app.stats[t.id] ? "Ready to review" : null;
 }
@@ -45,12 +49,13 @@ export function needsYou(now: Now): { thread: Thread; want: Want }[] {
 export function markOf(now: Now, t: Thread): Mark {
   if (t.status === "archived") return "archived";
   const want = wants(now, t);
-  if (want) return want === "Stopped" ? "stopped" : "needs-you";
+  if (want) return want === "Stopped" || want === "Merge failed" ? want : "needs-you";
   return t.status === "idle" && !busy(now, t) ? "idle" : "running";
 }
 
 /** Where a thread stands, in a few words. The same words everywhere a thread is listed. */
-export function standing({ app }: Now, t: Thread, activity: string | null): string {
+export function standing(now: Now, t: Thread, activity: string | null): string {
+  const { app } = now;
   if (t.status === "archived") {
     // Merged is what matters most about it, whatever became of its copy.
     const end = t.merged ? `Merged into ${t.merged.into}` : t.discarded ? "Discarded" : "Archived";
@@ -60,6 +65,7 @@ export function standing({ app }: Now, t: Thread, activity: string | null): stri
   if (app.elsewhere.includes(t.id)) return "Running in another window";
   if (activity && t.status !== "awaiting-approval") return unwrapped(activity);
   if (t.status === "running") return "Working";
+  if (wants(now, t) === "Merge failed") return "Merge failed";
   if (t.note) return unwrapped(t.note);
   if (t.status === "awaiting-approval") return "Needs approval";
   if (t.merged) return `Merged into ${t.merged.into}`;

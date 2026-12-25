@@ -1,11 +1,12 @@
 import { memo, type ReactNode, useEffect, useRef, useState } from "react";
-import { count, type DiffFile, diffStats, type MergeCheck, type Thread } from "@agent-coordinator/core";
+import { count, type DiffFile, diffStats, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
 import { DiffLine } from "../components/DiffLine";
 import { ErrorBar } from "../components/ErrorBar";
 import { FilePath } from "../components/FilePath";
+import { placeFocus } from "../components/focus";
 import { listed } from "../components/format";
 import { Icon } from "../components/Icon";
-import { Merging, Notice } from "../components/notices";
+import { Merging, Notice, Problem } from "../components/notices";
 import { PageHead } from "../components/PageHead";
 import { DiffCount } from "../components/ThreadRow";
 import { markOf, useNow } from "../components/threads";
@@ -22,13 +23,20 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
   const { id } = screen;
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
   const entry = useStore((s) => s.diffs[id]);
-  const result = useStore((s) => s.mergeResults[id]);
+  const failure = useStore((s) => s.app?.mergeFailed[id]);
   const stats = useStore((s) => s.app?.stats[id]);
   const now = useNow();
   const go = useStore((s) => s.go);
   const startMerge = useStore((s) => s.startMerge);
   const [sheet, setSheet] = useState(false);
   const mergeButton = useRef<HTMLButtonElement>(null);
+  const running = now.app.merging.includes(id);
+  const [ran, setRan] = useState(running);
+  if (ran !== running) {
+    setRan(running);
+    // The merge its sheet asked for is over, and this page says how it went.
+    if (failure) setSheet(false);
+  }
   // Read again whenever the thread's changes do, so the review is never of an older version.
   const version = stats && `${stats.files} ${stats.added} ${stats.removed}`;
   useEffect(() => {
@@ -40,7 +48,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
   const total = diffStats(files);
   const canMerge = !thread.merged && thread.status !== "archived" && files.length > 0;
   // Also when this page was built after the merge began, and there is no sheet to say so.
-  const merging = !result && !thread.merged && now.app.merging.includes(id);
+  const merging = running && !thread.merged;
   const toThread = () => go(back(screen));
   let lines = 0;
 
@@ -73,7 +81,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
               )}
             </Merged>
           ) : (
-            result && !result.ok && <MergeFailed thread={thread} message={result.message} conflicts={result.conflicts} />
+            failure && !merging && <MergeFailed thread={thread} failure={failure} />
           )}
           {!entry ? (
             <p className="muted pad">Reading changes…</p>
@@ -102,8 +110,8 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
             {canMerge && (
               <button
                 type="button"
-                // After a conflict the way on is the fix, not the same merge again.
-                className={result?.ok === false && result.conflicts.length > 0 ? "btn btn-secondary" : "btn"}
+                // When Codex can fix it, that is the way on, not the same merge again.
+                className={failure && fixable(failure) ? "btn btn-secondary" : "btn"}
                 ref={mergeButton}
                 onClick={() => {
                   startMerge(id);
@@ -197,13 +205,13 @@ function place(header: string): string {
 function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => void }) {
   const pre = useStore((s) => s.preflight[t.id]);
   const settings = useStore((s) => s.app?.worktreeSettings);
-  const result = useStore((s) => s.mergeResults[t.id]);
   const typed = useStore((s) => s.drafts[mergeBox(t.id)]);
   const setDraft = useStore((s) => s.setDraft);
   const startMerge = useStore((s) => s.startMerge);
   const [separate, setSeparate] = useState(false);
   const [tidy, setTidy] = useState(settings?.cleanup !== "never");
-  const [asked, merge] = usePending(result);
+  // Until the host reports an error; however else it ends, this sheet is gone.
+  const [asked, merge] = usePending();
   const merging = useStore((s) => s.app?.merging.includes(t.id) ?? false) || asked;
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -221,10 +229,6 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
     window.addEventListener("keydown", stay);
     return () => window.removeEventListener("keydown", stay);
   }, [merging]);
-  // The page behind says how it went.
-  useEffect(() => {
-    if (result) onClose();
-  }, [result, onClose]);
 
   const deletesBranch = settings?.deleteMergedBranches ?? true;
   const message = typed ?? pre?.message ?? "";
@@ -324,7 +328,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
             )}
             <div className="row">
               {conflict ? (
-                <AskToFix thread={t} files={[]} />
+                <AskToFix thread={t} ask={resolve(t, [])} />
               ) : failed.length > 0 ? (
                 <button type="button" className="btn" onClick={() => startMerge(t.id)}>
                   Check again
@@ -354,8 +358,29 @@ const ConflictHelp = ({ thread: t }: { thread: Thread }) => (
   <p>Codex can bring {t.baseBranch} into this thread and sort the conflicts out.</p>
 );
 
-/** Hands a conflict to the agent: it writes the message, and the user reads it and sends it. */
-function AskToFix({ thread: t, files }: { thread: Thread; files: readonly string[] }) {
+/** The most output that goes into a message. */
+const MAX_OUTPUT = 10_000;
+
+/** The end of what git or a hook printed, from the start of a line. That is where it says what is wrong. */
+function ending(output: string): string {
+  if (output.length <= MAX_OUTPUT) return output;
+  const end = output.slice(-MAX_OUTPUT);
+  return `…\n${end.slice(end.indexOf("\n") + 1)}`;
+}
+
+/** A failure that is in the thread's own work. The rest, such as changes in the user's folder, is up to the user. */
+const fixable = (f: MergeFailure) => f.conflicts.length > 0 || f.output !== null;
+
+const resolve = (t: Thread, files: readonly string[]) =>
+  `Merge ${t.baseBranch} into this branch and resolve the conflicts${files.length ? ` in ${files.join(", ")}` : ""}.`;
+
+const fix = (t: Thread, f: MergeFailure) =>
+  f.conflicts.length > 0
+    ? resolve(t, f.conflicts)
+    : `This branch could not be merged into ${t.baseBranch}. ${f.message} Fix what caused it. The output:\n\n${ending(f.output ?? "")}`;
+
+/** Hands a failed merge to the agent: this writes the message, and the user reads it and sends it. */
+function AskToFix({ thread: t, ask }: { thread: Thread; ask: string }) {
   const go = useStore((s) => s.go);
   const setDraft = useStore((s) => s.setDraft);
   return (
@@ -364,9 +389,8 @@ function AskToFix({ thread: t, files }: { thread: Thread; files: readonly string
       className="btn"
       onClick={() => {
         const box = threadBox(t.id);
-        const typed = useStore.getState().drafts[box];
-        const ask = `Merge ${t.baseBranch} into this branch and resolve the conflicts${files.length ? ` in ${files.join(", ")}` : ""}.`;
-        setDraft(box, typed ? `${typed}\n${ask}` : ask);
+        const typed = useStore.getState().drafts[box] ?? "";
+        if (!typed.includes(ask)) setDraft(box, typed ? `${typed}\n${ask}` : ask);
         go(back(useStore.getState().screen));
       }}
     >
@@ -375,20 +399,27 @@ function AskToFix({ thread: t, files }: { thread: Thread; files: readonly string
   );
 }
 
+/** For the card that says what came of a merge. The sheet that asked for it is gone, and the keyboard with it. */
+function useOutcome() {
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // It is above the changes, which may have been scrolled away from it.
+    card.current?.closest(".scroll")?.scrollTo({ top: 0 });
+    return placeFocus(() => card.current);
+  }, []);
+  return card;
+}
+
 function Merged({ thread: t, children }: { thread: Thread; children: ReactNode }) {
   const result = useStore((s) => s.mergeResults[t.id]);
-  const note = useRef<HTMLElement>(null);
-  // The sheet that asked for the merge is gone, and the keyboard with it.
-  useEffect(() => {
-    if (document.activeElement === document.body) note.current?.focus();
-  }, []);
+  const card = useOutcome();
   if (!t.merged) return null;
   const tidied = result?.ok
     ? [result.worktreeRemoved && "removed its copy", result.branchDeleted && "deleted the branch", result.archived && "archived the thread"].filter((x) => x !== false)
     : [];
   return (
     <div className="pad">
-      <section className="card merged" role="status" ref={note} tabIndex={-1}>
+      <section className="card merged" role="status" ref={card} tabIndex={-1}>
         <div className="card-head">
           <Icon name="check" />
           <p className="grow">
@@ -401,29 +432,29 @@ function Merged({ thread: t, children }: { thread: Thread; children: ReactNode }
   );
 }
 
-function MergeFailed({ thread, message, conflicts }: { thread: Thread; message: string; conflicts: readonly string[] }) {
+function MergeFailed({ thread: t, failure: f }: { thread: Thread; failure: MergeFailure }) {
+  const card = useOutcome();
   return (
-    <div className="pad">
-      <section className="card" role="alert">
-        <div className="card-head problem">
-          <Icon name="alert" />
-          <strong className="grow">{message}</strong>
-        </div>
-        <p>Nothing was merged. {thread.baseBranch} is as it was.</p>
-        {conflicts.length > 0 && (
+    <div className="pad" role="alert">
+      <Problem title={f.message} ref={card}>
+        <p>Nothing was merged. {t.baseBranch} is as it was.</p>
+        {f.output && <code className="well">{f.output}</code>}
+        {f.conflicts.length > 0 && (
           <>
             <ul className="small">
-              {conflicts.map((f) => (
-                <li key={f}>{f}</li>
+              {f.conflicts.map((path) => (
+                <li key={path}>{path}</li>
               ))}
             </ul>
-            <ConflictHelp thread={thread} />
-            <div className="row">
-              <AskToFix thread={thread} files={conflicts} />
-            </div>
+            <ConflictHelp thread={t} />
           </>
         )}
-      </section>
+        {fixable(f) && (
+          <div className="row">
+            <AskToFix thread={t} ask={fix(t, f)} />
+          </div>
+        )}
+      </Problem>
     </div>
   );
 }

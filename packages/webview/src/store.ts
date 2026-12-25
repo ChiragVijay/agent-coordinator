@@ -55,7 +55,8 @@ interface UiStore {
   chat: Chat;
   diffs: Record<string, { diff: ThreadDiff | null; error: string | null }>;
   preflight: Record<string, { checks: MergeCheck[]; message: string }>;
-  mergeResults: Record<string, MergeResult>;
+  /** How merges went that went through. One that failed is in the state, as `mergeFailed`. */
+  mergeResults: Record<string, Extract<MergeResult, { ok: true }>>;
   cleanup: CleanupCandidate[] | null;
   busy: string | null;
   error: string | null;
@@ -196,10 +197,12 @@ export const useStore = create<UiStore>((set, get) => ({
         set({ preflight: { ...s.preflight, [msg.threadId]: { checks: msg.checks, message: msg.message } } });
         return;
       case "mergeResult":
-        set({
-          mergeResults: { ...s.mergeResults, [msg.threadId]: msg.result },
-          drafts: msg.result.ok ? without(s.drafts, mergeBox(msg.threadId)) : s.drafts,
-        });
+        if (msg.result.ok) {
+          set({
+            mergeResults: { ...s.mergeResults, [msg.threadId]: msg.result },
+            drafts: without(s.drafts, mergeBox(msg.threadId)),
+          });
+        }
         return;
       case "cleanup":
         set({ cleanup: msg.candidates });

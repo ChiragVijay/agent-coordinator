@@ -7,17 +7,17 @@ const ARCS = [
 ];
 
 /** What a thread's ring says. "needs-you" is the one sign, everywhere, that something waits for the user. */
-export type Mark = keyof typeof LOOKS | "stopped";
+export type Mark = keyof typeof LOOKS | "Stopped" | "Merge failed";
 
 /**
  * The ring from the logo: spinning blue while there is work in progress, amber when it needs
- * you, grey when idle, an empty core when archived. A thread that broke has no ring: it shows the
- * sign that every problem has.
+ * you, grey when idle, an empty core when archived. A thread that broke, or whose merge failed, has
+ * no ring: it shows the sign that every problem has.
  */
 export function Ring({ mark, size = 16 }: { mark: Mark; size?: number }) {
-  if (mark === "stopped") {
+  if (mark === "Stopped" || mark === "Merge failed") {
     return (
-      <span className="ring failed" role="img" aria-label="Stopped">
+      <span className="ring failed" role="img" aria-label={mark}>
         <Icon name="alert" />
       </span>
     );

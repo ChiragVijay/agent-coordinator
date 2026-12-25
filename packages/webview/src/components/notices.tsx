@@ -1,4 +1,4 @@
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, type Ref, useRef } from "react";
 import { type AgentStatus, type AppState } from "@agent-coordinator/core";
 import { send } from "../host";
 import { useStore } from "../store";
@@ -21,9 +21,9 @@ export function Notice({ children, actions }: { children: ReactNode; actions?: R
 }
 
 /** Something went wrong: what, and what can be done about it. */
-export function Problem({ title, children }: { title: string; children: ReactNode }) {
+export function Problem({ title, children, ref }: { title: string; children: ReactNode; ref?: Ref<HTMLElement> }) {
   return (
-    <section className="card" aria-label="Problem">
+    <section className="card" aria-label="Problem" ref={ref} tabIndex={-1}>
       <div className="card-head problem">
         <Icon name="alert" />
         <strong className="grow">{title}</strong>
