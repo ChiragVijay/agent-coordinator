@@ -1,10 +1,11 @@
+import { randomBytes } from "node:crypto";
 import * as path from "node:path";
-import type { ChatEvent, ChatState, MemoryChange, Suggestion } from "../chat";
+import { type ChatEvent, type ChatState, type MemoryChange, startsTurn, type Suggestion } from "../chat";
 import type { DiffStats } from "../diff";
-import type { AgentEvent } from "../schema";
+import type { AgentEvent, Editor } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
 import { ChatLog, type NewChatEvent } from "./chatLog";
-import { coordinatorInstructions, earlierChat, projectContext, type ReadReply, readReply, type ThreadBrief } from "./coordinatorPrompt";
+import { coordinatorInstructions, earlierChat, finishedTasks, projectContext, type ReadReply, readReply, type Situation } from "./coordinatorPrompt";
 import { KeyedQueue } from "./fsutil";
 import { TurnLeases } from "./lease";
 import type { Workspace } from "./workspace";
@@ -20,9 +21,11 @@ export interface ChatHooks {
   activity(text: string | null): void;
   /** The coordinator started or stopped working. */
   state(): void;
-  /** Creates a thread for a suggestion and returns its id. Its task follows through `messageThread`. */
-  createThread(name: string): Promise<string>;
+  /** Creates the thread of a suggestion, whose task is its first message, and returns its id. `by` is who took it. */
+  startThread(s: Extract<Suggestion, { type: "start-thread" }>, by: Editor): Promise<string>;
+  /** Hands a thread a message, which it gets once it can take it. */
   messageThread(threadId: string, text: string): Promise<void>;
+  settings(): ChatSettings;
   /** What the thread has changed so far, when that is known. */
   changesOf(threadId: string): DiffStats | null;
   /** Something failed that nobody is waiting for. */
@@ -31,7 +34,17 @@ export interface ChatHooks {
   log(line: string): void;
 }
 
-/** One question to the coordinator, from the moment it is asked until its answer is in the log. */
+export interface ChatSettings {
+  /** The coordinator's tasks start at once; otherwise each waits for the user's click. */
+  startTasks: boolean;
+  /** Its changes to the memory are made at once; otherwise each waits for the user's OK. */
+  autoMemory: boolean;
+}
+
+/** A thread that the coordinator had put to work, and how that ended. */
+export type Finished = Extract<ChatEvent, { type: "threads-finished" }>["payload"]["threads"][number];
+
+/** One turn of the coordinator, from the moment it is asked until its answer is in the log. */
 interface Turn {
   /** The question is in the log, so the turn has to end there too. */
   logged: boolean;
@@ -39,8 +52,17 @@ interface Turn {
   ended: boolean;
   /** Text that has streamed in of messages that are not finished yet. */
   streamed: Map<string, string>;
+  /** Finished threads started it, not the user. */
+  report: boolean;
+  /** Why what it starts waits for the user, or null when it goes ahead. */
+  asksFirst: Situation["asksFirst"];
   timer?: NodeJS.Timeout;
+  over: Promise<void>;
+  free: () => void;
 }
+
+/** After this many follow-ups in a row the coordinator checks with the user before it starts more. */
+export const MAX_FOLLOW_UPS = 3;
 
 /** The chat's lease, kept in a folder of its own (`live/chat/`), where no thread's lease can be. */
 const LEASE = "turn";
@@ -51,20 +73,26 @@ const ELSEWHERE = "The coordinator is answering in another VS Code window.";
 /**
  * The coordinator chat: one conversation per project with an agent that can read the
  * repository but change nothing. This runs one turn at a time across every window on the
- * project and keeps the log. What the agent wants done comes out as suggestions the user
- * clicks, and as changes to the memory, which follow the memory's own rule (see MemoryService).
+ * project and keeps the log. The work the agent wants done is started for it, or waits for the
+ * user's click when they want to be asked; when that work is finished, the agent hears of it.
+ * Its changes to the memory follow the memory's own rule (see MemoryService).
  */
 export class ChatService {
   private readonly log: ChatLog;
   private readonly leases: TurnLeases;
   private readonly hooks: ChatHooks;
   private turn: Turn | null = null;
-  /** The running agent, and how many of the chat's questions it knows: another window can ask some too. */
+  /** The running agent, and how many of the chat's turns it knows: another window can run some too. */
   private live: { session: AgentSession; asked: number } | null = null;
   /** Settled once the last agent that was closed is gone. */
   private closed: Promise<unknown> = Promise.resolve();
   private doing: string | null = null;
   private readonly taking = new Set<string>();
+  /** Finished threads the coordinator has not been told of yet. */
+  private readonly finished = new Map<string, Finished>();
+  /** The user's message waits for the turn under way. It goes before any news of finished threads. */
+  private waiting = false;
+  private disposed = false;
   private readonly reports = new KeyedQueue();
 
   constructor(
@@ -95,8 +123,8 @@ export class ChatService {
    * log: `sync` writes that end for a window that died.
    */
   state(): ChatState {
-    const { open, previous } = this.log;
-    return this.turn ? { running: true, elsewhere: false, previous: false } : { running: open, elsewhere: open, previous };
+    const { open } = this.log;
+    return this.turn ? { running: true, elsewhere: false } : { running: open, elsewhere: open };
   }
 
   /** Sends the whole conversation, and the reply so far when one is streaming, to a view that just opened. */
@@ -107,28 +135,64 @@ export class ChatService {
   }
 
   /**
-   * Asks the coordinator. When it cannot take the question now this throws with nothing written,
-   * so the user keeps their text. Once the question is in the log, a failure ends the turn there.
+   * Asks the coordinator, once it is done with what it is doing. When it cannot take the message
+   * this throws with nothing written, so the user keeps their text. Once the message is in the
+   * log, a failure ends the turn there.
    */
   async ask(text: string): Promise<void> {
-    if (this.turn) throw new ChatError("The coordinator is still answering. Wait for it, or stop it first.");
-    const turn = this.begin();
+    if (this.waiting) throw new ChatError("Your last message is still waiting for the coordinator.");
+    this.waiting = true;
+    try {
+      while (this.turn) await this.turn.over;
+    } finally {
+      this.waiting = false;
+    }
+    if (this.disposed) throw new ChatError("The project was closed before your message was sent.");
+    await this.run({ type: "user-message", payload: { text } }, async () => text);
+  }
+
+  /** Tells the coordinator that a thread it put to work is done, as soon as it can listen. */
+  async report(thread: Finished): Promise<void> {
+    this.finished.set(thread.id, thread);
+    await this.tellFinished();
+  }
+
+  private async tellFinished(): Promise<void> {
+    if (this.turn || this.waiting || this.disposed || !this.finished.size) return;
+    const threads = [...this.finished.values()];
+    this.finished.clear();
+    try {
+      await this.run({ type: "threads-finished", payload: { threads } }, () => this.finishedNow(threads));
+    } catch (err) {
+      // Another window's turn comes first: `sync` tries again after it. Nobody typed this, so nobody is waiting.
+      if (this.log.open) for (const t of threads) this.finished.set(t.id, this.finished.get(t.id) ?? t);
+      this.hooks.log(`the coordinator could not be told that ${threads.map((t) => t.name).join(", ")} finished: ${messageOf(err)}`);
+    }
+  }
+
+  /** One turn: `event` starts it in the log, and `words` are what the agent is told. */
+  private async run(event: NewChatEvent, words: () => Promise<string>): Promise<void> {
+    const turn = this.begin(event.type === "threads-finished");
     let before: readonly ChatEvent[];
     this.hooks.state();
     try {
-      if (await this.leases.acquire(LEASE)) throw new ChatError(`${ELSEWHERE} Wait for it to finish, or ask there.`);
+      if (await this.leases.acquire(LEASE)) {
+        await this.log.sync();
+        throw new ChatError(`${ELSEWHERE} Wait for it to finish, or ask there.`);
+      }
       await this.settle();
       if (!this.knowsChat()) await this.checkAgent();
       if (turn.stopping) throw new ChatError("Stopped before your message was sent.");
       before = this.log.events;
-      await this.log.write([{ type: "user-message", payload: { text } }], () => (turn.logged = true));
+      turn.asksFirst = !this.hooks.settings().startTasks ? "setting" : turn.report && this.log.followUps >= MAX_FOLLOW_UPS ? "follow-ups" : null;
+      await this.log.write([event], () => (turn.logged = true));
     } catch (err) {
       await this.free(turn);
       throw err;
     }
     try {
       const { session, isNew } = await this.agent(turn);
-      const message = [await this.context(), isNew && earlierChat(before), text].filter(Boolean).join("\n\n");
+      const message = [await this.context(before, turn), isNew && earlierChat(before), await words()].filter(Boolean).join("\n\n");
       if (turn.stopping) return await this.end(turn, "interrupted", null);
       await session.send(message);
       // Stop was pressed when there was no turn to stop yet.
@@ -152,27 +216,18 @@ export class ChatService {
     await this.live?.session.interrupt().catch((err: unknown) => this.hooks.log(`could not stop the coordinator: ${messageOf(err)}`));
   }
 
-  /** Starts the conversation over. Memory, threads and the old log stay. */
-  async newChat(): Promise<void> {
+  /**
+   * Gives the coordinator a fresh start: a new session that knows the end of the conversation,
+   * the memory and the threads. The conversation itself stays.
+   */
+  async restart(): Promise<void> {
     if (this.turn) await this.abandon(this.turn, null);
-    await this.changeLogs("Start a new chat", () => this.log.startOver());
-  }
-
-  /** Undoes `newChat`: the chat before this one carries on, as long as nothing was asked in this one. */
-  async previousChat(): Promise<void> {
-    if (this.turn) throw new ChatError("The coordinator is still answering. Wait for it, or stop it first.");
-    await this.changeLogs("Go back", async () => {
-      if (!(await this.log.comeBack())) throw new ChatError("There is no earlier chat to go back to.");
-    });
-  }
-
-  /** Counts as a turn, so nothing is asked while the logs change places. */
-  private async changeLogs(what: string, change: () => Promise<void>): Promise<void> {
-    const turn = this.begin();
+    const turn = this.begin(false);
     try {
-      if (await this.leases.acquire(LEASE)) throw new ChatError(`${ELSEWHERE} ${what} once it finishes.`);
+      if (await this.leases.acquire(LEASE)) throw new ChatError(`${ELSEWHERE} Restart it once it finishes.`);
       await this.closeAgent();
-      await change();
+      await this.log.sync();
+      if (this.log.sessionId) await this.log.write([{ type: "restarted", payload: {} }]);
     } finally {
       await this.free(turn);
     }
@@ -186,23 +241,45 @@ export class ChatService {
       // Another window is doing it right now; the log will say so.
       if (await this.leases.acquire(id)) return;
       const s = await this.suggestion(id);
-      if (s?.type === "message-thread") {
-        await this.hooks.messageThread(s.threadId, s.text);
-        await this.suggestionDone(id, "taken", s.threadId);
-      } else if (s) {
-        const threadId = await this.hooks.createThread(s.name);
-        // The thread is there from now on, whether or not its agent takes the task.
-        await this.suggestionDone(id, "taken", threadId);
-        await this.hooks.messageThread(threadId, s.task);
-      }
+      if (s) await this.log.write([await this.carryOut(s, "user", (other) => this.taken(other))]);
     } finally {
       this.taking.delete(id);
       await this.leases.release(id);
     }
   }
 
+  /** The thread that a suggestion became, for another that builds on it. Null when there will be none. */
+  private taken(id: string): string | null {
+    const s = this.log.suggestion(id);
+    if (s?.type === "start-thread") throw new ChatError(`Start “${s.name}” first. This task builds on it.`);
+    return this.log.answer(id)?.threadId ?? null;
+  }
+
+  private async carryOut(s: Suggestion, by: Editor, taken: (id: string) => string | null): Promise<NewChatEvent> {
+    let threadId: string;
+    if (s.type === "message-thread") {
+      threadId = s.threadId;
+      await this.hooks.messageThread(threadId, s.text);
+    } else {
+      const after = s.after && (this.ws.threads?.has(s.after) ? s.after : taken(s.after));
+      threadId = await this.hooks.startThread({ ...s, after }, by);
+    }
+    return { type: "suggestion-done", payload: { suggestionId: s.id, outcome: "taken", threadId, by } };
+  }
+
+  /** Puts a section of the memory back as it was before a change the coordinator made. */
+  async undoMemory(changeId: string): Promise<void> {
+    const change = this.log.events
+      .flatMap((e) => (e.type === "agent-message" ? e.payload.memory : []))
+      .find((c) => c.undo?.id === changeId);
+    if (!change?.undo) throw new ChatError("That change is no longer there.");
+    await this.ws.memory.undo(change.heading, change.undo);
+    await this.log.write([{ type: "memory-undone", payload: { changeId } }]);
+  }
+
   async dismiss(id: string): Promise<void> {
-    if (!this.taking.has(id) && (await this.suggestion(id))) await this.suggestionDone(id, "dismissed", null);
+    if (this.taking.has(id) || !(await this.suggestion(id))) return;
+    await this.log.write([{ type: "suggestion-done", payload: { suggestionId: id, outcome: "dismissed", threadId: null, by: "user" } }]);
   }
 
   /**
@@ -213,33 +290,41 @@ export class ChatService {
     await this.log.sync();
     // Only one process at a time can have a conversation open, so let go of one that moved on elsewhere.
     if (!this.turn && !this.knowsChat()) await this.closeAgent();
-    if (this.turn || !this.log.open || (await this.leases.acquire(LEASE))) return;
-    try {
-      await this.settle();
-    } finally {
-      if (!this.turn) await this.leases.release(LEASE);
+    if (!this.turn && this.log.open && !(await this.leases.acquire(LEASE))) {
+      try {
+        await this.settle();
+      } finally {
+        if (!this.turn) await this.leases.release(LEASE);
+      }
     }
+    if (!this.log.open) await this.tellFinished();
   }
 
   /** Closes the agent. An answer under way ends in the log with `reason`. */
   async dispose(reason: string): Promise<void> {
+    this.disposed = true;
     if (this.turn) await this.abandon(this.turn, reason);
     await this.closeAgent();
     await this.leases.dispose();
   }
 
-  private begin(): Turn {
-    return (this.turn = { logged: false, stopping: false, ended: false, streamed: new Map() });
+  private begin(report: boolean): Turn {
+    let free = () => {};
+    const over = new Promise<void>((resolve) => (free = resolve));
+    return (this.turn = { logged: false, stopping: false, ended: false, streamed: new Map(), report, asksFirst: null, over, free });
   }
 
-  /** The turn is over, or never began: lets the next question in, here and in every other window. */
+  /** The turn is over, or never began: lets the next one in, here and in every other window. */
   private async free(turn: Turn): Promise<void> {
     clearTimeout(turn.timer);
     if (this.turn !== turn) return;
-    this.turn = null;
     await this.leases.release(LEASE).catch(() => undefined);
+    this.turn = null;
+    turn.free();
     this.activity(null);
     this.hooks.state();
+    // A moment later, so whoever waited for the end of this turn hears of it first.
+    setTimeout(() => void this.tellFinished(), 0);
   }
 
   /** Writes the end of the turn, once, after what had streamed in of a message it cut off. */
@@ -278,16 +363,12 @@ export class ChatService {
   private async suggestion(id: string): Promise<Suggestion | null> {
     await this.log.sync();
     const s = this.log.suggestion(id);
-    if (s === undefined) throw new ChatError("That suggestion belongs to an earlier chat.");
+    if (s === undefined) throw new ChatError("That suggestion is no longer there.");
     return s;
   }
 
-  private suggestionDone(suggestionId: string, outcome: "taken" | "dismissed", threadId: string | null): Promise<void> {
-    return this.log.write([{ type: "suggestion-done", payload: { suggestionId, outcome, threadId } }]);
-  }
-
-  /** What the agent finished saying: its text, its suggestions, and its changes to the memory. */
-  private async said(itemId: string, reply: string): Promise<void> {
+  /** What the agent finished saying: its text, the work it wants done, and its changes to the memory. */
+  private async said(turn: Turn, itemId: string, reply: string): Promise<void> {
     const { threads } = this.ws;
     const read = readReply(reply, new Set(threads?.list().map((t) => t.id)));
     for (const entry of read.dropped) this.hooks.log(`left out of the coordinator's reply: ${entry}`);
@@ -298,7 +379,31 @@ export class ChatService {
     // Without a repository there is nothing a suggestion could start.
     const suggestions = threads ? read.suggestions : [];
     const text = [read.text, ...problems].filter(Boolean).join("\n\n");
-    await this.log.write([{ type: "agent-message", payload: { itemId, text, suggestions, memory } }]);
+    // Started first and written down together, so the views never show a button for what needs none.
+    const done = turn.asksFirst || turn.stopping ? [] : await this.startAll(turn, suggestions);
+    await this.log.write([{ type: "agent-message", payload: { itemId, text, suggestions, memory } }, ...done]);
+  }
+
+  /** Puts the coordinator's suggestions to work. One that fails stays a card the user can click. */
+  private async startAll(turn: Turn, suggestions: readonly Suggestion[]): Promise<NewChatEvent[]> {
+    const done: NewChatEvent[] = [];
+    const threads = new Map<string, string>();
+    for (const s of suggestions) {
+      // Work in the user's own folder has no review, so it takes their word: a message, or a click.
+      if (turn.report && s.type === "start-thread" && s.place === "folder") continue;
+      try {
+        const event = await this.carryOut(s, "coordinator", (id) => {
+          const thread = threads.get(id);
+          if (!thread) throw new ChatError("The task it builds on has not started.");
+          return thread;
+        });
+        done.push(event);
+        if (event.type === "suggestion-done" && event.payload.threadId) threads.set(s.id, event.payload.threadId);
+      } catch (err) {
+        this.hooks.failed(err);
+      }
+    }
+    return done;
   }
 
   private async remember(edits: ReadReply["memory"], problems: string[]): Promise<MemoryChange[]> {
@@ -309,8 +414,10 @@ export class ChatService {
         const existing = sections.find((s) => s.heading.toLowerCase() === heading.toLowerCase());
         if (existing?.body.trim() === body) continue;
         const name = existing?.heading ?? heading;
-        const { applied } = await this.ws.memory.writeSection(name, body, "coordinator", reason);
-        changes.push({ heading: name, applied });
+        const ask = !this.hooks.settings().autoMemory;
+        const made = await this.ws.memory.writeSection(name, body, "coordinator", { reason, ask });
+        const undo = made.applied ? { id: `m-${randomBytes(6).toString("hex")}`, before: made.before, after: body, by: made.by } : null;
+        changes.push({ heading: name, applied: made.applied, undo });
       } catch (err) {
         problems.push(`(The memory was not changed. ${messageOf(err)})`);
       }
@@ -325,13 +432,13 @@ export class ChatService {
     throw new ChatError(`${message ?? "The agent is not ready."}${fix ? ` Run "${fix}" in a terminal, then send your message again.` : ""}`);
   }
 
-  /** The running agent knows every question asked before this one, so it can take the next. */
+  /** The running agent knows every turn before this one, so it can take the next. */
   private knowsChat(): boolean {
     const before = this.log.asked - (this.turn?.logged ? 1 : 0);
     return this.live !== null && this.live.asked === before && this.live.session.sessionId === this.log.sessionId;
   }
 
-  /** The agent for the question just asked: the running one, or a new process that resumes its session. */
+  /** The agent for the turn just begun: the running one, or a new process that resumes its session. */
   private async agent(turn: Turn): Promise<{ session: AgentSession; isNew: boolean }> {
     if (this.live && this.knowsChat()) {
       this.live.asked++;
@@ -388,7 +495,7 @@ export class ChatService {
       case "agent-message":
         return this.inOrder(async () => {
           if (turn.ended) return;
-          await this.said(e.payload.itemId, e.payload.text);
+          await this.said(turn, e.payload.itemId, e.payload.text);
           turn.streamed.delete(e.payload.itemId);
         });
       case "usage":
@@ -420,15 +527,28 @@ export class ChatService {
     this.hooks.activity(text);
   }
 
-  /** What the coordinator is shown of the project with each question. */
-  private async context(): Promise<string> {
+  /** What the coordinator is shown of the project with each turn. `before` is the conversation up to it. */
+  private async context(before: readonly ChatEvent[], turn: Turn): Promise<string> {
     const { threads, memory } = this.ws;
-    const brief = async (thread: ThreadBrief["thread"]): Promise<ThreadBrief> => {
-      const log = thread.status === "archived" ? [] : (await threads!.events(thread.id)).records;
-      const said = log.flatMap((e) => (e.type === "agent-message" ? [e.payload.text] : [])).at(-1) ?? null;
-      return { thread, changes: this.hooks.changesOf(thread.id), said };
-    };
-    return projectContext(threads && (await Promise.all(threads.list().map(brief))), await memory.view());
+    const briefs = threads && threads.list().map((thread) => ({ thread, changes: this.hooks.changesOf(thread.id) }));
+    const since = before.slice(before.findLastIndex(startsTurn) + 1);
+    const undone = since.flatMap((e) => (e.type === "memory-undone" ? [e.payload.changeId] : []));
+    const headings = before.flatMap((e) =>
+      e.type === "agent-message" ? e.payload.memory.filter((c) => c.undo && undone.includes(c.undo.id)).map((c) => c.heading) : [],
+    );
+    return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)] });
+  }
+
+  /** The finished threads, with all of what each said last. */
+  private async finishedNow(done: readonly Finished[]): Promise<string> {
+    const { threads } = this.ws;
+    const lines = done.map(async ({ id, name, status }) => {
+      const t = threads?.has(id) ? threads.get(id) : null;
+      const log = t ? (await threads!.events(id)).records : [];
+      const last = log.findLast((e) => e.type === "agent-message");
+      return { id, name, status, said: last?.type === "agent-message" ? last.payload.text : null, note: t?.note ?? null, changes: this.hooks.changesOf(id) };
+    });
+    return finishedTasks(await Promise.all(lines));
   }
 }
 

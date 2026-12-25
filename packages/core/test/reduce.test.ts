@@ -7,6 +7,10 @@ const thread: Thread = {
   name: "T",
   agent: "codex",
   status: "idle",
+  place: "auto",
+  queued: null,
+  askedBy: "user",
+  said: null,
   worktreePath: "/w/t",
   branch: "ac/t",
   baseBranch: "main",
@@ -48,7 +52,7 @@ describe("agent events in the snapshot", () => {
   it("moves the thread through a turn with an approval", () => {
     const events = [
       ev({ type: "thread-created", payload: thread }),
-      ev({ type: "user-message", payload: { text: "go" } }),
+      ev({ type: "user-message", payload: { text: "go", by: "coordinator" } }),
       ev({ type: "session-started", payload: { sessionId: "thr_1", resumed: false } }),
       ev({ type: "turn-started", payload: { turnId: "u1" } }),
     ];

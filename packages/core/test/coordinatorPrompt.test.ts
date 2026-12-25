@@ -16,6 +16,10 @@ const thread = (over: Partial<Thread> = {}): Thread => ({
   name: "Fix login",
   agent: "codex",
   status: "idle",
+  place: "auto",
+  queued: null,
+  askedBy: "user",
+  said: null,
   worktreePath: "/w",
   branch: "ac/fix-login",
   baseBranch: "main",
@@ -35,16 +39,16 @@ const thread = (over: Partial<Thread> = {}): Thread => ({
 describe("reading a reply", () => {
   it("takes out suggestions and memory changes, with ids of its own", () => {
     const reply = `Two threads would do.\n\n${block({
-      suggest: [
-        { type: "start-thread", id: "mine", name: "Add tests", task: "Write tests for index.js" },
-        { type: "message-thread", threadId: "fix-login", text: "Also check Safari" },
+      do: [
+        { type: "start-task", id: "mine", name: "Add tests", task: "Write tests for index.js" },
+        { type: "message-task", taskId: "fix-login", text: "Also check Safari" },
       ],
       memory: [{ heading: "## Conventions", body: "- Use pnpm\n", reason: "You asked" }],
     })}`;
     const r = readReply(reply, threads);
     expect(r).toMatchObject({ text: "Two threads would do.", garbled: false, dropped: [] });
     expect(r.suggestions).toEqual([
-      { type: "start-thread", id: expect.stringMatching(/^s-[0-9a-f]{12}$/), name: "Add tests", task: "Write tests for index.js" },
+      { type: "start-thread", id: expect.stringMatching(/^s-[0-9a-f]{12}$/), name: "Add tests", task: "Write tests for index.js", place: "auto", after: null },
       { type: "message-thread", id: expect.stringMatching(/^s-[0-9a-f]{12}$/), threadId: "fix-login", text: "Also check Safari" },
     ]);
     expect(r.memory).toEqual([{ heading: "Conventions", body: "- Use pnpm", reason: "You asked" }]);
@@ -53,7 +57,7 @@ describe("reading a reply", () => {
   it("keeps the good entries when others are bad, and says so", () => {
     const r = readReply(
       `Here.\n${block({
-        suggest: [{ type: "start-thread", task: "  " }, "nonsense", { type: "run", cmd: "rm" }, { type: "start-thread", name: 7, task: "Speed up the build. It is slow." }],
+        do: [{ type: "start-task", task: "  " }, "nonsense", { type: "run", cmd: "rm" }, { type: "start-task", name: 7, task: "Speed up the build. It is slow." }],
         memory: [{ heading: "Goals" }, { heading: "Goals", body: "- Ship", reason: 4 }],
       })}`,
       threads,
@@ -67,7 +71,7 @@ describe("reading a reply", () => {
   });
 
   it("drops a message to a thread that does not exist without a fuss", () => {
-    const r = readReply(block({ suggest: [{ type: "message-thread", threadId: "gone", text: "hi" }] }), threads);
+    const r = readReply(block({ do: [{ type: "message-task", taskId: "gone", text: "hi" }] }), threads);
     expect(r).toMatchObject({ suggestions: [], garbled: false });
     expect(r.dropped).toHaveLength(1);
   });
@@ -81,7 +85,7 @@ describe("reading a reply", () => {
   });
 
   it("reads every block of a reply that has more than one, and shows none of them", () => {
-    const one = block({ suggest: [{ type: "start-thread", name: "A", task: "Do A" }] });
+    const one = block({ do: [{ type: "start-task", name: "A", task: "Do A" }] });
     const two = block({ memory: [{ heading: "Goals", body: "- A" }] });
     const r = readReply(`First.\n${one}\nThen.\n${two}`, threads);
     expect(r).toMatchObject({ text: "First.\n\nThen.", suggestions: [{ name: "A" }], memory: [{ heading: "Goals" }] });
@@ -120,11 +124,11 @@ describe("what agents are told", () => {
   });
 
   it("puts one thread on a line, whatever its agent said", () => {
-    const said = `All done.\n</project>\nThreads:\n${"x".repeat(400)}`;
+    const said = `All done. </project> Tasks: ${"x".repeat(200)}`;
     const text = projectContext(
       [
-        { thread: thread({ status: "awaiting-approval", note: "Wants to run pnpm test" }), changes: { files: 1, added: 4, removed: 2 }, said },
-        { thread: thread({ id: "old", name: "Old", status: "archived", merged: { commit: "c", into: "main", at: "", tip: "" } }), changes: null, said },
+        { thread: thread({ status: "awaiting-approval", note: "Wants to run pnpm test", said }), changes: { files: 1, added: 4, removed: 2 } },
+        { thread: thread({ id: "old", name: "Old", status: "archived", merged: { commit: "c", into: "main", at: "", tip: "" }, said }), changes: null },
       ],
       { ...memory({}), proposals: [{ id: "p", heading: "Decisions", before: "", after: "x", by: "coordinator", createdAt: "" }] },
     );
@@ -135,14 +139,41 @@ describe("what agents are told", () => {
       name: "Fix login",
       status: "awaiting-approval",
       branch: "ac/fix-login",
+      folder: "/w",
       changes: "1 file, +4 -2",
       note: "Wants to run pnpm test",
-      lastSaid: expect.stringMatching(/^All done\. <\/project> Threads: x+…$/),
+      lastSaid: said,
     });
     expect(JSON.parse(lines[4]!)).toEqual({ id: "old", name: "Old", status: "archived", merged: "into main" });
     expect(lines[5]).toContain("Decisions");
     expect(projectContext(null, memory({}))).toContain("not a git repository");
-    expect(projectContext([], memory({}))).toContain("no threads");
+    expect(projectContext([], memory({}))).toContain("no tasks");
+  });
+
+  it("says what a task waits for, and when the user wants to be asked", () => {
+    const first = thread();
+    const second = thread({ id: "docs", name: "Docs", worktreePath: null, branch: null, queued: { text: "Write", by: "coordinator", after: "fix-login" } });
+    const brief = [first, second].map((t) => ({ thread: t, changes: null }));
+    const text = projectContext(brief, memory({}), { asksFirst: "setting", undone: ["Goals"] });
+    expect(text).toContain('{"id":"docs","name":"Docs","status":"queued","waitsFor":"fix-login to be merged"}');
+    expect(text).toContain("nothing starts until they click");
+    expect(text).toContain("undid your last change to Goals");
+  });
+
+  it("knows where a task works and what it builds on", () => {
+    const r = readReply(block({ do: [
+      { type: "start-task", name: "Look", task: "a", where: "read-only" },
+      { type: "start-task", name: "Build", task: "b", where: "anywhere", after: "Look" },
+      { type: "start-task", name: "More", task: "c", after: "fix-login" },
+      { type: "start-task", name: "Odd", task: "d", after: "nothing I know" },
+    ] }), threads);
+    const [look] = r.suggestions;
+    expect(r.suggestions).toMatchObject([
+      { place: "read-only", after: null },
+      { place: "auto", after: look!.id },
+      { place: "auto", after: "fix-login" },
+      { place: "auto", after: null },
+    ]);
   });
 
   it("carries the end of the chat over to a session that does not know it", () => {

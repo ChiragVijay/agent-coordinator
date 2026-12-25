@@ -22,9 +22,9 @@ import { JsonRpcConnection, RpcError, type RpcId } from "./rpc";
 export const CLIENT_NAME = "agent-coordinator";
 
 /**
- * Commands run without a question, inside Codex's sandbox: they can write only in the worktree
+ * Commands run without a question, inside Codex's sandbox: they can write only in the thread's folder
  * (and the system's temp folder) and have no network. Codex asks before anything runs outside
- * the sandbox, before a forced delete, and before an edit outside the worktree.
+ * the sandbox, before a forced delete, and before an edit outside that folder.
  */
 export const APPROVAL_POLICY = "on-request";
 /** Asks before every command. Used when Codex does not confirm the sandbox. */
@@ -38,6 +38,9 @@ const REVIEWER = "user";
 /** The worktree's git data is outside the sandbox, so a commit the user did not ask for only fails and asks. */
 const GIT_NOTE =
   "You are working in a git worktree of your own. Leave your changes uncommitted unless the user asks for a commit: they are committed for you when the user merges this work.";
+const FOLDER_NOTE =
+  "You are working in the user's own folder, which may hold changes of theirs. Keep those, change only what the task needs, and leave your changes uncommitted unless the user asks for a commit.";
+const READ_NOTE = "You can read the files here but not change them, and commands that write will fail. Say what you found in your last message.";
 
 const START_TIMEOUT = 60_000;
 /** How long to wait for another window to let go of the conversation. */
@@ -190,8 +193,8 @@ export class CodexSession implements AgentSession {
     }
     const instructions = (await this.opts.instructions?.()) ?? null;
     // Codex takes these only when a session starts, and in place of the user's own.
-    const parts = [this.opts.readOnly ? null : GIT_NOTE, instructions].filter((p) => p !== null);
-    const developerInstructions = parts.length ? [await this.ownInstructions(), ...parts].filter(Boolean).join("\n\n") : undefined;
+    const parts = [this.opts.readOnly ? READ_NOTE : this.opts.shared ? FOLDER_NOTE : GIT_NOTE, instructions].filter((p) => p !== null);
+    const developerInstructions = [await this.ownInstructions(), ...parts].filter(Boolean).join("\n\n");
     const { model } = await this.model();
     this.opened(
       await this.rpc.request<OpenedThread>(
@@ -494,7 +497,7 @@ export class CodexSession implements AgentSession {
     const special = paths.filter((f) => !ordinaryEdit(cwd, f));
     const files = (special.length ? special : paths).map((f) => relative(cwd, f)).join(", ") || "files";
     if (paths.length && !special.length) return `Edit ${files}`;
-    return special.some((f) => insideOnDisk(cwd, f)) ? `Edit ${files}, which Codex protects` : `Edit ${files} outside the worktree`;
+    return special.some((f) => insideOnDisk(cwd, f)) ? `Edit ${files}, which Codex protects` : `Edit ${files} outside its folder`;
   }
 
   private keepStderr(raw: string): void {
@@ -525,7 +528,7 @@ export class CodexSession implements AgentSession {
       type: "error",
       payload: {
         message: during
-          ? `Codex stopped (${how}) during the turn. Your worktree and its changes are untouched.`
+          ? `Codex stopped (${how}) during the turn. The changes it made are still there.`
           : `Codex stopped (${how}).`,
         detail: this.lastStderr() || null,
       },

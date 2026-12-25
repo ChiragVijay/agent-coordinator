@@ -3,7 +3,7 @@ import { count, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
-import type { AgentId, MergeStrategy, Thread, ThreadEvent } from "../schema";
+import { type AgentId, hasCopy, type MergeStrategy, type Place, type Queued, type Thread, type ThreadEvent } from "../schema";
 import { exists, isAmongFolders, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
 import { TurnLeases } from "./lease";
@@ -163,7 +163,7 @@ export class ThreadService {
   private async assertHere(id: string): Promise<void> {
     await this.catchUp(id);
     if (await this.leases.elsewhere(id)) {
-      throw new ThreadError("This thread is working in another VS Code window. Wait for it to finish there.");
+      throw new ThreadError("This task is working in another VS Code window. Wait for it to finish there.");
     }
   }
 
@@ -177,38 +177,42 @@ export class ThreadService {
 
   get(id: string): Thread {
     const t = this.threads.get(id);
-    if (!t) throw new ThreadError("That thread no longer exists.");
+    if (!t) throw new ThreadError("That task no longer exists.");
     return t;
   }
 
-  async create(input: { name: string; agent: AgentId; model?: ModelChoice | null | undefined }): Promise<Thread> {
+  /**
+   * Creates a thread. One that is `queued` with its first message gets its copy of the repo when
+   * it starts, from what is merged by then.
+   */
+  async create(input: {
+    name: string;
+    agent: AgentId;
+    model?: ModelChoice | null | undefined;
+    place?: Place | undefined;
+    queued?: Queued | null | undefined;
+  }): Promise<Thread> {
     const name = input.name.trim();
-    if (!name) throw new ThreadError("Give the thread a name.");
+    if (!name) throw new ThreadError("Give the task a name.");
+    const place = input.place ?? "auto";
+    const queued = input.queued ?? null;
     return this.lock.run(CREATE_LOCK, async () => {
-      if (!(await this.git.hasCommits(this.repoRoot))) {
-        throw new ThreadError("This repository has no commits yet. Make a first commit, then start a thread.");
-      }
-      const baseBranch = await this.startingBranch();
-      if (!baseBranch) {
-        throw new ThreadError("This folder is on a detached commit, not a branch. Check out a branch, then create a thread.");
-      }
+      const base = hasCopy({ place }) ? await this.baseForCopy() : ((await this.startingBranch()) ?? "");
       const id = await this.uniqueId(slugify(name));
-      const branch = `ac/${id}`;
-      const worktreePath = path.join(this.worktreeRoot, id);
-      try {
-        await this.git.addWorktree(this.repoRoot, worktreePath, branch, baseBranch);
-      } catch (err) {
-        throw new ThreadError(`Could not create the worktree: ${gitMessage(err)}`);
-      }
+      const copy = hasCopy({ place }) && !queued ? await this.newCopy(id, base) : null;
       const at = this.now().toISOString();
       const thread: Thread = {
         id,
         name,
         agent: input.agent,
         status: "idle",
-        worktreePath,
-        branch,
-        baseBranch,
+        place,
+        queued,
+        askedBy: "user",
+        said: null,
+        worktreePath: copy?.worktreePath ?? null,
+        branch: copy?.branch ?? null,
+        baseBranch: base,
         agentSessionId: null,
         keptReason: null,
         discarded: false,
@@ -225,9 +229,41 @@ export class ThreadService {
     });
   }
 
+  /** The branch a new copy starts from. Without a commit or a branch there is nothing to copy, or to merge into. */
+  private async baseForCopy(): Promise<string> {
+    if (!(await this.git.hasCommits(this.repoRoot))) {
+      throw new ThreadError("This repository has no commits yet. Make a first commit, then start a task.");
+    }
+    const base = await this.startingBranch();
+    if (!base) throw new ThreadError("This folder is on a detached commit, not a branch. Check out a branch, then start the task.");
+    return base;
+  }
+
+  private async newCopy(id: string, baseBranch: string): Promise<{ worktreePath: string; branch: string; baseBranch: string }> {
+    const branch = `ac/${id}`;
+    const worktreePath = path.join(this.worktreeRoot, id);
+    try {
+      await this.git.addWorktree(this.repoRoot, worktreePath, branch, baseBranch);
+    } catch (err) {
+      throw new ThreadError(`Could not create the worktree: ${gitMessage(err)}`);
+    }
+    return { worktreePath, branch, baseBranch };
+  }
+
+  /** Keeps a message until the thread can take it. One that waits already goes first. */
+  queue(id: string, message: Queued): Promise<{ thread: Thread; events: ThreadEvent[] }> {
+    return this.serial(id, async () => {
+      await this.catchUp(id);
+      const t = this.get(id);
+      if (t.status === "archived") throw new ThreadError(`${t.name} is archived. Restore it before sending it a message.`);
+      const text = [t.queued?.text, message.text].filter(Boolean).join("\n\n");
+      return this.commitAll(id, [{ type: "queued", payload: { ...message, text, after: message.after ?? t.queued?.after ?? null } }]);
+    });
+  }
+
   rename(id: string, name: string): Promise<Thread> {
     const clean = name.trim();
-    if (!clean) return Promise.reject(new ThreadError("Give the thread a name."));
+    if (!clean) return Promise.reject(new ThreadError("Give the task a name."));
     return this.serial(id, async () => {
       if (this.get(id).name === clean) return this.get(id);
       return this.commit(id, [{ type: "thread-renamed", payload: { name: clean } }]);
@@ -248,7 +284,7 @@ export class ThreadService {
       await this.assertHere(id);
       const t = this.get(id);
       if (t.status === "archived") return t;
-      if (hasTurnInProgress(t)) throw new ThreadError("Stop the thread's turn before archiving it.");
+      if (hasTurnInProgress(t)) throw new ThreadError("Stop the task before archiving it.");
       const events: NewEvent[] = [{ type: "status-changed", payload: { status: "archived" } }];
       if (t.worktreePath && (await exists(t.worktreePath))) {
         let keep: string | null = null;
@@ -276,9 +312,11 @@ export class ThreadService {
     return this.serial(id, async () => {
       const t = this.get(id);
       if (t.status !== "archived") return t;
-      if (t.discarded || !t.branch) throw new ThreadError("This thread was discarded; its branch is gone.");
       const events: NewEvent[] = [];
-      if (!t.worktreePath || !(await exists(t.worktreePath))) {
+      // It works without a copy, or gets a new one when it goes on.
+      const without = !hasCopy(t) || (!t.branch && !t.merged && !t.discarded);
+      if (!without && (t.discarded || !t.branch)) throw new ThreadError("This task was discarded; its branch is gone.");
+      if (!without && t.branch && (!t.worktreePath || !(await exists(t.worktreePath)))) {
         if (!(await this.git.branchExists(this.repoRoot, t.branch))) {
           throw new ThreadError(`Branch ${t.branch} no longer exists, so the worktree cannot be recreated.`);
         }
@@ -308,8 +346,8 @@ export class ThreadService {
       await this.assertHere(id);
       const t = this.get(id);
       if (t.discarded) return t;
-      if (hasTurnInProgress(t)) throw new ThreadError("Stop the thread's turn before discarding it.");
-      if (!t.worktreePath && !t.branch) throw new ThreadError("There is nothing left to discard: this thread's copy and branch are gone already.");
+      if (hasTurnInProgress(t)) throw new ThreadError("Stop the task before discarding it.");
+      if (!t.worktreePath && !t.branch) throw new ThreadError("There is nothing left to discard: this task's copy and branch are gone already.");
       if (t.worktreePath && (await exists(t.worktreePath))) {
         await this.git.removeWorktree(this.repoRoot, t.worktreePath, true);
       }
@@ -349,15 +387,24 @@ export class ThreadService {
   }
 
   /**
-   * The thread's worktree, recreated from its branch when cleanup removed it. Used before an
-   * agent turn, so a thread whose worktree was cleaned up can keep going.
+   * The folder the thread's agent works in, before a turn: the user's own, or the thread's copy.
+   * A copy is made now for a thread that was queued, and again from its branch when it was cleaned up.
    */
-  ensureWorktree(id: string): Promise<{ thread: Thread; events: ThreadEvent[] }> {
+  async prepare(id: string): Promise<{ thread: Thread; events: ThreadEvent[]; cwd: string }> {
+    if (!hasCopy(this.get(id))) return { thread: this.get(id), events: [], cwd: await this.checkout() };
+    const done = await this.ensureWorktree(id);
+    return { ...done, cwd: done.thread.worktreePath as string };
+  }
+
+  private ensureWorktree(id: string): Promise<{ thread: Thread; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
       const t = this.get(id);
       if (t.worktreePath && (await exists(t.worktreePath))) return { thread: t, events: [] };
+      if (!t.branch && !t.merged && !t.discarded) {
+        return this.commitAll(id, [{ type: "worktree-created", payload: await this.newCopy(id, await this.baseForCopy()) }]);
+      }
       if (!t.branch || !(await this.git.branchExists(this.repoRoot, t.branch))) {
-        throw new ThreadError("This thread's branch is gone, so it has nothing to work on. Start a new thread to keep going.");
+        throw new ThreadError("This task's branch is gone, so it has nothing to work on. Start a new task to keep going.");
       }
       const dir = path.join(this.worktreeRoot, id);
       await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
@@ -371,14 +418,17 @@ export class ThreadService {
   }
 
   /**
-   * The branch a new thread starts from: whatever this window's checkout has checked out. A
-   * window opened on one of this project's thread worktrees starts from the main folder instead,
-   * so threads never branch off another thread. Null when that checkout is on a detached
-   * commit, which a thread could never merge back into.
+   * The user's own folder: the checkout this window opened. A window opened on one of this
+   * project's thread worktrees uses the main folder instead, so threads never branch off, or
+   * write into, another thread's copy.
    */
+  async checkout(): Promise<string> {
+    return this.from !== this.repoRoot && (await this.isThreadWorktree(this.from)) ? this.repoRoot : this.from;
+  }
+
+  /** The branch a new thread starts from. Null on a detached commit, which it could never merge back into. */
   async startingBranch(): Promise<string | null> {
-    const from = this.from !== this.repoRoot && (await this.isThreadWorktree(this.from)) ? this.repoRoot : this.from;
-    return this.git.branchName(from);
+    return this.git.branchName(await this.checkout());
   }
 
   /** The checks before a merge, and the folder it would land in. */
@@ -425,7 +475,7 @@ export class ThreadService {
         try {
           await this.git.commitAll(t.worktreePath, opts.message);
         } catch (err) {
-          return refused("The thread's changes could not be committed.", gitMessage(err));
+          return refused("The task's changes could not be committed.", gitMessage(err));
         }
         const again = await this.git.mergeConflicts(this.repoRoot, t.baseBranch, branch);
         if (again?.length) return fail(`Merge stopped: ${count(again.length, "conflict")} with ${t.baseBranch}.`, again);
@@ -448,7 +498,7 @@ export class ThreadService {
       if (opts.strategy === "squash") {
         // Squashed in before: the branch still counts as ahead, though main has all of it.
         if ((await this.git.exec(into, ["diff", "--cached", "--quiet"])).code === 0) {
-          return fail(`The thread has no changes that ${t.baseBranch} does not already have.`);
+          return fail(`The task has no changes that ${t.baseBranch} does not already have.`);
         }
         const committed = await this.git.exec(into, ["commit", "-q", "-m", opts.message]);
         if (committed.code !== 0) {
@@ -490,11 +540,11 @@ export class ThreadService {
 
   /**
    * Removes a thread's worktree to free space, keeping the thread and its branch so the
-   * worktree can come back. Refuses while the agent is working or when there are changes.
+   * worktree can come back; its branch goes too when nothing is only there. Refuses while the agent is working or when there are changes.
    */
   removeWorktree(
     id: string,
-    opts: { reason: string; deleteMergedBranch: boolean },
+    reason: "cleanup" | "unchanged",
   ): Promise<{ thread: Thread; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
       await this.assertHere(id);
@@ -513,10 +563,11 @@ export class ThreadService {
         await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
       }
       let branchDeleted = false;
-      if (opts.deleteMergedBranch && t.merged && t.branch) {
+      if (t.branch) {
         const tip = await this.git.revParse(this.repoRoot, t.branch).catch(() => null);
-        // Only when the branch has nothing beyond what was merged.
-        if (tip === t.merged.tip) {
+        const ahead = await this.git.commitsAhead(this.repoRoot, t.baseBranch, t.branch).catch(() => 1);
+        // Only when the branch has nothing of its own, or nothing beyond what was merged.
+        if (tip && (t.merged ? tip === t.merged.tip : ahead === 0)) {
           branchDeleted = await this.git
             .deleteBranch(this.repoRoot, t.branch, true)
             .then(() => true)
@@ -524,7 +575,7 @@ export class ThreadService {
         }
       }
       return this.commitAll(id, [
-        { type: "worktree-removed", payload: { branchDeleted, discarded: false, reason: opts.reason } },
+        { type: "worktree-removed", payload: { branchDeleted, discarded: false, reason } },
       ]);
     });
   }
@@ -544,13 +595,13 @@ export class ThreadService {
       check = applyEvent(check, full);
       written.push(full);
     }
-    if (!check) throw new ThreadError("Thread state could not be rebuilt.");
+    if (!check) throw new ThreadError("The task's state could not be rebuilt.");
     for (const e of written) await this.store.appendEvent(e);
     // Read the events back: they come in the log's order, with anything another window
     // appended in between, so every window ends up with the same thread.
     const after = await this.catchUp(id);
     const thread = this.threads.get(id);
-    if (!thread) throw new ThreadError("Thread state could not be rebuilt.");
+    if (!thread) throw new ThreadError("The task's state could not be rebuilt.");
     await this.store.saveThread(thread);
     return { thread, events: [...before, ...after] };
   }

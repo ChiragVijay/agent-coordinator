@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { cleanupCandidates, folderSize, whyRemovable } from "../src/node/cleanup";
+import { cleanupCandidates, folderSize, unneededCopies, whyRemovable } from "../src/node/cleanup";
 import { exists } from "../src/node/fsutil";
 import { Git } from "../src/node/git";
 import { mergePreflight, threadDiff } from "../src/node/review";
@@ -203,7 +203,7 @@ describe("merge", () => {
     const refuse = (when: string) => writeFileSync(hook, `#!/bin/sh\n${when} || exit 0\necho 'src/a.ts:1 no-var'\necho '1 problem' >&2\nexit 1\n`, { mode: 0o755 });
     refuse("true");
     const onThread = (await threads.merge(t.id, opts)).result;
-    expect(onThread).toEqual({ ok: false, message: "The thread's changes could not be committed.", output: "src/a.ts:1 no-var\n1 problem", conflicts: [] });
+    expect(onThread).toEqual({ ok: false, message: "The task's changes could not be committed.", output: "src/a.ts:1 no-var\n1 problem", conflicts: [] });
     refuse('[ "$(git branch --show-current)" = main ]');
     const onMain = (await threads.merge(t.id, opts)).result;
     expect(onMain).toEqual({ ok: false, message: "The merge could not be committed.", output: "src/a.ts:1 no-var\n1 problem", conflicts: [] });
@@ -242,7 +242,7 @@ describe("cleanup", () => {
     const { repo, threads, t, wt } = await setup();
     writeFileSync(path.join(wt, "f.txt"), "f\n");
     await threads.merge(t.id, { ...opts, removeWorktree: false, archive: false });
-    const after = await threads.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true });
+    const after = await threads.removeWorktree(t.id, "cleanup");
     expect(after.thread).toMatchObject({ status: "idle", worktreePath: null, branch: null });
     expect(branches(repo)).not.toContain("ac/parser");
   });
@@ -250,28 +250,55 @@ describe("cleanup", () => {
   it("keeps a worktree with changes, and lists it as kept", async () => {
     const { repo, threads, t, wt } = await setup();
     writeFileSync(path.join(wt, "wip.txt"), "wip\n");
-    await expect(threads.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true })).rejects.toThrow(/1 uncommitted file/);
+    await expect(threads.removeWorktree(t.id, "cleanup")).rejects.toThrow(/1 uncommitted file/);
     const later = new Date(Date.now() + 10 * 24 * 3600 * 1000);
-    const list = await cleanupCandidates(new Git(), threads.list(), { idleDays: 7, now: later, sizes: { [t.id]: 42 }, exists });
+    const list = await cleanupCandidates(new Git(), threads.list(), { now: later, sizes: { [t.id]: 42 }, exists });
     expect(list).toEqual([{ threadId: t.id, name: "Parser", bytes: 42, reason: "Idle 10 days", keptBecause: "1 uncommitted file" }]);
     expect(existsSync(path.join(repo, "README.md"))).toBe(true);
   });
 
   it("brings the worktree back from the branch when the thread is used again", async () => {
-    const { threads, t } = await setup();
-    await threads.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true });
+    const { threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "own.txt"), "own\n");
+    git(wt, "add", "-A");
+    git(wt, "commit", "-m", "own");
+    await threads.removeWorktree(t.id, "cleanup");
     expect(threads.get(t.id).worktreePath).toBeNull();
-    const { thread } = await threads.ensureWorktree(t.id);
-    expect(existsSync(path.join(thread.worktreePath!, "README.md"))).toBe(true);
+    const { thread } = await threads.prepare(t.id);
+    expect(existsSync(path.join(thread.worktreePath!, "own.txt"))).toBe(true);
+  });
+
+  it("starts over from the base branch when there was nothing in the worktree", async () => {
+    const { repo, threads, t } = await setup();
+    await threads.removeWorktree(t.id, "unchanged");
+    expect(threads.get(t.id)).toMatchObject({ worktreePath: null, branch: null });
+    expect(branches(repo)).not.toContain("ac/parser");
+    writeFileSync(path.join(repo, "newer.txt"), "x\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-m", "newer");
+    const { cwd } = await threads.prepare(t.id);
+    expect(existsSync(path.join(cwd, "newer.txt"))).toBe(true);
+  });
+
+  it("drops only the copies nobody chose and nothing changed in", () => {
+    const now = new Date("2026-12-20T12:00:00Z");
+    const base = { id: "a", place: "auto", worktreePath: "/w", status: "idle", queued: null, note: null, said: "Done", updatedAt: "2026-12-20T10:00:00Z" };
+    const drops = (over: object, changes = null as never) => unneededCopies([{ ...base, ...over } as never], () => changes, now).length === 1;
+    expect(drops({})).toBe(true);
+    expect(drops({ place: "worktree" })).toBe(false);
+    expect(drops({ updatedAt: "2026-12-20T11:30:00Z" })).toBe(false);
+    expect(drops({ status: "running" })).toBe(false);
+    expect(drops({ note: "Codex stopped" })).toBe(false);
+    expect(drops({}, { files: 1, added: 1, removed: 0 } as never)).toBe(false);
   });
 
   it("only offers threads that are merged, archived or idle long enough", () => {
     const now = new Date("2026-12-20T00:00:00Z");
     const base = { updatedAt: "2026-12-18T00:00:00Z", status: "idle", merged: null } as const;
-    expect(whyRemovable({ ...base } as never, 7, now)).toBeNull();
-    expect(whyRemovable({ ...base, updatedAt: "2026-12-01T00:00:00Z" } as never, 7, now)).toBe("Idle 19 days");
-    expect(whyRemovable({ ...base, status: "archived" } as never, 7, now)).toBe("Archived, branch kept");
-    expect(whyRemovable({ ...base, merged: { at: "2026-12-17T00:00:00Z" } } as never, 7, now)).toBe("Merged 3 days ago");
+    expect(whyRemovable({ ...base } as never, now)).toBeNull();
+    expect(whyRemovable({ ...base, updatedAt: "2026-12-01T00:00:00Z" } as never, now)).toBe("Idle 19 days");
+    expect(whyRemovable({ ...base, status: "archived" } as never, now)).toBe("Archived, branch kept");
+    expect(whyRemovable({ ...base, merged: { at: "2026-12-17T00:00:00Z" } } as never, now)).toBe("Merged 3 days ago");
   });
 
   it("measures a folder without following links", async () => {

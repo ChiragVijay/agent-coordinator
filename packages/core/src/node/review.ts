@@ -71,11 +71,11 @@ export async function mergePreflight(
   const live = thread.worktreePath !== null && (await exists(thread.worktreePath));
 
   const idle = thread.status === "idle";
-  checks.push({ label: "The thread is idle", ok: idle, detail: idle ? null : "Wait for the turn to finish, or stop it." });
+  checks.push({ label: "The task is idle", ok: idle, detail: idle ? null : "Wait for it to finish, or stop it." });
 
   const branchOk = thread.branch !== null && (await git.branchExists(repoRoot, thread.branch));
   checks.push({
-    label: "The thread's branch exists",
+    label: "The task's branch exists",
     ok: branchOk,
     detail: branchOk ? null : "The branch was deleted, so there is nothing to merge.",
   });
@@ -86,7 +86,7 @@ export async function mergePreflight(
   let target: string | null = null;
   let missing = `No folder has ${base} checked out. Check it out in the main folder first.`;
   if (found !== null && (await isAmongFolders(found, [thread.worktreePath, ...(opts.skip ?? [])]))) {
-    missing = `${base} is checked out only in a thread's worktree (${found}), where a merge can't land. Switch that worktree to another branch, check ${base} out in the main folder, then merge.`;
+    missing = `${base} is checked out only in a task's worktree (${found}), where a merge can't land. Switch that worktree to another branch, check ${base} out in the main folder, then merge.`;
   } else if (found !== null && !(await exists(found))) {
     // git keeps listing a worktree whose folder was deleted until it is pruned.
     missing = `git still lists ${found} for ${base}, but that folder is gone. Run "git worktree prune", check ${base} out again, then merge.`;
@@ -114,7 +114,7 @@ export async function mergePreflight(
   checks.push({
     label: "There are changes to merge",
     ok: dirty || ahead > 0,
-    detail: dirty || ahead > 0 ? null : `The thread has no changes that ${base} does not already have.`,
+    detail: dirty || ahead > 0 ? null : `The task has no changes that ${base} does not already have.`,
   });
 
   // What the merge would bring in: the branch plus anything not yet committed in the worktree,

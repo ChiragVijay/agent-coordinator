@@ -12,14 +12,17 @@ import type { Editor, MemoryMeta, MemoryProposal, MemorySectionView, MemoryView,
 import { KeyedQueue } from "./fsutil";
 import type { Store } from "./store";
 
-export type WriteResult = { applied: true } | { applied: false; proposal: MemoryProposal };
+export type WriteResult =
+  /** What the section said before (null when it is new), and whose it was, to undo it by. */
+  | { applied: true; before: string | null; by: Editor }
+  | { applied: false; proposal: MemoryProposal };
 
 export class MemoryError extends Error {}
 
 /**
  * Reads and writes memory.md section by section and enforces the one memory rule: the
- * coordinator never overwrites a section the user last edited. Such a change becomes a
- * proposal that the user accepts or dismisses.
+ * coordinator never changes or removes a line of a section the user last edited. It may add to
+ * one; any other change becomes a proposal that the user accepts or dismisses.
  *
  * Who last edited a section is tracked in memory.meta.json together with the hash of the body
  * we last wrote. If memory.md was changed outside the extension (any editor, git pull), the
@@ -58,24 +61,26 @@ export class MemoryService {
   }
 
   /**
-   * Sets a section's body (creating the section if needed). A coordinator write to a section
-   * the user last edited is turned into a proposal instead of being applied.
+   * Sets a section's body (creating the section if needed). A coordinator write that would change
+   * what the user wrote, or any of its writes with `ask`, becomes a proposal instead.
    */
-  writeSection(heading: string, body: string, by: Editor, reason?: string): Promise<WriteResult> {
+  writeSection(heading: string, body: string, by: Editor, opts: { reason?: string | undefined; ask?: boolean } = {}): Promise<WriteResult> {
     return this.serial(async () => {
       const current = await this.view();
       assertUniqueHeading(current.sections, heading);
       const existing = current.sections.find((s) => s.heading === heading);
-      if (by === "coordinator" && existing?.updatedBy === "user") {
-        if (existing.body.trim() === body.trim()) return { applied: true };
+      const was = { before: existing?.body ?? null, by: existing?.updatedBy ?? by };
+      if (existing && existing.body.trim() === body.trim() && by === "coordinator") return { applied: true, ...was };
+      const theirs = existing?.updatedBy === "user";
+      if (by === "coordinator" && (opts.ask || (theirs && !keepsLines(existing.body, body)))) {
         const proposal: MemoryProposal = {
           id: `p-${randomBytes(6).toString("hex")}`,
           heading,
-          before: existing.body,
+          before: existing?.body ?? "",
           after: body,
           by,
           createdAt: this.now().toISOString(),
-          ...(reason ? { reason } : {}),
+          ...(opts.reason ? { reason: opts.reason } : {}),
         };
         const stored = await this.store.readProposals();
         // One open proposal per section: a newer one replaces the older.
@@ -83,8 +88,20 @@ export class MemoryService {
         await this.store.writeProposals({ v: 1, proposals: [...others, proposal] });
         return { applied: false, proposal };
       }
-      await this.apply(heading, body, by);
-      return { applied: true };
+      // A section the user wrote stays theirs, with what was added to it.
+      await this.apply(heading, body, theirs ? "user" : by);
+      return { applied: true, ...was };
+    });
+  }
+
+  /** Puts a section back as it was before a change, unless it has changed again since. */
+  undo(heading: string, change: { before: string | null; after: string; by: Editor }): Promise<void> {
+    return this.serial(async () => {
+      const now = (await this.view()).sections.find((s) => s.heading === heading);
+      if (now?.body.trim() !== change.after.trim()) {
+        throw new MemoryError(`${heading} has changed since. Edit it on the Memory page instead.`);
+      }
+      await this.apply(heading, change.before, change.by);
     });
   }
 
@@ -115,11 +132,12 @@ export class MemoryService {
     });
   }
 
-  private async apply(heading: string, body: string, by: Editor): Promise<void> {
+  /** Writes a section; without a `body` it goes. */
+  private async apply(heading: string, body: string | null, by: Editor): Promise<void> {
     const file = await this.store.readMemory();
     const parsed = parseMemory(file?.text ?? DEFAULT_MEMORY);
     const meta = await this.store.readMemoryMeta();
-    const cleanBody = body.replace(/\r\n?/g, "\n").trim();
+    const cleanBody = (body ?? "").replace(/\r\n?/g, "\n").trim();
 
     // Sections edited outside the extension keep their attribution to the user.
     const nextMeta: MemoryMeta = { v: 1, sections: {} };
@@ -136,6 +154,10 @@ export class MemoryService {
     if (target) target.body = cleanBody;
     else parsed.sections.push({ heading, body: cleanBody });
     nextMeta.sections[heading] = { updatedBy: by, updatedAt: at, hash: hashBody(cleanBody) };
+    if (body === null) {
+      parsed.sections = parsed.sections.filter((s) => s.heading !== heading);
+      delete nextMeta.sections[heading];
+    }
 
     // Keep the file's own line endings, so a CRLF file edited on Windows is not rewritten whole.
     const text = serializeMemory(parsed);
@@ -153,6 +175,19 @@ export class MemoryService {
   private serial<T>(task: () => Promise<T>): Promise<T> {
     return this.lock.run("memory", task);
   }
+}
+
+/** Every line of `before` is still in `after`, in the same order: something was added at most. */
+function keepsLines(before: string, after: string): boolean {
+  const lines = after.split("\n").map((l) => l.trimEnd());
+  let at = 0;
+  return before.split("\n").every((raw) => {
+    const line = raw.trimEnd();
+    if (!line) return true;
+    const found = lines.indexOf(line, at);
+    at = found + 1;
+    return found >= 0;
+  });
 }
 
 /**

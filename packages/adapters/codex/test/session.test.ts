@@ -188,7 +188,7 @@ describe("Codex session", () => {
     try {
       await session.send("ask a helper");
       const ask = await rec.next("approval-request");
-      expect(ask.payload.title).toMatch(/helper\.txt outside the worktree$/);
+      expect(ask.payload.title).toMatch(/helper\.txt outside its folder$/);
       await rec.next("turn-complete");
       await vi.waitFor(() => expect(log).toContain("codex stderr: helper was told decline"));
       expect(session.respond(ask.payload.requestId, "allow")).toBe(false);

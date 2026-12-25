@@ -22,7 +22,7 @@ export interface SessionListener {
 export type Instructions = () => Promise<string | null>;
 
 export interface StartOptions {
-  /** The thread's worktree; the agent works only here. */
+  /** The thread's worktree, or the user's folder; the agent works only here. */
   cwd: string;
   /** The agent's own session id from an earlier run, to carry on where it left off. */
   resumeSessionId: string | null;
@@ -31,6 +31,8 @@ export interface StartOptions {
   model?: () => ModelChoice;
   /** The agent may look but not touch: no edits, no commands that write, and no asking to. */
   readOnly?: boolean;
+  /** `cwd` is the user's own folder, not a copy made for this thread. */
+  shared?: boolean;
   listener: SessionListener;
 }
 

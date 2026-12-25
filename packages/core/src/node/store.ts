@@ -18,7 +18,6 @@ import {
   KeyedQueue,
   readJsonLines,
   readTextOrNull,
-  renameWithRetry,
   writeFileAtomic,
   type JsonlRead,
   type JsonlTail,
@@ -34,7 +33,7 @@ import {
  *   memory.md                the memory page, plain Markdown
  *   memory.meta.json         who last edited each section, and the hash we last wrote
  *   memory.proposals.json    coordinator changes waiting for the user
- *   chat.jsonl               the coordinator chat, append-only; "New chat" moves it to chat-<time>.jsonl
+ *   chat.jsonl               the coordinator chat, append-only
  *   threads/<id>.json        snapshot of the thread (a cache of its log)
  *   threads/<id>.jsonl       append-only events
  *   live/<id>.json           the window running the thread's turn now (see TurnLeases)
@@ -66,14 +65,9 @@ export interface Store {
   /** The log's complete lines from byte `from` on, to pick up what another window wrote. */
   readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>>;
 
-  readChat(): Promise<ChatEvent[]>;
+  /** The chat's complete lines from byte `from` on. */
+  readChatFrom(from: number): Promise<JsonlTail<ChatEvent>>;
   appendChat(event: ChatEvent): Promise<void>;
-  /** Moves the chat's log aside, so the next line starts a new one. */
-  setChatAside(at: Date): Promise<void>;
-  /** Whether an earlier chat was set aside. */
-  hasChatAside(): Promise<boolean>;
-  /** Makes the chat that was set aside last the current one again. False when there is none, or the current one is not empty. */
-  bringChatBack(): Promise<boolean>;
 }
 
 /** Thrown when files on disk were written by a newer build than this one. */
@@ -241,45 +235,14 @@ export class FileStore implements Store {
     );
   }
 
-  /** The chat that was set aside last, or null. */
-  private async lastChatAside(): Promise<string | null> {
-    const names = (await listDir(this.root)).flatMap((f) => /^(chat-\d{8}T\d{6}(?:-\d+)?)\.jsonl$/.exec(f)?.[1] ?? []);
-    const last = names.sort().at(-1);
-    return last ? this.p(`${last}.jsonl`) : null;
-  }
-
-  async hasChatAside(): Promise<boolean> {
-    return (await this.lastChatAside()) !== null;
-  }
-
-  bringChatBack(): Promise<boolean> {
+  readChatFrom(from: number): Promise<JsonlTail<ChatEvent>> {
     const file = this.p("chat.jsonl");
-    return this.queue.run(file, async () => {
-      const from = await this.lastChatAside();
-      if (!from || ((await readTextOrNull(file)) ?? "").trim()) return false;
-      await renameWithRetry(from, file);
-      return true;
-    });
-  }
-
-  async readChat(): Promise<ChatEvent[]> {
-    const file = this.p("chat.jsonl");
-    return (await this.queue.run(file, () => readJsonLines(file, validChatEvent))).records;
+    return this.queue.run(file, () => readJsonLinesFrom(file, from, validChatEvent));
   }
 
   appendChat(event: ChatEvent): Promise<void> {
     const file = this.p("chat.jsonl");
     return this.queue.run(file, () => appendJsonLine(file, ChatEvent.parse(event)));
-  }
-
-  setChatAside(at: Date): Promise<void> {
-    const file = this.p("chat.jsonl");
-    return this.queue.run(file, async () => {
-      const name = `chat-${at.toISOString().replace(/[-:]|\.\d+Z/g, "")}`;
-      let to = this.p(`${name}.jsonl`);
-      for (let n = 2; await exists(to); n++) to = this.p(`${name}-${n}.jsonl`);
-      if (await exists(file)) await renameWithRetry(file, to);
-    });
   }
 }
 

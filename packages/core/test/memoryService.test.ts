@@ -20,7 +20,7 @@ describe("MemoryService", () => {
 
   it("lets the coordinator write a section it owns", async () => {
     const { memory } = await setup();
-    expect(await memory.writeSection("Decisions", "- JSONL logs", "coordinator")).toEqual({ applied: true });
+    expect(await memory.writeSection("Decisions", "- JSONL logs", "coordinator")).toEqual({ applied: true, before: "", by: "coordinator" });
     const s = (await memory.view()).sections.find((x) => x.heading === "Decisions");
     expect(s).toMatchObject({ body: "- JSONL logs", updatedBy: "coordinator" });
   });
@@ -28,7 +28,7 @@ describe("MemoryService", () => {
   it("never overwrites a section the user edited: it files a proposal instead", async () => {
     const { memory, store } = await setup();
     await memory.writeSection("Goals", "- mine", "user");
-    const result = await memory.writeSection("Goals", "- theirs", "coordinator", "From thread X");
+    const result = await memory.writeSection("Goals", "- theirs", "coordinator", { reason: "From thread X" });
     expect(result.applied).toBe(false);
 
     const view = await memory.view();
@@ -50,12 +50,22 @@ describe("MemoryService", () => {
   it("applies an accepted proposal and keeps the section user-owned", async () => {
     const { memory } = await setup();
     await memory.writeSection("Goals", "- mine", "user");
-    const r = await memory.writeSection("Goals", "- mine\n- more", "coordinator");
+    const r = await memory.writeSection("Goals", "- ours\n- more", "coordinator");
     if (r.applied) throw new Error("expected a proposal");
     await memory.acceptProposal(r.proposal.id);
     const view = await memory.view();
     expect(view.proposals).toEqual([]);
-    expect(view.sections.find((s) => s.heading === "Goals")).toMatchObject({ body: "- mine\n- more", updatedBy: "user" });
+    expect(view.sections.find((s) => s.heading === "Goals")).toMatchObject({ body: "- ours\n- more", updatedBy: "user" });
+  });
+
+  it("lets the coordinator add to a section the user wrote, but not change or drop a line of it", async () => {
+    const { memory } = await setup();
+    await memory.writeSection("Goals", "- one\n\n- two", "user");
+    expect((await memory.writeSection("Goals", "- one\n- between\n- two\n- three", "coordinator")).applied).toBe(true);
+    expect((await memory.view()).sections.find((s) => s.heading === "Goals")!.updatedBy).toBe("user");
+    for (const body of ["- one\n- two", "- two\n- between\n- one\n- three", "- one\n- between!\n- two\n- three", ""]) {
+      expect((await memory.writeSection("Goals", body, "coordinator")).applied).toBe(false);
+    }
   });
 
   it("drops a dismissed proposal without touching memory", async () => {

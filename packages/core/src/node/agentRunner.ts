@@ -1,7 +1,8 @@
 import { agentLabel } from "../agents";
 import { layered, type ModelChoice, NO_CHOICE } from "../models";
+import { isWorking, waitsFor } from "../queue";
 import { hasTurnInProgress } from "../reduce";
-import type { AgentEvent, AgentId, ApprovalDecision, Thread, ThreadEvent } from "../schema";
+import type { AgentEvent, AgentId, ApprovalDecision, Editor, Thread, ThreadEvent } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
 import { KeyedQueue } from "./fsutil";
 import { type NewEvent, ThreadError, type ThreadService } from "./threadService";
@@ -11,6 +12,8 @@ export interface RunnerHooks {
   changed(threadId: string, events: ThreadEvent[]): void;
   delta(threadId: string, itemId: string, text: string): void;
   activity(threadId: string, text: string | null): void;
+  /** The thread's turn is over, or its agent never got to it. Not called when the user stopped it, or when it goes on with a message that waited. */
+  finished?(threadId: string, status: "completed" | "failed"): void;
   /** Something went wrong outside a turn (storing an event failed). */
   failed(threadId: string, err: unknown): void;
   /** The model for threads that have none of their own. */
@@ -43,20 +46,56 @@ export class AgentRunner {
     private readonly hooks: RunnerHooks,
   ) {}
 
-  /** Sends the user's message and starts a turn. Resolves once the agent has accepted it. */
+  /** Sends the user's message, after one that waited, and starts a turn. Resolves once the agent has accepted it. */
   async send(threadId: string, text: string): Promise<void> {
+    if (this.busy.has(threadId)) throw new ThreadError("The agent is still working on the last message.");
+    await this.deliver(threadId, text);
+  }
+
+  /** Starts the thread's queued message now. Does nothing when it has none, or another window was first. */
+  async start(threadId: string): Promise<void> {
+    if (!this.busy.has(threadId)) await this.deliver(threadId, null);
+  }
+
+  /** Starts what is queued and need not wait any longer, oldest first, for as long as fewer than `limit` threads work. */
+  startQueued(limit: number): void {
+    const waiting = this.threads.list().filter((t) => t.queued && t.status === "idle").reverse();
+    for (const t of waiting) {
+      const all = this.threads.list();
+      if (this.busy.has(t.id) || waitsFor(t, all) || this.editing(t)) continue;
+      const working = all.filter((x) => isWorking(x) || (x.status === "idle" && this.busy.has(x.id))).length;
+      // What the user started themselves waits only for their folder.
+      if (t.queued?.by === "coordinator" && working >= limit) continue;
+      void this.start(t.id).catch((err: unknown) => this.hooks.failed(t.id, err));
+    }
+  }
+
+  /** Another thread at work in the user's folder. Two at once would undo each other's edits. */
+  private editing(t: Thread): Thread | undefined {
+    if (t.place !== "folder") return undefined;
+    return this.threads.list().find((x) => x.id !== t.id && x.place === "folder" && (hasTurnInProgress(x) || this.busy.has(x.id)));
+  }
+
+  private async deliver(threadId: string, text: string | null): Promise<void> {
+    const editing = this.editing(this.threads.get(threadId));
+    if (editing) throw new ThreadError(`${editing.name} is working in your folder. Wait for it to finish, or stop it.`);
     // The turn's own events reach the log a moment after the agent accepts the message, so the
     // thread's status alone cannot tell that a turn is under way.
-    if (this.busy.has(threadId)) throw new ThreadError("The agent is still working on the last message.");
     this.busy.add(threadId);
     let started = false;
     try {
       // One window runs a thread's turn at a time; the lease tells the others.
-      if (await this.threads.leases.acquire(threadId)) throw new ThreadError(ELSEWHERE);
+      if (await this.threads.leases.acquire(threadId)) {
+        if (text === null) return;
+        throw new ThreadError(ELSEWHERE);
+      }
       // Another window may have run a turn since this one last looked; this window's agent
       // process has not seen it, so start afresh from the agent's own record.
       if ((await this.threads.sync(threadId)).length) await this.close(threadId);
-      started = await this.sendNow(threadId, text);
+      const { queued } = this.threads.get(threadId);
+      if (text === null && !queued) return;
+      const message = [queued?.text, text].filter(Boolean).join("\n\n");
+      started = await this.sendNow(threadId, message, queued?.by ?? "user", text === null);
     } finally {
       if (!started) await this.free(threadId);
     }
@@ -90,25 +129,39 @@ export class AgentRunner {
   }
 
   /** True once the agent has accepted the message and a turn is under way. */
-  private async sendNow(threadId: string, text: string): Promise<boolean> {
+  private async sendNow(threadId: string, text: string, by: Editor, wasQueued: boolean): Promise<boolean> {
     const t = this.threads.get(threadId);
-    if (t.status === "archived") throw new ThreadError("Restore the thread before sending it a message.");
+    if (t.status === "archived") throw new ThreadError("Restore the task before sending it a message.");
     if (t.status !== "idle") throw new ThreadError("The agent is still working on the last message.");
-    const ensured = await this.threads.ensureWorktree(threadId);
-    if (ensured.events.length) this.hooks.changed(threadId, ensured.events);
-    await this.store(threadId, [{ type: "user-message", payload: { text } }]);
+    let ready: Awaited<ReturnType<ThreadService["prepare"]>>;
+    try {
+      ready = await this.threads.prepare(threadId);
+    } catch (err) {
+      // The user still has what they typed. A message that waited has no other place to say why it stopped.
+      if (!wasQueued) throw err;
+      await this.store(threadId, [
+        { type: "user-message", payload: { text, by } },
+        { type: "error", payload: { message: messageOf(err), detail: null } },
+      ]);
+      this.hooks.finished?.(threadId, "failed");
+      return false;
+    }
+    if (ready.events.length) this.hooks.changed(threadId, ready.events);
+    await this.store(threadId, [{ type: "user-message", payload: { text, by } }]);
 
     let session: AgentSession;
     // Starting takes a moment, and the thread is not running yet: say what is going on.
     if (!this.live.get(threadId)?.session) this.hooks.activity(threadId, `Starting ${agentLabel(t.agent)}`);
     try {
-      session = await this.session(ensured.thread);
+      session = await this.session(this.threads.get(threadId), ready.cwd);
     } catch (err) {
+      const stopped = err instanceof StoppedStarting;
       await this.store(threadId, [
-        err instanceof StoppedStarting
+        stopped
           ? { type: "turn-complete", payload: { turnId: null, status: "interrupted", error: null } }
           : { type: "error", payload: { message: messageOf(err), detail: null } },
       ]);
+      if (!stopped) this.hooks.finished?.(threadId, "failed");
       return false;
     } finally {
       this.hooks.activity(threadId, null);
@@ -175,10 +228,10 @@ export class AgentRunner {
   async restart(threadId: string): Promise<void> {
     if (await this.threads.leases.elsewhere(threadId)) throw new ThreadError(ELSEWHERE_STOP);
     await this.stop(threadId, null);
-    const ensured = await this.threads.ensureWorktree(threadId);
-    if (ensured.events.length) this.hooks.changed(threadId, ensured.events);
+    const ready = await this.threads.prepare(threadId);
+    if (ready.events.length) this.hooks.changed(threadId, ready.events);
     try {
-      await this.session(ensured.thread);
+      await this.session(ready.thread, ready.cwd);
     } catch (err) {
       await this.store(threadId, [{ type: "error", payload: { message: messageOf(err), detail: null } }]);
     }
@@ -208,20 +261,21 @@ export class AgentRunner {
     while (this.writing.size) await Promise.all(this.writing);
   }
 
-  private session(thread: Thread): Promise<AgentSession> {
+  private session(thread: Thread, cwd: string): Promise<AgentSession> {
     const live = this.live.get(thread.id);
     if (live?.session) return Promise.resolve(live.session);
     if (live?.starting) return live.starting;
     const adapter = this.adapterFor(thread.agent);
-    if (!adapter) return Promise.reject(new ThreadError(`${thread.agent} cannot run threads yet.`));
-    if (!thread.worktreePath) return Promise.reject(new ThreadError("This thread has no worktree."));
+    if (!adapter) return Promise.reject(new ThreadError(`${thread.agent} cannot run tasks yet.`));
 
     const id = thread.id;
     const entry: Live = { session: null, starting: null, turn: false };
     const current = () => this.live.get(id) === entry;
     entry.starting = adapter
       .start({
-        cwd: thread.worktreePath,
+        cwd,
+        readOnly: thread.place === "read-only",
+        shared: thread.place === "folder",
         resumeSessionId: thread.agentSessionId,
         instructions: null,
         model: () => layered(this.hooks.defaultModel?.() ?? NO_CHOICE, this.threads.get(id).model),
@@ -253,7 +307,7 @@ export class AgentRunner {
         entry.starting = null;
         if (!current()) {
           await session.dispose();
-          throw new StoppedStarting("The thread was stopped while its agent was starting.");
+          throw new StoppedStarting("The task was stopped while its agent was starting.");
         }
         if (session.sessionId !== thread.agentSessionId) {
           await this.store(id, [{ type: "session-started", payload: { sessionId: session.sessionId, resumed: session.resumed } }]);
@@ -291,15 +345,17 @@ export class AgentRunner {
       // Free the thread before anyone hears the turn is over, so a reply to that news goes through.
       if (events.some((e) => e.type === "turn-complete")) await this.free(threadId);
       this.hooks.changed(threadId, done.events);
+      const end = events.find((e) => e.type === "turn-complete");
+      if (end && end.payload.status !== "interrupted" && !done.thread.queued) this.hooks.finished?.(threadId, end.payload.status);
     } catch (err) {
       this.hooks.failed(threadId, err);
     }
   }
 }
 
-const ELSEWHERE = "This thread is working in another VS Code window. Send your message there, or wait for it to finish.";
-const ELSEWHERE_ANSWER = "This thread is working in another VS Code window. Answer it there.";
-const ELSEWHERE_STOP = "This thread is working in another VS Code window. Stop it there.";
+const ELSEWHERE = "This task is working in another VS Code window. Send your message there, or wait for it to finish.";
+const ELSEWHERE_ANSWER = "This task is working in another VS Code window. Answer it there.";
+const ELSEWHERE_STOP = "This task is working in another VS Code window. Stop it there.";
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

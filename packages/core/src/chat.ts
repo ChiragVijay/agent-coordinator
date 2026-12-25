@@ -1,20 +1,36 @@
 /**
- * The coordinator chat: one conversation per project with an agent that can read the repository
- * and knows the project memory and every thread, but changes nothing itself. What it wants done
- * comes back as suggestions the user clicks. Browser-safe.
+ * The coordinator chat: one conversation per project, for good, with an agent that can read the
+ * repository and knows the project memory and every thread, but changes nothing itself. The work
+ * it wants done is started for it, or waits for the user's click. Browser-safe.
  */
 import { z } from "zod";
-import { ThreadUsage } from "./schema";
+import { Editor, Place, ThreadUsage } from "./schema";
 
-/** Work the coordinator suggests. Nothing happens until the user takes it. */
+/** Work the coordinator wants done: started at once, or a card for the user, as the settings say. */
 export const Suggestion = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("start-thread"), id: z.string(), name: z.string(), task: z.string() }),
+  z.object({
+    type: z.literal("start-thread"),
+    id: z.string(),
+    name: z.string(),
+    task: z.string(),
+    place: Place.default("auto"),
+    /** What it builds on: a thread, or another suggestion of the same reply, by id. */
+    after: z.string().nullable().default(null),
+  }),
   z.object({ type: z.literal("message-thread"), id: z.string(), threadId: z.string(), text: z.string() }),
 ]);
 export type Suggestion = z.infer<typeof Suggestion>;
 
-/** A memory section the coordinator changed, or (`applied: false`) proposed to change because the user wrote it. */
-export const MemoryChange = z.object({ heading: z.string(), applied: z.boolean() });
+/** A memory section the coordinator changed, or (`applied: false`) asks to change. */
+export const MemoryChange = z.object({
+  heading: z.string(),
+  applied: z.boolean(),
+  /** Set for a change that can be undone, with the section's text on both sides of it. */
+  undo: z
+    .object({ id: z.string(), /** Null when the section was new. */ before: z.string().nullable(), after: z.string(), by: Editor })
+    .nullable()
+    .default(null),
+});
 export type MemoryChange = z.infer<typeof MemoryChange>;
 
 const base = { v: z.literal(1), ts: z.string() };
@@ -22,7 +38,17 @@ const base = { v: z.literal(1), ts: z.string() };
 /** One line of the chat's append-only log (`chat.jsonl` in the project's store). */
 export const ChatEvent = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("session-started"), payload: z.object({ sessionId: z.string() }) }),
+  /** The user restarted the coordinator: its next session starts from the end of this log. */
+  z.object({ ...base, type: z.literal("restarted"), payload: z.object({}) }),
   z.object({ ...base, type: z.literal("user-message"), payload: z.object({ text: z.string() }) }),
+  /** Threads the coordinator had put to work are done. It is told, and answers as it does a message. */
+  z.object({
+    ...base,
+    type: z.literal("threads-finished"),
+    payload: z.object({
+      threads: z.array(z.object({ id: z.string(), name: z.string(), status: z.enum(["completed", "failed"]) })).min(1),
+    }),
+  }),
   z.object({
     ...base,
     type: z.literal("agent-message"),
@@ -42,8 +68,10 @@ export const ChatEvent = z.discriminatedUnion("type", [
       outcome: z.enum(["taken", "dismissed"]),
       /** The thread it started or wrote to, when it was taken. */
       threadId: z.string().nullable(),
+      by: Editor.default("user"),
     }),
   }),
+  z.object({ ...base, type: z.literal("memory-undone"), payload: z.object({ changeId: z.string() }) }),
   /** How full the conversation is, as of this answer. */
   z.object({ ...base, type: z.literal("usage"), payload: z.object({ usage: ThreadUsage }) }),
   z.object({
@@ -54,14 +82,14 @@ export const ChatEvent = z.discriminatedUnion("type", [
 ]);
 export type ChatEvent = z.infer<typeof ChatEvent>;
 
-/**
- * Whether the coordinator is answering now, and whether another VS Code window asked it. While
- * the chat is empty, `previous` says that there is an earlier one to go back to.
- */
-export const ChatState = z.object({ running: z.boolean(), elsewhere: z.boolean(), previous: z.boolean().default(false) });
+/** These start a turn: the user said something, or work came in. A `turn-complete` ends it. */
+export const startsTurn = (e: ChatEvent): boolean => e.type === "user-message" || e.type === "threads-finished";
+
+/** Whether the coordinator is answering now, and whether another VS Code window asked it. */
+export const ChatState = z.object({ running: z.boolean(), elsewhere: z.boolean() });
 export type ChatState = z.infer<typeof ChatState>;
 
-/** Opens the block at the end of a reply that carries the coordinator's suggestions as JSON. */
+/** Opens the block at the end of a reply that carries what the coordinator wants done as JSON. */
 export const ACTIONS_FENCE = "```coordinator";
 
 /** A reply taken apart: what the user reads, and the text of its action blocks. */
