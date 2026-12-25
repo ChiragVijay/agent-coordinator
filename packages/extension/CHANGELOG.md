@@ -8,6 +8,7 @@
 - Codex runs in threads, in a sandbox: it works inside the thread's worktree without a question, and asks before it goes outside, uses the network or force-deletes files.
 - A badge and a notification when a thread needs you, and a notification when a turn or the coordinator is done while you are not looking.
 - Text you typed stays when the sidebar is hidden or a message is refused.
+- A calmer, simpler sidebar with one visual system in dark, light and high contrast themes. Long code lines wrap in reviews, and an approval says what Codex wants and why.
 - Pause and Resume are gone; they only disabled the message box.
 - Review a thread's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
 - Each thread shows how full its conversation is.

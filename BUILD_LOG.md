@@ -78,3 +78,4 @@ One dated line per decision or surprise.
   - Worktree limits warn once and the thread starts anyway. Pause, handoffs and the Copilot placeholder removed. The controller's window sync, worktree upkeep, streaming and notifications have their own files. States go out one at a time, streamed text every 50 ms.
   - Webview: one `screen` value replaces five route fields; drafts live in the saved view state; a happy-dom test renders every screen and fails on any console error. An effect must not return the Promise from Chromium's scroll methods, and `scrollIntoView` also moves VS Code's outer frames, so we scroll our own box.
   - Publish now runs the whole CI workflow first, and CI on Linux tests the adapter against the real Codex.
+  - UI pass: one set of type, space, shape and button rules at the top of `styles.css`. The browser preview uses theme values dumped from VS Code 1.108, and VS Code's own webview style for `code`, so it shows what users see.

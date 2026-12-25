@@ -658,7 +658,7 @@ function checks(is: Is): MergeCheck[] {
       ? { label: "No untracked files in the way", ok: false, detail: "The main folder has an untracked file the merge would overwrite: notes.md. Move or delete it, then merge." }
       : ok("No untracked files in the way"),
     is("merge", "conflict")
-      ? { label: "No conflicts with main", ok: false, detail: "1 file conflict: packages/core/src/node/store.ts" }
+      ? { label: "No conflicts with main", ok: false, detail: "1 file conflicts: packages/core/src/node/store.ts" }
       : ok("No conflicts with main"),
   ];
 }

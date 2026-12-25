@@ -149,7 +149,7 @@ export async function mergePreflight(
         found === null
           ? "This git version cannot check ahead of time; the merge stops cleanly if there are conflicts."
           : conflicts.length
-            ? `${count(conflicts.length, "file")} conflict: ${conflicts.slice(0, 5).join(", ")}`
+            ? `${count(conflicts.length, "file")} ${conflicts.length === 1 ? "conflicts" : "conflict"}: ${conflicts.slice(0, 5).join(", ")}`
             : null,
     });
   }
