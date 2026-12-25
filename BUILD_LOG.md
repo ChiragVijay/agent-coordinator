@@ -96,3 +96,4 @@ One dated line per decision or surprise.
 - 2026-12-25: The message box follows the Codex app, as Chirag asked: one quiet button with the model and its reasoning, a ring for how full the conversation is, and round Send and Stop buttons.
   - One menu holds both lists and stays open, so both can be set in one go. It lines up with the box, not the button, so it fits a 220 px sidebar.
   - The ring always shows once an answer has come (it used to be a line of text from 60%). The coordinator's log keeps a `usage` event for its own.
+- 2026-12-25: Chirag ran the checks on Windows by hand: one Codex adapter test ran out of its 5 s while git worked. The adapter tests now have the 30 s limit the core tests have.
