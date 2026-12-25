@@ -18,7 +18,7 @@ function check() {
 }
 
 const states: [search: string, shows: string | RegExp, ...act: (() => Promise<void>)[]][] = [
-  ["", "Three threads are open"],
+  ["", "Three threads need you"],
   ["?empty=1", "Suggest three good first tasks"],
   ["?chat=empty", "Where do things stand?"],
   ["?chat=busy", "Reading packages/core"],
@@ -28,14 +28,14 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?chat=refused", "The coordinator was stopped while it was starting.", () => type("Message the coordinator", "Hello"), () => click("Send")],
   ["?chat=long", "Question 30"],
   ["?chat=many", /Restart test.*Lease between two windows.*Docs for the store.*Show all/],
-  ["?theme=hc-light", "Three threads are open"],
+  ["?theme=hc-light", "Three threads need you"],
   ["?codex=missing", "npm install -g @openai/codex"],
   ["?codex=signed-out", "codex login"],
   ["?codex=broken", "Codex didn't start"],
-  ["?codex=scanning", "Three threads are open"],
+  ["?codex=scanning", "Three threads need you"],
   ["?repo=none", "This folder needs git"],
   ["?repo=closed", "works in a folder on this computer"],
-  ["?theme=hc", "Three threads are open"],
+  ["?theme=hc", "Three threads need you"],
   ["?view=threads", /Needs you.*Worktree manager.*Crash on start.*Memory page UI.*Working.*Event log store.*Idle.*Routing evals/],
   ["?view=threads", "MCP server spike", () => click("Archived (2)")],
   ["?view=threads&threads=none", "No threads yet"],
@@ -132,16 +132,16 @@ describe("the whole way through", () => {
     await type("Message the coordinator", "What next?");
     await click("Send");
     await pass(1700);
-    expect(text()).toContain("Three threads are open");
+    expect(text()).toContain("Three threads need you");
     await reopen();
-    expect(text()).toMatch(/What next\?Three threads are open and one needs you/);
-    expect(text().match(/Three threads are open/g)).toHaveLength(1);
+    expect(text()).toMatch(/What next\?Three threads need you/);
+    expect(text().match(/Three threads need you/g)).toHaveLength(1);
     await click("Threads");
     await click("Chat");
     await pass(200);
-    expect(text().match(/Three threads are open/g)).toHaveLength(1);
+    expect(text().match(/Three threads need you/g)).toHaveLength(1);
     await pass(6000);
-    expect(text().match(/Three threads are open/g)).toHaveLength(1);
+    expect(text().match(/Three threads need you/g)).toHaveLength(1);
     expect(text()).toContain("nothing covers a torn last line yet.");
     expect(text()).toContain("Start thread");
     check();
@@ -583,7 +583,7 @@ it("goes back to the chat before a new one, until something is asked", async () 
   await click("New chat");
   expect(text()).toContain("Ask about agent-coordinator");
   await click(link);
-  expect(text()).toContain("Three threads are open");
+  expect(text()).toContain("Three threads need you");
   expect(document.activeElement).toBe(control("Message the coordinator"));
   await click("New chat");
   await type("Message the coordinator", "What next?");

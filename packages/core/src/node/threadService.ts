@@ -437,6 +437,10 @@ export class ThreadService {
         return refused("Git stopped the merge.", merged.stderr || merged.stdout, conflicts);
       }
       if (opts.strategy === "squash") {
+        // Squashed in before: the branch still counts as ahead, though main has all of it.
+        if ((await this.git.exec(into, ["diff", "--cached", "--quiet"])).code === 0) {
+          return fail(`The thread has no changes that ${t.baseBranch} does not already have.`);
+        }
         const committed = await this.git.exec(into, ["commit", "-q", "-m", opts.message]);
         if (committed.code !== 0) {
           await this.git.exec(into, ["reset", "--merge"]);

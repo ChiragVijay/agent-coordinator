@@ -98,6 +98,9 @@ describe("merge", () => {
   it("merges once when Merge is pressed twice", async () => {
     const { repo, threads, t, wt } = await setup();
     writeFileSync(path.join(wt, "feature.txt"), "feature\n");
+    // Its own commit, so the squashed one on main is never the very same commit.
+    git(wt, "add", ".");
+    git(wt, "commit", "-qm", "By the thread");
     const keep = { ...opts, removeWorktree: false, deleteBranch: false, archive: false };
     const [first, second] = await Promise.all([threads.merge(t.id, keep), threads.merge(t.id, keep)]);
     expect(first.result.ok).toBe(true);

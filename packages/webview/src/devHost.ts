@@ -650,11 +650,11 @@ const APPROVALS: [string, { kind: "command" | "file-change" | "other"; title: st
   ["tool", { kind: "other", title: 'Use github · create_issue with {"title":"Torn last line","labels":["bug"]}', reason: "Opens an issue on GitHub." }],
 ];
 
-const ANSWER = `Three threads are open and one needs you:
+const ANSWER = `Three threads need you, and **Event log store** is still working:
 
-- **Worktree manager** wants to run the core tests. It has waited a few minutes.
+- **Worktree manager** wants to run the core tests.
+- **Crash on start** stopped with an error.
 - **Memory page UI** is done and ready to review.
-- **Event log store** is making appends survive a crash.
 
 I would add a restart test next, since nothing covers a torn last line yet.`;
 
