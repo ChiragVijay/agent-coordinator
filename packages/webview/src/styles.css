@@ -230,7 +230,7 @@ pre {
 
 /* Three buttons in a row at the narrowest width. */
 .card.suggestion > .row {
-  column-gap: 4px;
+  column-gap: 2px;
 }
 
 .grow {
@@ -461,6 +461,11 @@ textarea.input {
   max-height: 50vh;
   padding: 6px 8px;
   resize: none;
+}
+
+/* Room for a few lines says that a few lines are welcome. */
+.input.task {
+  min-height: 74px;
 }
 
 .input:focus,

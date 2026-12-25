@@ -52,9 +52,9 @@ export function NewThread() {
         <label className="field">
           <strong>What should Codex do?</strong>
           <textarea
-            className="input"
+            className="input task"
             data-autofocus=""
-            rows={4}
+            rows={3}
             maxLength={MAX_MESSAGE}
             placeholder="Say what to build, fix or find out"
             value={task}

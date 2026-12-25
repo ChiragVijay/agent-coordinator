@@ -51,6 +51,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=worktree-manager&approval=tool", 'Codex wants to use github · create_issue{"title":"Torn last line"'],
   ["?thread=event-log-store", "Running pnpm test"],
   ["?thread=memory-page-ui", "Review and merge"],
+  ["?thread=memory-page-ui", "Done 18m ago"],
   ["?thread=memory-page-ui", "rg -n worktree", () => click(/^Ran 1 command/)],
   ["?thread=memory-page-ui", "Open a terminal here", () => click("More actions")],
   ["?thread=memory-page-ui", "Used in total", () => click(/% full$/)],
