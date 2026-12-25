@@ -224,16 +224,16 @@ function Footer({
             onStop={elsewhere || !hasTurnInProgress(t) ? undefined : () => send({ type: "interruptTurn", id: t.id })}
             blocked={!!notReady || elsewhere}
           >
-            <ContextRing usage={t.usage} who={label} fresh="A new task starts fresh.">
+            <ContextRing usage={t.usage} fresh="A new task starts empty.">
               {agent?.account === "ChatGPT" && (
                 <>
-                  <dt>Paid by</dt>
-                  <dd>your ChatGPT plan</dd>
+                  <dt>Plan</dt>
+                  <dd>ChatGPT</dd>
                 </>
               )}
               {bytes !== undefined && (
                 <>
-                  <dt>Its copy on disk</dt>
+                  <dt>Disk</dt>
                   <dd>{formatBytes(bytes)}</dd>
                 </>
               )}

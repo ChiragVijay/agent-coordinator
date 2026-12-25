@@ -8,10 +8,10 @@ const NEARLY_FULL = 80;
 const AROUND = 2 * Math.PI * 6;
 
 /** How full the conversation is, as a ring that fills up, with the numbers behind it on request. */
-export function ContextRing({ usage: u, who, fresh, children }: { usage: ThreadUsage | null; who: string; fresh: string; children?: ReactNode }) {
+export function ContextRing({ usage: u, fresh, children }: { usage: ThreadUsage | null; fresh: string; children?: ReactNode }) {
   if (!u?.contextWindow) return null;
   const percent = Math.min(100, Math.round((u.contextTokens / u.contextWindow) * 100));
-  const label = `Conversation ${percent}% full`;
+  const label = `Context ${percent}% full`;
   return (
     <Popover
       label={label}
@@ -27,14 +27,14 @@ export function ContextRing({ usage: u, who, fresh, children }: { usage: ThreadU
         <div className="popover pad-pop" role="region" aria-label="Usage">
           <strong>{label}</strong>
           <p className="muted small">
-            When it is full, {who} shortens the older parts to go on and can lose detail. {fresh}
+            When full, older messages are summarized. {fresh}
           </p>
           <dl className="small">
-            <dt>In mind now</dt>
+            <dt>Now</dt>
             <dd>
               {formatTokens(u.contextTokens)} of {formatTokens(u.contextWindow!)} tokens
             </dd>
-            <dt>Used in total</dt>
+            <dt>Total used</dt>
             <dd>{formatTokens(u.total.total)} tokens</dd>
             {children}
           </dl>

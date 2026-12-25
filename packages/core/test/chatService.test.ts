@@ -394,6 +394,26 @@ describe("the chat after a restart", () => {
     expect(lastOf(two.heard, "session-started").payload.sessionId).toBe(two.agent.last.sessionId);
   });
 
+  it("starts a new session, told what was said, when an update has changed what the coordinator is told", async () => {
+    const root = tempDir("ac-store-");
+    // As versions before this one wrote it, and as a later one with other instructions would.
+    for (const payload of [{ sessionId: "ses-old" }, { sessionId: "ses-old", role: "another" }]) {
+      appendFileSync(path.join(root, "chat.jsonl"), line("user-message", { text: "one" }) + line("session-started", payload) + line("turn-complete", { status: "completed", error: null }));
+      const w = await windowOn(root, null);
+      await w.chat.ask("two");
+      await w.idle();
+      expect(w.agent.last.options.resumeSessionId).toBeNull();
+      expect(w.agent.last.sent[0]).toContain("<earlier-in-this-chat>\nUser: one");
+      // Once is enough: the next process resumes the new session.
+      await w.chat.dispose("closed");
+      const next = await windowOn(root, null);
+      await next.chat.ask("three");
+      await next.idle();
+      expect(next.agent.last.options.resumeSessionId).toBe(w.agent.last.sessionId);
+      await next.chat.dispose("closed");
+    }
+  });
+
   it("ends a question that a crashed window left open", async () => {
     const root = tempDir("ac-store-");
     await windowOn(root, null);
@@ -768,7 +788,15 @@ describe("the memory", () => {
       memory: [],
     });
     await remember(w, [{ heading: "", body: "" }], "Saved.");
-    expect(lastOf(w.heard, "agent-message").payload.text).toMatch(/^Saved\.\n\n\(Part of this reply could not be read/);
+    expect(lastOf(w.heard, "agent-message").payload.text).toMatch(/^Saved\.\n\n\(Part of this reply did not work/);
     expect(w.seen.logged.at(-1)).toContain('{"heading":"","body":""}');
+    // The coordinator hears of it too, once, so it can put it right.
+    w.agent.onSend = (s) => s.end();
+    await w.chat.ask("what happened?");
+    await w.idle();
+    expect(w.agent.last.sent.at(-1)).toContain('could not be used, and nothing came of it: {"heading":"","body":""}');
+    await w.chat.ask("and now?");
+    await w.idle();
+    expect(w.agent.last.sent.at(-1)).not.toContain("could not be used");
   });
 });

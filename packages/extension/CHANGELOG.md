@@ -24,7 +24,8 @@
 - Pause and Resume are gone; they only disabled the message box.
 - Review a task's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
 - Reviews highlight code and the words that changed (drawn with [@pierre/diffs](https://diffs.com)). Click a file or a line to open it there in VS Code's diff editor, or open all changes in one editor. Files a task edited open from its log too.
-- Each task shows how full its conversation is.
+- Home and each task show how full their context is.
+- An update that changes what the coordinator can do reaches conversations that already exist: it carries on in a new Codex session that knows what was said. If part of its reply cannot be used, the reply says so.
 - Worktree usage in the task list and a Clean Up Worktrees page. A copy without changes is removed by itself.
 - An "Agent Coordinator" output channel (**Agent Coordinator: Show Logs**).
 - Every VS Code window on one repository, including one on a subfolder or a worktree, shares one project. A task working in one window shows as running in the others, which leave it alone. The project moves from per-workspace storage to a folder per repository; it is copied over the first time.

@@ -57,7 +57,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui", "Done 18m ago"],
   ["?thread=memory-page-ui", "rg -n worktree", () => click(/^Ran 1 command/)],
   ["?thread=memory-page-ui", "Open a terminal here", () => click("More actions")],
-  ["?thread=memory-page-ui&usage=high", "Used in total", () => click("Conversation 67% full")],
+  ["?thread=memory-page-ui&usage=high", "Total used", () => click("Context 67% full")],
   ["?thread=memory-page-ui&codex=missing", "npm install -g @openai/codex"],
   ["?thread=routing-evals", "Started from main"],
   ["?thread=store-docs", /From the coordinatorWrite docs for the store.*Queued\. Starts when you merge Memory page UI\.Start now/],
@@ -945,10 +945,15 @@ it("picks a model for the coordinator, for one thread, and for a new task", asyn
 
 it("shows how full the coordinator's conversation is, and says what to do about it", async () => {
   await open("?usage=high");
-  await click("Conversation 83% full");
-  expect(text()).toContain("What matters is kept in the memory.");
+  await click("Context 83% full");
+  expect(text()).toContain("Your project memory stays.");
   check();
   await close();
   await open("?chat=empty");
   expect(() => control(/% full$/)).toThrow();
+  await close();
+  // A new session starts out empty, whatever the last one had come to.
+  await open("?usage=high");
+  useStore.setState((s) => ({ chat: { ...s.chat, events: [...s.chat.events, { v: 1, ts: new Date().toISOString(), type: "restarted", payload: {} }] } }));
+  await expect.poll(() => document.querySelector('[aria-label$="% full"]')).toBeNull();
 });

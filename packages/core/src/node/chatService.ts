@@ -5,7 +5,7 @@ import type { DiffStats } from "../diff";
 import type { AgentEvent, Editor } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
 import { ChatLog, type NewChatEvent } from "./chatLog";
-import { coordinatorInstructions, earlierChat, finishedTasks, projectContext, type ReadReply, readReply, type Situation } from "./coordinatorPrompt";
+import { coordinatorInstructions, earlierChat, finishedTasks, projectContext, type ReadReply, readReply, ROLE_ID, type Situation } from "./coordinatorPrompt";
 import { KeyedQueue } from "./fsutil";
 import { TurnLeases } from "./lease";
 import type { Workspace } from "./workspace";
@@ -88,6 +88,8 @@ export class ChatService {
   private closed: Promise<unknown> = Promise.resolve();
   private doing: string | null = null;
   private readonly taking = new Set<string>();
+  /** What the last turn asked for that could not be used. The next one is told. */
+  private unused: string[] = [];
   /** Finished threads the coordinator has not been told of yet. */
   private readonly finished = new Map<string, Finished>();
   /** The user's message waits for the turn under way. It goes before any news of finished threads. */
@@ -372,8 +374,9 @@ export class ChatService {
     const { threads } = this.ws;
     const read = readReply(reply, new Set(threads?.list().map((t) => t.id)));
     for (const entry of read.dropped) this.hooks.log(`left out of the coordinator's reply: ${entry}`);
+    this.unused.push(...read.dropped);
     const problems = read.garbled
-      ? ["(Part of this reply could not be read, so a suggestion or a change to the memory may be missing. Ask again to get it.)"]
+      ? ["(Part of this reply did not work, so a task or a memory change may be missing. Ask again to get it.)"]
       : [];
     const memory = await this.remember(read.memory, problems);
     // Without a repository there is nothing a suggestion could start.
@@ -483,7 +486,7 @@ export class ChatService {
     this.live = { session, asked: this.log.asked };
     this.activity(null);
     if (session.sessionId !== resumeSessionId) {
-      await this.log.write([{ type: "session-started", payload: { sessionId: session.sessionId } }]);
+      await this.log.write([{ type: "session-started", payload: { sessionId: session.sessionId, role: ROLE_ID } }]);
     }
     return { session, isNew: !session.resumed };
   }
@@ -536,7 +539,9 @@ export class ChatService {
     const headings = before.flatMap((e) =>
       e.type === "agent-message" ? e.payload.memory.filter((c) => c.undo && undone.includes(c.undo.id)).map((c) => c.heading) : [],
     );
-    return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)] });
+    const unused = this.unused;
+    this.unused = [];
+    return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)], unused });
   }
 
   /** The finished threads, with all of what each said last. */

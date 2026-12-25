@@ -37,7 +37,12 @@ const base = { v: z.literal(1), ts: z.string() };
 
 /** One line of the chat's append-only log (`chat.jsonl` in the project's store). */
 export const ChatEvent = z.discriminatedUnion("type", [
-  z.object({ ...base, type: z.literal("session-started"), payload: z.object({ sessionId: z.string() }) }),
+  z.object({
+    ...base,
+    type: z.literal("session-started"),
+    /** `role` tells which instructions the session began with (see ROLE_ID). Null in logs from before it was kept. */
+    payload: z.object({ sessionId: z.string(), role: z.string().nullable().default(null) }),
+  }),
   /** The user restarted the coordinator: its next session starts from the end of this log. */
   z.object({ ...base, type: z.literal("restarted"), payload: z.object({}) }),
   z.object({ ...base, type: z.literal("user-message"), payload: z.object({ text: z.string() }) }),

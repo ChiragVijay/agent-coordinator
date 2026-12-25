@@ -19,7 +19,11 @@ type Done = Ev<"suggestion-done">["payload"];
 
 const ask = (text: string) => ({ type: "askCoordinator", text }) as const;
 
-const usageOf = (events: readonly ChatEvent[]) => events.filter((e) => e.type === "usage").at(-1)?.payload.usage ?? null;
+/** Null until the first answer, also of a new session, which starts out empty. */
+const usageOf = (events: readonly ChatEvent[]) => {
+  const e = events.findLast((x) => x.type === "usage" || x.type === "session-started" || x.type === "restarted");
+  return e?.type === "usage" ? e.payload.usage : null;
+};
 
 /** Home: the one conversation with the coordinator, which puts tasks to work and hears how they end. */
 export function ChatView() {
@@ -68,7 +72,7 @@ export function ChatView() {
           onStop={elsewhere ? undefined : () => send({ type: "stopCoordinator" })}
           blocked={!!notReady || elsewhere}
         >
-          <ContextRing usage={usageOf(events)} who="the coordinator" fresh="What matters is kept in the memory." />
+          <ContextRing usage={usageOf(events)} fresh="Your project memory stays." />
           <ModelPicker
             catalog={codex?.models}
             value={app.settings.coordinatorModel}

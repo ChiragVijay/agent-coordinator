@@ -19,7 +19,7 @@
 //   "say: X"  replies with X
 //   "fail"    retries once, then fails with the same message twice, as Codex does
 // Anything else gets a short streamed reply.
-// Only the user's own words count: the last part of the input, without the coordinator's <project> block.
+// Only the user's own words count: the last part of the input, without what the coordinator is told along with them.
 // FAKE_CODEX_SANDBOX=none makes it report a session without a sandbox.
 // FAKE_CODEX_PROVIDER=own signs out but needs no sign-in, like a local model.
 // FAKE_CODEX_LOG names a file that gets every request it is sent, one JSON line each.
@@ -272,7 +272,7 @@ rl.on("line", (line) => {
       current = turnId;
       turnParams = p;
       policy = p.approvalPolicy;
-      const text = (p.input?.at(-1)?.text ?? "").replace(/^<project>[\s\S]*<\/project>\s*/, "");
+      const text = (p.input?.at(-1)?.text ?? "").replace(/^<project>[\s\S]*<\/project>\s*/, "").replace(/^<earlier-in-this-chat>[\s\S]*<\/earlier-in-this-chat>\s*/, "");
       if (text.includes("fail fast")) {
         notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
         notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error: { message: "fast failure" }, items: [] } });

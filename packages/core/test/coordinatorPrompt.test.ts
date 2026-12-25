@@ -70,9 +70,22 @@ describe("reading a reply", () => {
     expect(r.garbled).toBe(true);
   });
 
-  it("drops a message to a thread that does not exist without a fuss", () => {
+  it("never passes over a block it cannot use", () => {
+    // How the coordinator asked for threads before they were called tasks.
+    const old = { suggest: [{ type: "start-thread", name: "A", task: "Do A" }] };
+    for (const value of [old, { do: { type: "start-task", task: "Do A" } }, []]) {
+      const r = readReply(`Two reviews.\n${block(value)}`, threads);
+      expect(r).toMatchObject({ text: "Two reviews.", suggestions: [], garbled: true, dropped: [JSON.stringify(value)] });
+    }
+    expect(readReply(block({ do: [], memory: [] }), threads).garbled).toBe(false);
+    // What is there for no reason costs nothing.
+    const extra = readReply(block({ note: "Two for now", do: [{ type: "start-task", task: "Do A" }] }), threads);
+    expect(extra).toMatchObject({ suggestions: [{ name: "Do A" }], garbled: false });
+  });
+
+  it("says so when a message goes to a thread that does not exist", () => {
     const r = readReply(block({ do: [{ type: "message-task", taskId: "gone", text: "hi" }] }), threads);
-    expect(r).toMatchObject({ suggestions: [], garbled: false });
+    expect(r).toMatchObject({ suggestions: [], garbled: true });
     expect(r.dropped).toHaveLength(1);
   });
 
@@ -154,7 +167,7 @@ describe("what agents are told", () => {
     const first = thread();
     const second = thread({ id: "docs", name: "Docs", worktreePath: null, branch: null, queued: { text: "Write", by: "coordinator", after: "fix-login" } });
     const brief = [first, second].map((t) => ({ thread: t, changes: null }));
-    const text = projectContext(brief, memory({}), { asksFirst: "setting", undone: ["Goals"] });
+    const text = projectContext(brief, memory({}), { asksFirst: "setting", undone: ["Goals"], unused: [] });
     expect(text).toContain('{"id":"docs","name":"Docs","status":"queued","waitsFor":"fix-login to be merged"}');
     expect(text).toContain("nothing starts until they click");
     expect(text).toContain("undid your last change to Goals");

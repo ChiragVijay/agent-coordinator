@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { type ChatEvent, replyParts, type Suggestion } from "../chat";
 import type { DiffStats } from "../diff";
@@ -12,6 +12,7 @@ const MEMORY_LIMIT = 16_000;
 /** The most of a finished thread's last message that the coordinator gets. */
 const REPORT_LIMIT = 6_000;
 const EARLIER_LIMIT = 8_000;
+const UNUSED_LIMIT = 2_000;
 const ARCHIVED_SHOWN = 10;
 
 /**
@@ -52,6 +53,9 @@ The block must be valid JSON. The user never sees it: each task shows as a card 
 - "memory": what the next agent should know and could not see in the code: goals, decisions and why, conventions, open questions. Save it without being asked, when the user settles something or a task finds it out; not what a task did, or anything that is only true for now. "body" replaces the whole section, so keep what still holds. Use an existing heading when one fits. Write short Markdown lists, without "##" headings. Adding a line is saved at once, also to a section the user wrote; changing or removing the user's own words waits for their OK, so call that a suggestion.
 
 When tasks that you gave work to have finished, you get a message with <finished-tasks> in place of one from the user. Read what they said, and look at their work when it matters: "folder" says where it is. Then do what comes next: write to a task whose work is not right yet, or start the next step of what the user asked for. If nothing is left to do, tell the user in a sentence or two what came of it. Never start work that the user did not ask for. You cannot merge; say when something is ready for them to review and merge.`;
+
+/** Changes whenever the text above does. A session that began with another one is not resumed. */
+export const ROLE_ID = createHash("sha256").update(ROLE).digest("hex").slice(0, 12);
 
 /** The memory's sections as Markdown, without the empty ones. Null when there is nothing to know. */
 function memoryText(memory: MemoryView, file: string): string | null {
@@ -96,13 +100,15 @@ export interface Situation {
   asksFirst: "setting" | "follow-ups" | null;
   /** Memory sections whose last change by the coordinator the user has undone. */
   undone: readonly string[];
+  /** What the coordinator asked for in its last reply that could not be used. */
+  unused: readonly string[];
 }
 
 /**
  * The state of the project, put in front of each message to the coordinator. One JSON object a
  * line: compact, and nothing in a thread's name or words can pass for a line of its own.
  */
-export function projectContext(threads: readonly ThreadBrief[] | null, memory: MemoryView, now: Situation = { asksFirst: null, undone: [] }): string {
+export function projectContext(threads: readonly ThreadBrief[] | null, memory: MemoryView, now: Situation = { asksFirst: null, undone: [], unused: [] }): string {
   const lines: string[] = [];
   if (!threads) lines.push("This folder is not a git repository, so it cannot have tasks. Do not start any.");
   else {
@@ -117,6 +123,7 @@ export function projectContext(threads: readonly ThreadBrief[] | null, memory: M
   const waiting = memory.proposals.map((p) => p.heading);
   if (waiting.length) lines.push(`Your changes to these memory sections still wait for the user's OK: ${waiting.join(", ")}.`);
   if (now.undone.length) lines.push(`The user undid your last change to ${now.undone.join(", ")} in the memory. Do not make it again.`);
+  if (now.unused.length) lines.push(`These parts of your last block could not be used, and nothing came of it: ${now.unused.join(" ").slice(0, UNUSED_LIMIT)}`);
   if (now.asksFirst === "setting") {
     lines.push("The user wants to be asked first: each task and message in your block shows as a card with a button, and nothing starts until they click. Say what you suggest, not that it has started.");
   } else if (now.asksFirst) {
@@ -196,7 +203,24 @@ const MemoryEdit = z
   })
   .transform((m) => ({ ...m, body: keepsShape(m) ? m.body : m.body.replace(/^##(?=\s)/gm, "###") }))
   .refine(keepsShape);
-const Block = z.object({ do: z.array(z.unknown()).catch([]), memory: z.array(z.unknown()).catch([]) });
+
+/** The two lists of a block. Anything else in it that could be a request goes to `drop`, so none is passed over in silence. */
+function readBlock(json: string, drop: (entry: string) => void): { do: unknown[]; memory: unknown[] } {
+  const block = { do: [] as unknown[], memory: [] as unknown[] };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {}
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    drop(json);
+    return block;
+  }
+  for (const [key, value] of Object.entries(parsed)) {
+    if ((key === "do" || key === "memory") && Array.isArray(value)) block[key] = value;
+    else if (value && typeof value === "object") drop(JSON.stringify({ [key]: value }));
+  }
+  return block;
+}
 
 /**
  * True when a section reads back from memory.md as it was written. A body with its own `## `
@@ -216,7 +240,7 @@ export interface ReadReply {
   memory: z.infer<typeof MemoryEdit>[];
   /** What could not be used, as the agent wrote it, for the output channel. */
   dropped: string[];
-  /** Part of the block made no sense, so the reply may speak of something that is not there. */
+  /** Part of the block could not be used, so the reply may speak of something that is not there. */
   garbled: boolean;
 }
 
@@ -232,13 +256,7 @@ export function readReply(reply: string, threadIds: ReadonlySet<string>): ReadRe
     out.garbled = true;
   };
   for (const json of open === null ? blocks : [...blocks, open]) {
-    let block: z.infer<typeof Block>;
-    try {
-      block = Block.parse(JSON.parse(json));
-    } catch {
-      drop(json);
-      continue;
-    }
+    const block = readBlock(json, drop);
     const named = new Map<string, string>();
     for (const raw of block.do) {
       const s = z.discriminatedUnion("type", [StartTask, MessageTask]).safeParse(raw);
@@ -252,7 +270,7 @@ export function readReply(reply: string, threadIds: ReadonlySet<string>): ReadRe
       } else if (s.success && s.data.type === "message-task") {
         const { taskId, text } = s.data;
         if (threadIds.has(taskId)) out.suggestions.push({ type: "message-thread", id, threadId: taskId, text });
-        else out.dropped.push(JSON.stringify(raw));
+        else drop(JSON.stringify(raw));
       } else drop(JSON.stringify(raw));
     }
     for (const raw of block.memory) {

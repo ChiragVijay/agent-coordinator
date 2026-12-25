@@ -1,4 +1,5 @@
 import { type ChatEvent, startsTurn, type Suggestion } from "../chat";
+import { ROLE_ID } from "./coordinatorPrompt";
 import { KeyedQueue } from "./fsutil";
 import type { Store } from "./store";
 
@@ -56,10 +57,14 @@ export class ChatLog {
     return !!last && startsTurn(last);
   }
 
-  /** The agent's own id for this conversation, to resume it by. */
+  /**
+   * The agent's own id for this conversation, to resume it by. Null after an update that changed
+   * the coordinator's instructions: an agent keeps the ones its session began with, so a resumed
+   * one would go on answering in a way this version may not read.
+   */
   get sessionId(): string | null {
     const e = this.events.findLast((x) => x.type === "session-started" || x.type === "restarted");
-    return e?.type === "session-started" ? e.payload.sessionId : null;
+    return e?.type === "session-started" && e.payload.role === ROLE_ID ? e.payload.sessionId : null;
   }
 
   /** How many turns there have been. */
