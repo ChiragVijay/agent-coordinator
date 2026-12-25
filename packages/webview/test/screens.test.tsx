@@ -2,7 +2,7 @@
  * Renders every screen and state the dev host can show. A thrown error, a React warning or any
  * other console error fails the test, so a page that would come up blank never ships.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MergeFailure } from "@agent-coordinator/core";
 import { useStore } from "../src/store";
 import { click, close, control, nameOf, open, pass, press, problems, reopen, text, type } from "./app";
@@ -424,6 +424,67 @@ describe("a merge that failed", () => {
     await click("Ask Codex to fix it");
     expect(box().length).toBeLessThan(10_200);
     expect(box()).toMatch(/The output:\n\n…\na line of output\n[^]*\n2000 problems$/);
+    check();
+  });
+});
+
+describe("a page that is there before it has the keyboard", () => {
+  /** VS Code runs a command that opens a page, and gives this window the focus after that. */
+  const away = () => vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const arrive = async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    window.dispatchEvent(new Event("focus"));
+    await pass(20);
+  };
+  const newThread = async () => {
+    useStore.getState().onHost({ type: "navigate", view: "new-thread" });
+    await pass(50);
+  };
+
+  it.each(["", "?view=threads", "?view=new-thread", "?thread=memory-page-ui&review=1"])("puts it in the task box once the window gets it, from %s", async (from) => {
+    away();
+    await open(from);
+    await newThread();
+    expect(document.activeElement).toBe(document.body);
+    await arrive();
+    expect(document.activeElement).toBe(control("What should Codex do?"));
+    check();
+  });
+
+  it("leaves it where the user is already, and asks only once", async () => {
+    away();
+    await open("?view=new-thread");
+    control("Name").focus();
+    await arrive();
+    expect(document.activeElement).toBe(control("Name"));
+    (document.activeElement as HTMLElement).blur();
+    window.dispatchEvent(new Event("focus"));
+    expect(document.activeElement).toBe(document.body);
+    check();
+  });
+
+  it("does the same for the chat, an approval and what came of a merge", async () => {
+    away();
+    await open("");
+    await arrive();
+    expect(document.activeElement).toBe(control("Message the coordinator"));
+    await close();
+    away();
+    await open("?thread=worktree-manager");
+    await arrive();
+    expect(nameOf(document.activeElement!)).toBe("Approval needed");
+    await close();
+    // The user types in the editor while the hook runs, and is not taken away from there.
+    await open("?thread=memory-page-ui&review=1&merge=refused");
+    await click("Merge…");
+    await pass(500);
+    await click("Merge and clean up");
+    away();
+    await pass(900);
+    expect(text()).toContain("Nothing was merged.");
+    expect(document.activeElement).toBe(document.body);
+    await arrive();
+    expect(document.activeElement!.textContent).toContain("Nothing was merged.");
     check();
   });
 });

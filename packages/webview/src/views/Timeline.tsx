@@ -4,6 +4,7 @@ import { Ago } from "../components/Ago";
 import { UserMessage } from "../components/Clamp";
 import { unwrapped } from "../components/command";
 import { focusComposer } from "../components/Composer";
+import { placeFocus } from "../components/focus";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
 import { Activity, Problem } from "../components/notices";
@@ -236,10 +237,7 @@ function ApprovalCard({
   const card = useRef<HTMLElement>(null);
   // Brings the keyboard to the card, unless it is in use: a keystroke meant for a message must
   // not answer. It goes to the card and not to Allow, so a stray space or Enter runs nothing.
-  useEffect(() => {
-    const active = document.activeElement;
-    if (document.hasFocus() && (!active || active === document.body || active.matches("main"))) card.current?.focus();
-  }, []);
+  useEffect(() => placeFocus(() => card.current), []);
   const { kind, title, reason } = e.payload;
   const command = kind === "command";
   const [ask, input] = command ? ["run this command", title] : split(title, kind === "other");

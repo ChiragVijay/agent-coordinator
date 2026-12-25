@@ -1,6 +1,7 @@
 import { Component, type ReactNode, useEffect, useRef } from "react";
 import { ErrorBar } from "./components/ErrorBar";
 import { focusComposer } from "./components/Composer";
+import { placeFocus } from "./components/focus";
 import { Icon } from "./components/Icon";
 import { send } from "./host";
 import type { Screen } from "./screen";
@@ -30,13 +31,11 @@ export function App() {
   const key = "id" in screen ? `${screen.at} ${screen.id}` : screen.at;
 
   // The control that opened this screen is often gone with the last one, and the keyboard with
-  // it. Go to where the new screen starts, unless the user is somewhere else already.
+  // it. Go to where the new screen starts, also when the screen that was asked for is this one.
   useEffect(() => {
-    const active = document.activeElement;
-    const free = !active || active === document.body || active === main.current;
-    if (!ready || !free || !document.hasFocus()) return;
-    (main.current?.querySelector<HTMLElement>("[data-autofocus]") ?? main.current)?.focus();
-  }, [key, ready]);
+    if (!ready) return;
+    return placeFocus(() => main.current?.querySelector<HTMLElement>("[data-autofocus]") ?? main.current);
+  }, [screen, ready]);
 
   return (
     <div className="ac">
