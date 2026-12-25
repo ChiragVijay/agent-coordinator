@@ -240,7 +240,7 @@ export const useStore = create<UiStore>((set, get) => ({
           // They have moved on while it was being created: do not pull them back.
           if (s.screen.at !== "new-thread") return;
         }
-        s.go({ at: "thread", id: msg.id });
+        s.go({ at: msg.review ? "review" : "thread", id: msg.id });
         return;
       }
       case "navigate":

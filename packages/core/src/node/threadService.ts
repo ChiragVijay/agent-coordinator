@@ -404,7 +404,7 @@ export class ThreadService {
       const refused = async (message: string, output: string, conflicts: string[] = []) =>
         (await this.git.knowsUser(this.repoRoot))
           ? fail(message, conflicts, output)
-          : fail("Git needs your name and email to commit. Set user.name and user.email with git config, then merge again.");
+          : fail("Git needs your name and email. Set user.name and user.email with git config, then merge again.");
       const pre = await this.preflight(id);
       if (pre.blocking) return fail(pre.blocking.detail ?? pre.blocking.label);
       const into = pre.target as string; // Set whenever nothing blocks: a missing target fails a check.

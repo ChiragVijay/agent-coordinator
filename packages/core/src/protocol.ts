@@ -130,7 +130,8 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("busy"), busy: z.boolean(), label: z.string().optional() }),
   z.object({ type: z.literal("error"), message: z.string() }),
   z.object({ type: z.literal("navigate"), view: z.enum(["chat", "threads", "memory", "new-thread"]) }),
-  z.object({ type: z.literal("openThread"), id: z.string() }),
+  /** `review` opens its changes, which also say why a merge failed. */
+  z.object({ type: z.literal("openThread"), id: z.string(), review: z.boolean().optional() }),
   /** New events for a thread whose log the webview already has. */
   z.object({ type: z.literal("appendEvents"), threadId: z.string(), events: z.array(ThreadEvent) }),
   /** Agent text as it streams; replaced by the stored message when the item completes. */

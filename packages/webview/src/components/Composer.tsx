@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { WebviewMessage } from "@agent-coordinator/core";
 import { useStore } from "../store";
+import { enter } from "./focus";
 import { Icon } from "./Icon";
 
 /** The longest message the host accepts. */
@@ -8,7 +9,7 @@ export const MAX_MESSAGE = 100_000;
 
 /** For a control that disappears when pressed: the keyboard moves on to the page's message box. */
 export function focusComposer(): void {
-  document.querySelector<HTMLElement>(".composer textarea")?.focus();
+  enter(document.querySelector<HTMLElement>(".composer textarea"));
 }
 
 /**

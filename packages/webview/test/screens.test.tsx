@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MergeFailure } from "@agent-coordinator/core";
-import { useStore } from "../src/store";
+import { CHAT_BOX, TASK_BOX, threadBox, useStore } from "../src/store";
 import { click, close, control, nameOf, open, pass, press, problems, reopen, text, type } from "./app";
 
 afterEach(close);
@@ -380,7 +380,11 @@ describe("a merge that failed", () => {
 
     await click("Ask Codex to fix it");
     expect(box()).toBe(`This branch could not be merged into main. The thread's changes could not be committed. Fix what caused it. The output:\n\n${output}`);
-    expect(document.activeElement).toBe(control("Message Codex"));
+    const message = control("Message Codex") as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(message);
+    expect(message.selectionStart).toBe(message.value.length);
+    // Sending it is the next step now.
+    expect(control("See why").className).toContain("btn-secondary");
     // Asking twice does not say it twice.
     const asked = box();
     await click("See why");
@@ -416,7 +420,8 @@ describe("a merge that failed", () => {
   it("asks Codex only for what it can fix, and with the end of a very long output", async () => {
     await open("?thread=memory-page-ui&review=1");
     await fail({ message: "main has changes that are not committed. Commit or stash them first." });
-    expect(card()!.textContent).toContain("Nothing was merged.");
+    expect(card()!.querySelector("strong")!.textContent).toBe("main has changes that are not committed.");
+    expect(card()!.textContent).toContain("Nothing was merged. main is as it was.Commit or stash them first.");
     expect(controls()).not.toContain("Ask Codex to fix it");
     await fail({ message: "Merge stopped: 2 conflicts with main.", conflicts: ["a.ts", "b.ts"] });
     expect(controls()).toContain("Ask Codex to fix it");
@@ -460,6 +465,33 @@ describe("a page that is there before it has the keyboard", () => {
     expect(focus).not.toHaveBeenCalled();
     await newThread();
     expect(focus).toHaveBeenCalledTimes(1);
+    check();
+  });
+
+  it.each([
+    ["", { type: "navigate", view: "chat" }, "Message the coordinator"],
+    ["?view=threads", { type: "navigate", view: "new-thread" }, "What should Codex do?"],
+    ["?view=threads", { type: "openThread", id: "memory-page-ui" }, "Message Codex"],
+  ] as const)("goes on where a half-written message ends, from %s with %o", async (from, message, name) => {
+    for (const late of [false, true]) {
+      if (late) away();
+      await open(from);
+      for (const box of [CHAT_BOX, TASK_BOX, threadBox("memory-page-ui")]) useStore.getState().setDraft(box, "Also check the docs");
+      useStore.getState().onHost(message);
+      await pass(50);
+      if (late) await arrive();
+      const box = control(name) as HTMLTextAreaElement;
+      expect(document.activeElement).toBe(box);
+      expect([box.selectionStart, box.selectionEnd]).toEqual([19, 19]);
+      check();
+    }
+  });
+
+  it("opens the reason when a failed merge is opened from its notification", async () => {
+    await open("?view=threads&merge=failed");
+    useStore.getState().onHost({ type: "openThread", id: "memory-page-ui", review: true });
+    await pass(50);
+    expect(document.body.textContent).toContain("Nothing was merged. main is as it was.");
     check();
   });
 

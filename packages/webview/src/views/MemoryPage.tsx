@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { diffLines, duplicateHeadings, type MemoryProposal, type MemorySectionView } from "@agent-coordinator/core";
 import { Ago } from "../components/Ago";
 import { DiffLine } from "../components/DiffLine";
+import { enter } from "../components/focus";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
 import { NoRepo } from "../components/notices";
@@ -79,8 +80,7 @@ export function MemoryPage({ show }: { show: string | undefined }) {
 /** Into a box where its text ends, which is where one goes on writing, with the buttons under it in sight. */
 function toEndOf(box: HTMLTextAreaElement): void {
   // Scrolled by hand below: the browser would also move the frames VS Code puts around this page.
-  box.focus({ preventScroll: true });
-  box.setSelectionRange(box.value.length, box.value.length);
+  enter(box, { preventScroll: true });
   box.scrollTop = box.scrollHeight;
   const page = box.closest(".memory")!;
   page.scrollTop += Math.max(0, box.form!.getBoundingClientRect().bottom + 12 - page.getBoundingClientRect().bottom);

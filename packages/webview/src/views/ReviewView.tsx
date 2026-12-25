@@ -434,10 +434,13 @@ function Merged({ thread: t, children }: { thread: Thread; children: ReactNode }
 
 function MergeFailed({ thread: t, failure: f }: { thread: Thread; failure: MergeFailure }) {
   const card = useOutcome();
+  // What went wrong, and then what to do about it, when that is for the user to do.
+  const [, title = f.message, advice] = /^(.+?\.)\s+([A-Z].*)$/s.exec(f.message) ?? [];
   return (
     <div className="pad" role="alert">
-      <Problem title={f.message} ref={card}>
+      <Problem title={title} ref={card}>
         <p>Nothing was merged. {t.baseBranch} is as it was.</p>
+        {advice && <p>{advice}</p>}
         {f.output && <code className="well">{f.output}</code>}
         {f.conflicts.length > 0 && (
           <>

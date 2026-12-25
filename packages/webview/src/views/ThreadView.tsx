@@ -122,6 +122,8 @@ function Footer({
   const restorable = !t.discarded && t.branch !== null;
   // The page with the changes says what stood in the way, and what to do about it.
   const failed = want === "Merge failed";
+  // With a message in the box, sending it comes next.
+  const writing = useStore((s) => !!s.drafts[threadBox(t.id)]?.trim());
 
   return (
     <footer className="foot">
@@ -141,7 +143,7 @@ function Footer({
           )}
           <button
             type="button"
-            className={failed || want === "Ready to review" ? "btn" : "btn btn-secondary"}
+            className={(failed || want === "Ready to review") && !writing ? "btn" : "btn btn-secondary"}
             onClick={() => go({ ...screen, at: "review" })}
           >
             {failed ? "See why" : t.merged || t.status === "archived" || working ? "See changes" : "Review and merge"}

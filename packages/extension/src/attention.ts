@@ -43,7 +43,7 @@ export class Attention implements vscode.Disposable {
 
   mergeFailed(threadId: string): void {
     const t = this.find(threadId);
-    if (t) this.soon(threadId, () => this.show(`${plain(t.name)} could not be merged.`, true, { type: "openThread", id: threadId }));
+    if (t) this.soon(threadId, () => this.show(`${plain(t.name)} could not be merged.`, true, { type: "openThread", id: threadId, review: true }));
   }
 
   private soon(key: string, tell: () => Promise<void> | void): void {
