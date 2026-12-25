@@ -16,6 +16,7 @@ const thread: Thread = {
   usage: null,
   pendingApprovals: [],
   note: null,
+  model: null,
   merged: null,
   createdAt: "0",
   updatedAt: "0",

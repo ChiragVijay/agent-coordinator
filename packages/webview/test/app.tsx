@@ -83,7 +83,7 @@ export function nameOf(el: Element): string {
 }
 
 export function control(name: string | RegExp): HTMLElement {
-  const all = [...document.querySelectorAll<HTMLElement>("button, input, textarea, summary")];
+  const all = [...document.querySelectorAll<HTMLElement>("button, input, textarea, select, summary")];
   // The sheet makes the page behind it unreachable, and is looked at first.
   const found = all.toReversed().find((el) => (typeof name === "string" ? nameOf(el) === name : name.test(nameOf(el))));
   if (!found) throw new Error(`No control called ${name}. There are: ${all.map(nameOf).join(" | ")}`);
@@ -102,7 +102,7 @@ export async function type(name: string | RegExp, value: string): Promise<void> 
   const el = control(name) as HTMLTextAreaElement;
   // React listens for changes through the element's own setter.
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
-  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event(el.matches("select") ? "change" : "input", { bubbles: true }));
   await pass(20);
 }
 

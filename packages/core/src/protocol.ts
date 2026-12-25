@@ -2,6 +2,7 @@
  * The postMessage protocol between the extension host and the webview. Both sides parse
  * every incoming message with these schemas, so drift between the two builds fails loudly.
  */
+import { ModelCatalog, ModelChoice, NO_CHOICE } from "./models";
 import { z } from "zod";
 import { ChatEvent, ChatState } from "./chat";
 import { DiffStats, ThreadDiff } from "./diff";
@@ -32,6 +33,8 @@ export const AgentStatus = z.object({
   fix: z.string().nullable(),
   /** One plain line on the state, for when it is not ready. */
   message: z.string().nullable(),
+  /** What there is to choose from; null when the agent did not say. */
+  models: ModelCatalog.nullable().default(null),
 });
 export type AgentStatus = z.infer<typeof AgentStatus>;
 
@@ -114,6 +117,8 @@ export const AppState = z.object({
   stats: z.record(z.string(), DiffStats),
   worktreeUsage: WorktreeUsage.nullable(),
   worktreeSettings: WorktreeSettings,
+  /** The models set for the coordinator, and for threads that have none of their own. */
+  models: z.object({ coordinator: ModelChoice, threads: ModelChoice }).default({ coordinator: NO_CHOICE, threads: NO_CHOICE }),
   /** Threads whose turn another VS Code window on the same repository is running now. */
   elsewhere: z.array(z.string()).default([]),
   chat: ChatState.default({ running: false, elsewhere: false, previous: false }),
@@ -165,7 +170,18 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready") }),
   z.object({ type: z.literal("refresh") }),
   /** Starts a thread. With a `task`, it is the agent's first message and names the thread unless `name` does. */
-  z.object({ type: z.literal("createThread"), agent: AgentId, name: name.optional(), task: message.optional() }),
+  z.object({
+    type: z.literal("createThread"),
+    agent: AgentId,
+    name: name.optional(),
+    task: message.optional(),
+    model: ModelChoice.nullable().optional(),
+  }),
+  /** From its next message on. Null goes back to the settings. */
+  z.object({ type: z.literal("setThreadModel"), id, model: ModelChoice.nullable() }),
+  /** Saved in the settings, so it holds for every project. */
+  z.object({ type: z.literal("setCoordinatorModel"), model: ModelChoice }),
+  z.object({ type: z.literal("openModelSettings") }),
   z.object({ type: z.literal("renameThread"), id, name }),
   z.object({ type: z.literal("archiveThread"), id }),
   z.object({ type: z.literal("restoreThread"), id }),

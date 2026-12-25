@@ -11,6 +11,7 @@ import {
   type HostMessage,
   type MemoryView,
   type MergeFailure,
+  type ModelChoice,
   nameFromTask,
   type RepoState,
   type StorageMode,
@@ -137,11 +138,12 @@ export class Controller implements vscode.Disposable {
     const version = String((context.extension.packageJSON as { version?: unknown }).version ?? "0.0.0");
     this.codex = new CodexAdapter({
       override: () => vscode.workspace.getConfiguration("agentCoordinator").get<string>("codex.path")?.trim() || null,
+      cwd: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
       clientVersion: version,
       log: (line) => log.info(line),
     });
     this.coordinator = new Coordinator({
-      agent: { id: this.codex.id, detect: () => this.codexNow(), start: (options) => this.codex.start(options) },
+      agent: { id: this.codex.id, detect: () => this.codexNow(), start: (options) => this.codex.start({ ...options, model: () => modelSetting("coordinator") }) },
       window: this.windowId,
       post: (m) => this.post(m),
       stateChanged: () => this.schedulePush(),
@@ -159,7 +161,7 @@ export class Controller implements vscode.Disposable {
           void this.reload();
         } else if (e.affectsConfiguration("agentCoordinator.codex.path")) {
           void this.rescanAgents();
-        } else if (e.affectsConfiguration("agentCoordinator.worktrees")) {
+        } else if (["worktrees", "coordinator", "threads"].some((s) => e.affectsConfiguration(`agentCoordinator.${s}`))) {
           this.schedulePush();
         }
       }),
@@ -291,6 +293,7 @@ export class Controller implements vscode.Disposable {
         delta: (threadId, itemId, text) => this.live.delta(threadId, itemId, text),
         activity: (threadId, text) => this.live.activity(threadId, text),
         failed: (_id, err) => this.notifyError(err),
+        defaultModel: () => modelSetting("threads"),
       });
       // Background work: none of it holds up the first render.
       const all = threads.list().map((t) => t.id);
@@ -548,6 +551,7 @@ export class Controller implements vscode.Disposable {
       agents: this.agents,
       agentsScannedAt: this.agentsScannedAt,
       worktreeSettings: this.worktrees.settings(),
+      models: { coordinator: modelSetting("coordinator"), threads: modelSetting("threads") },
     };
     if (!ws) {
       return {
@@ -619,6 +623,10 @@ export class Controller implements vscode.Disposable {
         return this.switchStorage();
       case "openWorktreeSettings":
         return openSetting("agentCoordinator.worktrees");
+      case "openModelSettings":
+        return openSetting("agentCoordinator.threads");
+      case "setCoordinatorModel":
+        return saveModelSetting("coordinator", msg.model);
       case "openLogs":
         return this.log.show(true);
       case "rescanAgents":
@@ -649,6 +657,9 @@ export class Controller implements vscode.Disposable {
         return this.postEvents(requireThreads(ws), msg.id);
       case "openWorktree":
         return this.openWorktree(requireThreads(ws).get(msg.id), msg.newWindow);
+      case "setThreadModel":
+        await requireThreads(ws).setModel(msg.id, msg.model);
+        return this.pushState();
       case "sendMessage":
         return this.agentRunner().send(msg.id, msg.text);
       case "interruptTurn":
@@ -952,6 +963,28 @@ function settings(folder: vscode.WorkspaceFolder): vscode.WorkspaceConfiguration
   return vscode.workspace.getConfiguration("agentCoordinator", folder.uri);
 }
 
+type ModelSetting = "coordinator" | "threads";
+
+const modelSettings = () => vscode.workspace.getConfiguration("agentCoordinator", vscode.workspace.workspaceFolders?.[0]?.uri);
+
+function modelSetting(who: ModelSetting): ModelChoice {
+  const read = (key: string) => modelSettings().get<string>(`${who}.${key}`)?.trim() || null;
+  return { model: read("model"), effort: read("reasoning") };
+}
+
+/** Saves for every project, unless this one has a value of its own: then that is the one that counts. */
+async function saveModelSetting(who: ModelSetting, choice: ModelChoice): Promise<void> {
+  for (const [key, value] of [["model", choice.model], ["reasoning", choice.effort]] as const) {
+    const id = `${who}.${key}`;
+    const config = modelSettings();
+    if ((config.get<string>(id)?.trim() || null) === value) continue;
+    const at = config.inspect<string>(id);
+    if (at?.workspaceFolderValue !== undefined) await config.update(id, value ?? "", vscode.ConfigurationTarget.WorkspaceFolder);
+    else if (at?.workspaceValue !== undefined) await config.update(id, value ?? "", vscode.ConfigurationTarget.Workspace);
+    else await config.update(id, value ?? undefined, vscode.ConfigurationTarget.Global);
+  }
+}
+
 /** The part of VS Code's built-in Git extension API used here. */
 interface GitRepository {
   state: { HEAD: { name?: string; commit?: string } | undefined; onDidChange: vscode.Event<void> };
@@ -986,7 +1019,7 @@ function requireThreads(ws: Workspace): ThreadService {
 function applyThreadAction(threads: ThreadService, msg: ThreadAction): Promise<Thread> {
   switch (msg.type) {
     case "createThread":
-      return threads.create({ name: msg.name ?? nameFromTask(msg.task ?? ""), agent: msg.agent });
+      return threads.create({ name: msg.name ?? nameFromTask(msg.task ?? ""), agent: msg.agent, model: msg.model });
     case "renameThread":
       return threads.rename(msg.id, msg.name);
     case "archiveThread":

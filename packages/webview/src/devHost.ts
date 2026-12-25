@@ -270,11 +270,17 @@ export function installDevHost(search = location.search): void {
         if (is("create", "refused")) fail(REFUSED);
         else {
           const id = create(name);
+          if (msg.model) record(id, { type: "model-changed", payload: { model: msg.model } });
           post({ type: "openThread", id });
           if (msg.task) void work(id, msg.task);
         }
         return post({ type: "busy", busy: false });
       }
+      case "setThreadModel":
+        return record(msg.id, { type: "model-changed", payload: { model: msg.model } });
+      case "setCoordinatorModel":
+        state.models.coordinator = msg.model;
+        return push();
       case "renameThread":
         return record(msg.id, { type: "thread-renamed", payload: { name: msg.name } });
       case "archiveThread":
@@ -420,6 +426,7 @@ export function installDevHost(search = location.search): void {
       case "openDiff":
       case "openMemoryFile":
       case "openWorktreeSettings":
+      case "openModelSettings":
       case "openLogs":
       case "switchStorage":
         console.info("Dev preview: VS Code would answer", msg);
@@ -456,6 +463,14 @@ const CODEX: AppState["agents"][number] = {
   account: "ChatGPT",
   fix: null,
   message: null,
+  models: {
+    models: [
+      { id: "gpt-6.3-astra", name: "GPT-6.3-Astra", description: "Our most capable and intuitive model.", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "low" },
+      { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "low" },
+      { id: "gpt-6-luna", name: "GPT-6-Luna", description: "Fast and affordable model for easier tasks.", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+    ],
+    default: { model: "gpt-6.3-astra", effort: null },
+  },
 };
 
 const CONFLICT: MergeFailure = { ok: false, message: "Merge stopped: 1 conflict with main.", output: null, conflicts: ["packages/core/src/node/store.ts"] };
@@ -478,10 +493,10 @@ type Is = (key: string, value: string) => boolean;
 function agents(is: Is): AppState["agents"] {
   if (is("codex", "scanning")) return [];
   if (is("codex", "missing")) {
-    return [{ ...CODEX, state: "not-found", path: null, version: null, account: null, fix: "npm install -g @openai/codex", message: "Codex isn't installed, or isn't on your PATH." }];
+    return [{ ...CODEX, state: "not-found", path: null, version: null, account: null, models: null, fix: "npm install -g @openai/codex", message: "Codex isn't installed, or isn't on your PATH." }];
   }
   if (is("codex", "signed-out")) return [{ ...CODEX, state: "signed-out", account: null, fix: "codex login", message: "Codex isn't signed in." }];
-  if (is("codex", "broken")) return [{ ...CODEX, state: "error", account: null, message: "Codex didn't start: node: bad option: --experimental-strip" }];
+  if (is("codex", "broken")) return [{ ...CODEX, state: "error", account: null, models: null, message: "Codex didn't start: node: bad option: --experimental-strip" }];
   return [CODEX];
 }
 
@@ -515,6 +530,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
     worktreeUsage: repo
       ? { count, bytes: Object.values(perThread).reduce((a, b) => a + b, 0), perThread, maxCount: 8, maxBytes: 5 * 1024 ** 3, measuredAt: min(5) }
       : null,
+    models: { coordinator: { model: null, effort: "high" }, threads: { model: null, effort: null } },
     worktreeSettings: { cleanup: "onMerge", idleDays: 7, deleteMergedBranches: true },
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
     chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere"), previous: false },
@@ -560,6 +576,7 @@ function created(id: string, name: string, ago: number): ThreadEvent {
     usage: null,
     pendingApprovals: [],
     note: null,
+    model: null,
     merged: null,
     createdAt: ts,
     updatedAt: ts,

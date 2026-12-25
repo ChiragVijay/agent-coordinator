@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { AgentStatus } from "@agent-coordinator/core";
+import type { AgentStatus, ModelCatalog } from "@agent-coordinator/core";
 import {
   type CommandSpec,
   commandSpec,
@@ -11,6 +11,7 @@ import {
   type RunResult,
   spawnCommand,
 } from "./command";
+import { readModels } from "./models";
 import { JsonRpcConnection } from "./rpc";
 import { CLIENT_NAME } from "./session";
 
@@ -20,6 +21,8 @@ export const LOGIN_COMMAND = "codex login";
 export interface DetectOptions {
   /** A path set in the settings; used instead of searching PATH. */
   override: string | null;
+  /** The open folder, which can have Codex settings of its own. */
+  cwd?: string | undefined;
   host?: Platform;
   run?: (spec: CommandSpec, timeoutMs: number) => Promise<RunResult>;
 }
@@ -42,6 +45,7 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
     account: null,
     fix: null,
     message: null,
+    models: null,
   };
   const file = await resolveCodex(opts.override, host);
   if (!file) {
@@ -64,9 +68,11 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
   }
   try {
     const login = await run(commandSpec(file, ["login", "status"], host), 15_000);
+    const server = await askServer(commandSpec(file, ["app-server"], host), opts.cwd ?? homedir());
+    status.models = server.models;
     if (/not logged in/i.test(login.output)) {
       // A model provider of the user's own (a local model, a company gateway) needs no sign-in.
-      if (!(await needsSignIn(commandSpec(file, ["app-server"], host)))) return status;
+      if (!server.needsSignIn) return status;
       return { ...status, state: "signed-out", fix: LOGIN_COMMAND, message: "Codex isn't signed in." };
     }
     // Anything else is Codex's own problem, such as a mistake in its config.toml; its last line says what.
@@ -78,21 +84,25 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
   return status;
 }
 
-/** Whether the model provider Codex is set to use needs its sign-in; `codex login status` does not look at that. */
-async function needsSignIn(spec: CommandSpec): Promise<boolean> {
-  const child = spawnCommand(spec, homedir());
+/**
+ * Asks Codex itself what `codex login status` does not say: whether the model provider it is set
+ * to use needs its sign-in, and which models there are.
+ */
+async function askServer(spec: CommandSpec, cwd: string): Promise<{ needsSignIn: boolean; models: ModelCatalog | null }> {
+  const unknown = { needsSignIn: true, models: null };
+  const child = spawnCommand(spec, cwd);
   child.once("error", () => undefined);
-  if (!child.stdout || !child.stdin) return true;
+  if (!child.stdout || !child.stdin) return unknown;
   const rpc = new JsonRpcConnection(child.stdout, child.stdin);
   child.once("exit", () => rpc.close(new Error("Codex exited.")));
   child.stderr?.resume();
   try {
     await rpc.request("initialize", { clientInfo: { name: CLIENT_NAME, title: null, version: "0.0.0" }, capabilities: null }, 15_000);
     rpc.notify("initialized");
-    const account = await rpc.request<{ requiresOpenaiAuth?: unknown }>("account/read", {}, 15_000);
-    return account.requiresOpenaiAuth !== false;
+    const [account, models] = await Promise.all([rpc.request<{ requiresOpenaiAuth?: unknown }>("account/read", {}, 15_000), readModels(rpc, cwd)]);
+    return { needsSignIn: account.requiresOpenaiAuth !== false, models };
   } catch {
-    return true;
+    return unknown;
   } finally {
     child.stdin.end();
     killTree(child);

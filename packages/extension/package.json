@@ -170,6 +170,52 @@
           "scope": "resource",
           "markdownDescription": "Folder where each new thread gets its worktree. Leave empty for a folder next to the repository named after it, such as `../my-app.worktrees`. A relative path starts from the repository, and `~` is your home folder. Existing threads keep their worktrees where they are."
         },
+        "agentCoordinator.coordinator.model": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The model the coordinator chat uses, such as `gpt-6.3-astra`. Leave empty for Codex's own default. The menu under the chat's message box sets this too."
+        },
+        "agentCoordinator.coordinator.reasoning": {
+          "type": "string",
+          "enum": [
+            "",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+          ],
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "How hard the coordinator thinks before it answers. More is slower and uses more of your plan. Leave empty for the default. A level the model does not offer counts as empty."
+        },
+        "agentCoordinator.threads.model": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The model threads use unless you pick another one in the thread. Leave empty for Codex's own default."
+        },
+        "agentCoordinator.threads.reasoning": {
+          "type": "string",
+          "enum": [
+            "",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+          ],
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "How hard threads think, unless you pick something else in the thread. More is slower and uses more of your plan. Leave empty for the default. A level the model does not offer counts as empty."
+        },
         "agentCoordinator.codex.path": {
           "type": "string",
           "default": "",

@@ -823,6 +823,46 @@ summary {
   padding: 0;
 }
 
+.composer-bar > .grow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+
+/* The model and its reasoning: the browser's own list box, invisible over a short label */
+.picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-width: 0;
+}
+
+.pick {
+  position: relative;
+  border-radius: 4px;
+}
+
+.pick .icon {
+  flex-shrink: 0;
+  transform: rotate(90deg);
+}
+
+.pick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground, var(--fg));
+  font: inherit;
+  cursor: pointer;
+}
+
+.pick:has(select:focus-visible) {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .btn-send:disabled {
   background: none;
   border-color: transparent;

@@ -15,7 +15,7 @@ import {
 } from "../src/node/index";
 import { tempDir, tempRepo } from "./helpers";
 
-const READY: AgentStatus = { agent: "codex", state: "ready", path: "/codex", version: "1", account: null, fix: null, message: null };
+const READY: AgentStatus = { agent: "codex", state: "ready", path: "/codex", version: "1", account: null, fix: null, message: null, models: null };
 const block = (value: unknown) => `\n\n\`\`\`coordinator\n${JSON.stringify(value)}\n\`\`\``;
 
 /** A session the test plays the agent in. */

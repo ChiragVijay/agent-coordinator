@@ -35,6 +35,7 @@ const thread = (id: string): Thread => ({
   usage: null,
   pendingApprovals: [],
   note: null,
+  model: null,
   merged: null,
   createdAt: ts(0),
   updatedAt: ts(0),

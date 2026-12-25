@@ -193,6 +193,27 @@ describe("Agent Coordinator in VS Code", () => {
     assert.equal((await ac.snapshot()).mergeFailed[t.id], undefined);
   });
 
+  it("saves the coordinator's model in the settings, and a thread's with the thread", async () => {
+    const ac = await api();
+    const config = () => vscode.workspace.getConfiguration("agentCoordinator");
+    try {
+      await ac.receive({ type: "setCoordinatorModel", model: { model: "some-model", effort: "high" } });
+      assert.deepEqual([config().get("coordinator.model"), config().get("coordinator.reasoning")], ["some-model", "high"]);
+      const state = await ac.snapshot();
+      assert.deepEqual(state.models, { coordinator: { model: "some-model", effort: "high" }, threads: { model: null, effort: null } });
+
+      const mine = { model: "other-model", effort: null };
+      await ac.receive({ type: "createThread", name: "With its own model", agent: "codex", model: mine });
+      const find = async () => (await ac.snapshot()).threads.find((t) => t.name === "With its own model")!;
+      assert.deepEqual((await find()).model, mine);
+      await ac.receive({ type: "setThreadModel", id: (await find()).id, model: null });
+      assert.equal((await find()).model, null);
+    } finally {
+      await ac.receive({ type: "setCoordinatorModel", model: { model: null, effort: null } });
+    }
+    assert.equal(config().inspect("coordinator.model")?.globalValue, undefined);
+  });
+
   it("saves a memory edit to memory.md and marks it as the user's", async () => {
     const ac = await api();
     await ac.receive({ type: "saveSection", heading: "Goals", body: "- Ship the parser" });

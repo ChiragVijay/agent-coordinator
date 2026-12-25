@@ -385,6 +385,8 @@ function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null 
       return `Started from ${e.payload.baseBranch}, in its own copy of the repo.`;
     case "thread-renamed":
       return `Renamed to “${e.payload.name}”.`;
+    case "model-changed": // The menu under the message box shows it.
+      return null;
     case "status-changed":
       return { idle: "Restored.", archived: "Archived.", running: null, "awaiting-approval": null }[e.payload.status];
     case "worktree-removed": {

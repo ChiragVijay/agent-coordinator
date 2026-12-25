@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
 import { Composer } from "../components/Composer";
+import { ModelPicker } from "../components/ModelPicker";
 import { Follow } from "../components/Follow";
 import { formatBytes, formatTokens } from "../components/format";
 import { Icon } from "../components/Icon";
@@ -114,6 +115,7 @@ function Footer({
   want: Want | null;
 }) {
   const stats = useStore((s) => s.app?.stats[t.id]);
+  const models = useStore((s) => s.app?.models.threads);
   const go = useStore((s) => s.go);
   const [restoring, restore] = usePending(t.status);
   const notReady = agent && agent.state !== "ready" ? agent : null;
@@ -184,6 +186,12 @@ function Footer({
             onStop={elsewhere || !hasTurnInProgress(t) ? undefined : () => send({ type: "interruptTurn", id: t.id })}
             blocked={!!notReady || elsewhere}
           >
+            <ModelPicker
+              catalog={agent?.models}
+              under={models}
+              value={t.model}
+              onChange={(m) => send({ type: "setThreadModel", id: t.id, model: m.model || m.effort ? m : null })}
+            />
             {t.usage && <Usage thread={t} account={agent?.account ?? null} />}
           </Composer>
         </>

@@ -16,6 +16,13 @@ describe("detectCodex", () => {
       account: "ChatGPT",
       fix: null,
       message: null,
+      models: {
+        models: [
+          { id: "fake-large", name: "Fake-Large", description: "Fake-Large, for the tests", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+          { id: "fake-small", name: "Fake-Small", description: "Fake-Small, for the tests", efforts: ["low", "medium"], defaultEffort: "medium" },
+        ],
+        default: { model: "fake-large", effort: null },
+      },
     });
   });
 

@@ -10,17 +10,27 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type ModelChoice, NO_CHOICE } from "@agent-coordinator/core";
 import { CodexAdapter } from "../src/index";
 import { recorder, tempDir } from "./helpers";
 
 const CODEX = process.env.AC_CODEX;
 type Step = { text: string } | { command: string };
 
+/** The model and reasoning of every request, in order. */
+const asked: [model: string, effort: string | undefined][] = [];
+
 /** Speaks just enough of the Responses API for Codex to run the scripted steps, one per request. */
 function startModel(steps: Step[]): Promise<Server> {
   let n = 0;
   const server = createServer((req, res) => {
-    req.resume();
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      if (!body) return;
+      const sent = JSON.parse(body) as { model: string; reasoning?: { effort?: string } };
+      asked.push([sent.model, sent.reasoning?.effort]);
+    });
     if (req.method === "GET") return void res.end(JSON.stringify({ object: "list", data: [], models: [] }));
     const step = steps[n++] ?? { text: "done" };
     const item =
@@ -71,7 +81,30 @@ describe.skipIf(!CODEX)("the real Codex", { timeout: 60_000 }, () => {
   }
 
   it("is ready with a provider that needs no sign-in", async () => {
-    expect(await adapter().detect()).toMatchObject({ state: "ready", path: CODEX });
+    expect(await adapter().detect()).toMatchObject({ state: "ready", path: CODEX, models: { default: { model: "test", effort: null } } });
+  });
+
+  it("asks for the picked model and reasoning, and for the default again after that", async () => {
+    steps.push({ text: "one" }, { text: "two" }, { text: "three" });
+    const rec = recorder();
+    let model = { model: "gpt-5.5", effort: "high" } as ModelChoice;
+    const cwd = tempDir("ac-wt-");
+    const session = await adapter().start({ cwd, resumeSessionId: null, instructions: null, model: () => model, listener: rec.listener });
+    const turn = async () => {
+      rec.clear();
+      await session.send("hello");
+      expect((await rec.next("turn-complete")).payload).toMatchObject({ status: "completed" });
+      return asked.at(-1);
+    };
+    try {
+      expect(await turn()).toEqual(["gpt-5.5", "high"]);
+      model = { model: "gpt-5.5", effort: "low" };
+      expect(await turn()).toEqual(["gpt-5.5", "low"]);
+      model = NO_CHOICE;
+      expect((await turn())?.[0]).toBe("test");
+    } finally {
+      await session.dispose();
+    }
   });
 
   it("starts in the sandbox, runs a turn, and carries on or starts over", async () => {

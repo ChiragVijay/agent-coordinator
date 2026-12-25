@@ -1,4 +1,5 @@
 import { agentLabel } from "../agents";
+import { layered, type ModelChoice, NO_CHOICE } from "../models";
 import { hasTurnInProgress } from "../reduce";
 import type { AgentEvent, AgentId, ApprovalDecision, Thread, ThreadEvent } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
@@ -12,6 +13,8 @@ export interface RunnerHooks {
   activity(threadId: string, text: string | null): void;
   /** Something went wrong outside a turn (storing an event failed). */
   failed(threadId: string, err: unknown): void;
+  /** The model for threads that have none of their own. */
+  defaultModel?(): ModelChoice;
 }
 
 interface Live {
@@ -221,6 +224,7 @@ export class AgentRunner {
         cwd: thread.worktreePath,
         resumeSessionId: thread.agentSessionId,
         instructions: null,
+        model: () => layered(this.hooks.defaultModel?.() ?? NO_CHOICE, this.threads.get(id).model),
         listener: {
           event: (e: AgentEvent) => {
             if (!current()) return;

@@ -13,7 +13,7 @@ afterEach(close);
 function check() {
   expect(problems).toEqual([]);
   expect(text()).not.toContain("ran into a problem");
-  const controls = [...document.querySelectorAll("button, input, textarea, summary")];
+  const controls = [...document.querySelectorAll("button, input, textarea, select, summary")];
   expect(controls.filter((el) => !nameOf(el) && !el.getAttribute("placeholder")).map((el) => el.outerHTML)).toEqual([]);
 }
 
@@ -776,4 +776,40 @@ it("leaves out what does not matter yet", async () => {
   await open("?view=threads&threads=none");
   expect(controls()).toContain("New thread");
   check();
+});
+
+it("picks a model for the coordinator, for one thread, and for a new one", async () => {
+  const list = (name: string) => control(name) as HTMLSelectElement;
+  const shown = () => ["Model", "Reasoning"].map((l) => list(l).closest(".pick")!.querySelector(".pick-text")!.textContent);
+  await open("?chat=empty");
+  expect(shown()).toEqual(["GPT-6.3-Astra", "High"]);
+  expect([...list("Model").options].map((o) => o.text)).toEqual(["GPT-6.3-Astra (default)", "GPT-6.2-Sol", "GPT-6-Luna"]);
+  await type("Reasoning", "max");
+  expect(shown()).toEqual(["GPT-6.3-Astra", "Max"]);
+  // This one cannot think that hard, so it goes back to its own default.
+  await type("Model", "gpt-6-luna");
+  expect(shown()).toEqual(["GPT-6-Luna", "Medium"]);
+
+  await close();
+  await open("?thread=memory-page-ui");
+  expect(shown()).toEqual(["GPT-6.3-Astra", "Low"]);
+  await type("Model", "gpt-6.2-sol");
+  expect(shown()).toEqual(["GPT-6.2-Sol", "Low"]);
+  await type("Model", "");
+  expect(useStore.getState().app?.threads.find((t) => t.id === "memory-page-ui")?.model).toBeNull();
+
+  await close();
+  await open("?view=new-thread");
+  await type("Model", "gpt-6-luna");
+  await type("Reasoning", "high");
+  await type("What should Codex do?", "Add a restart test");
+  await click("Start thread");
+  await pass(900);
+  expect(text()).toContain("Add a restart test");
+  expect(shown()).toEqual(["GPT-6-Luna", "High"]);
+  expect(useStore.getState().newModel).toBeNull();
+  check();
+  await close();
+  await open("?codex=missing");
+  expect(document.querySelector("select")).toBeNull();
 });

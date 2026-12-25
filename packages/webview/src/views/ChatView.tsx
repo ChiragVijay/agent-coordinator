@@ -6,6 +6,7 @@ import { Follow } from "../components/Follow";
 import { listed } from "../components/format";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
+import { ModelPicker } from "../components/ModelPicker";
 import { Activity, AgentNotice, Announce, CommitFirst, noCommit, NoRepo, Problem } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
 import { needsYou, type Now, useNow } from "../components/threads";
@@ -60,7 +61,13 @@ export function ChatView() {
           working={running}
           onStop={elsewhere ? undefined : () => send({ type: "stopCoordinator" })}
           blocked={!!notReady || elsewhere}
-        />
+        >
+          <ModelPicker
+            catalog={codex?.models}
+            value={app.models.coordinator}
+            onChange={(model) => send({ type: "setCoordinatorModel", model })}
+          />
+        </Composer>
       </footer>
     </div>
   );
