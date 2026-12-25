@@ -210,6 +210,12 @@ it("goes back from Settings to where they were opened", () => {
   store().go({ at: "thread", id: "t1", from: "chat" });
   hear({ type: "navigate", view: "settings" }, { type: "navigate", view: "settings" });
   expect(back(store().screen)).toEqual({ at: "thread", id: "t1", from: "chat" });
+  // Going to and fro between two pages that open over others does not pile them up.
+  const settings = store().screen;
+  hear({ type: "navigate", view: "new-thread" });
+  expect(back(store().screen)).toEqual(settings);
+  hear({ type: "navigate", view: "settings" });
+  expect(store().screen).toEqual(settings);
 });
 
 it("empties the box when a message that waited is passed on, also after the page was opened again", () => {

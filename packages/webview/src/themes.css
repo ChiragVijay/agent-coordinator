@@ -1,0 +1,183 @@
+/*
+ * The sidebar's own themes. Each is twelve colors, which stand in for VS Code's, so the rest of the
+ * styles do not know about them. "auto" is not here: then VS Code's colors are used as they are.
+ * A high contrast theme in VS Code comes before any of these.
+ */
+[data-look="light"] {
+  --look-bg: #ffffff;
+  --look-raised: #f6f7f9;
+  --look-hover: #f0f2f5;
+  --look-fg: #1f2328;
+  --look-muted: #5f6873;
+  --look-accent: #0a66c2;
+  --look-on-accent: #ffffff;
+  --look-link: #0a5fb5;
+  --look-blue: #0a66c2;
+  --look-green: #1a7f37;
+  --look-red: #c9252d;
+  --look-yellow: #9a6700;
+}
+
+[data-look="paper"] {
+  --look-bg: #faf5ea;
+  --look-raised: #f3ecdc;
+  --look-hover: #efe7d5;
+  --look-fg: #3b352b;
+  --look-muted: #6f6553;
+  --look-accent: #a4501f;
+  --look-on-accent: #ffffff;
+  --look-link: #96481a;
+  --look-blue: #2b6a8f;
+  --look-green: #4f7020;
+  --look-red: #b3372a;
+  --look-yellow: #8a6100;
+}
+
+[data-look="dark"] {
+  --look-bg: #1c1c1e;
+  --look-raised: #2a2a2d;
+  --look-hover: #29292c;
+  --look-fg: #dcdce0;
+  --look-muted: #a0a0a8;
+  --look-accent: #1f6fd6;
+  --look-on-accent: #ffffff;
+  --look-link: #6cb0ff;
+  --look-blue: #5aa5f8;
+  --look-green: #63c174;
+  --look-red: #ff7b72;
+  --look-yellow: #d9a62b;
+}
+
+[data-look="midnight"] {
+  --look-bg: #0b0e17;
+  --look-raised: #161b2a;
+  --look-hover: #151a28;
+  --look-fg: #d3d9ea;
+  --look-muted: #8b94ad;
+  --look-accent: #5468e0;
+  --look-on-accent: #ffffff;
+  --look-link: #8fa2ff;
+  --look-blue: #7a95ff;
+  --look-green: #5fcf9a;
+  --look-red: #ff7d8f;
+  --look-yellow: #e5b454;
+}
+
+[data-look="nord"] {
+  --look-bg: #2e3440;
+  --look-raised: #3b4252;
+  --look-hover: #383f4d;
+  --look-fg: #e5e9f0;
+  --look-muted: #aeb8ca;
+  --look-accent: #88c0d0;
+  --look-on-accent: #2e3440;
+  --look-link: #8fccdc;
+  --look-blue: #88c0d0;
+  --look-green: #a3be8c;
+  --look-red: #ec9aa2;
+  --look-yellow: #ebcb8b;
+}
+
+[data-look="dracula"] {
+  --look-bg: #282a36;
+  --look-raised: #343746;
+  --look-hover: #323543;
+  --look-fg: #f8f8f2;
+  --look-muted: #a9b2d3;
+  --look-accent: #bd93f9;
+  --look-on-accent: #282a36;
+  --look-link: #c6a2fb;
+  --look-blue: #8be9fd;
+  --look-green: #50fa7b;
+  --look-red: #ff7b7b;
+  --look-yellow: #f1fa8c;
+}
+
+[data-look="catppuccin"] {
+  --look-bg: #1e1e2e;
+  --look-raised: #313244;
+  --look-hover: #2a2b3d;
+  --look-fg: #cdd6f4;
+  --look-muted: #a6adc8;
+  --look-accent: #cba6f7;
+  --look-on-accent: #1e1e2e;
+  --look-link: #b4befe;
+  --look-blue: #89b4fa;
+  --look-green: #a6e3a1;
+  --look-red: #f38ba8;
+  --look-yellow: #f9e2af;
+}
+
+[data-look="solarized"] {
+  --look-bg: #002b36;
+  --look-raised: #073642;
+  --look-hover: #0a3a47;
+  --look-fg: #c3cfcf;
+  --look-muted: #93a5a6;
+  --look-accent: #2aa198;
+  --look-on-accent: #00212b;
+  --look-link: #4fb8e8;
+  --look-blue: #4aa8e0;
+  --look-green: #a3b31a;
+  --look-red: #f2716b;
+  --look-yellow: #d5a021;
+}
+
+/* A sample in the menu: the page and its main color. */
+.swatch {
+  background: linear-gradient(135deg, var(--look-bg) 50%, var(--look-accent) 50%);
+}
+
+.swatch[data-look="auto"] {
+  background: linear-gradient(135deg, #fff 50%, #1f1f1f 50%);
+}
+
+body:not([data-look="auto"], .vscode-high-contrast)[data-look] {
+  --muted: var(--look-muted);
+  --vscode-button-background: var(--look-accent);
+  --vscode-button-border: transparent;
+  --vscode-button-foreground: var(--look-on-accent);
+  --vscode-button-hoverBackground: color-mix(in srgb, var(--look-accent) 88%, var(--look-fg));
+  --vscode-button-secondaryBackground: color-mix(in srgb, var(--look-fg) 11%, var(--look-bg));
+  --vscode-button-secondaryForeground: var(--look-fg);
+  --vscode-button-secondaryHoverBackground: color-mix(in srgb, var(--look-fg) 18%, var(--look-bg));
+  --vscode-charts-blue: var(--look-blue);
+  --vscode-charts-green: var(--look-green);
+  --vscode-charts-red: var(--look-red);
+  --vscode-charts-yellow: var(--look-yellow);
+  --vscode-chat-linesAddedForeground: var(--look-green);
+  --vscode-chat-linesRemovedForeground: var(--look-red);
+  --vscode-checkbox-background: var(--look-raised);
+  --vscode-descriptionForeground: var(--look-muted);
+  --vscode-diffEditor-insertedLineBackground: color-mix(in srgb, var(--look-green) 16%, transparent);
+  --vscode-diffEditor-insertedTextBackground: color-mix(in srgb, var(--look-green) 28%, transparent);
+  --vscode-diffEditor-removedLineBackground: color-mix(in srgb, var(--look-red) 16%, transparent);
+  --vscode-diffEditor-removedTextBackground: color-mix(in srgb, var(--look-red) 28%, transparent);
+  --vscode-errorForeground: var(--look-red);
+  --vscode-focusBorder: var(--look-accent);
+  --vscode-foreground: var(--look-fg);
+  --vscode-input-background: var(--look-raised);
+  --vscode-input-border: color-mix(in srgb, var(--look-fg) 18%, transparent);
+  --vscode-input-foreground: var(--look-fg);
+  --vscode-input-placeholderForeground: var(--look-muted);
+  --vscode-inputValidation-errorBackground: color-mix(in srgb, var(--look-red) 18%, var(--look-bg));
+  --vscode-inputValidation-errorBorder: var(--look-red);
+  --vscode-inputValidation-errorForeground: var(--look-fg);
+  --vscode-list-errorForeground: var(--look-red);
+  --vscode-list-hoverBackground: var(--look-hover);
+  --vscode-list-warningForeground: var(--look-yellow);
+  --vscode-menu-background: var(--look-raised);
+  --vscode-menu-border: color-mix(in srgb, var(--look-fg) 18%, transparent);
+  --vscode-menu-foreground: var(--look-fg);
+  --vscode-menu-selectionBackground: color-mix(in srgb, var(--look-fg) 12%, transparent);
+  --vscode-menu-selectionForeground: var(--look-fg);
+  --vscode-panelTitle-activeBorder: var(--look-accent);
+  --vscode-progressBar-background: var(--look-accent);
+  --vscode-scrollbarSlider-background: color-mix(in srgb, var(--look-fg) 20%, transparent);
+  --vscode-scrollbarSlider-hoverBackground: color-mix(in srgb, var(--look-fg) 30%, transparent);
+  --vscode-scrollbarSlider-activeBackground: color-mix(in srgb, var(--look-fg) 40%, transparent);
+  --vscode-sideBar-background: var(--look-bg);
+  --vscode-textLink-foreground: var(--look-link);
+  --vscode-toolbar-hoverBackground: color-mix(in srgb, var(--look-fg) 12%, transparent);
+  --vscode-widget-shadow: rgb(0 0 0 / 30%);
+}

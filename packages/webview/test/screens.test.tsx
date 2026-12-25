@@ -45,7 +45,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?view=threads&threads=elsewhere", "Running in another window"],
   ["?view=threads&repo=none", "This folder needs git"],
   ["?view=new-thread", "What should Codex do?"],
-  ["?view=new-thread", "It cannot change anything", () => click("Where it works: Automatic"), () => click(/^Read-only/)],
+  ["?view=new-thread", "It cannot change anything", () => click("Where it works: Auto"), () => click(/^Read-only/)],
   ["?view=new-thread&codex=signed-out", "codex login"],
   ["?view=new-thread&create=refused", "This repository has no commits yet", () => type("What should Codex do?", "Fix it"), () => click("Start"), () => pass(900)],
   ["?thread=worktree-manager", /wants to run this commandpnpm test.*Codex says: The tests write.*reach the network and files outside the task's folder.*this exact command until Codex restarts/],
@@ -61,7 +61,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui&codex=missing", "npm install -g @openai/codex"],
   ["?thread=routing-evals", "Started from main"],
   ["?thread=store-docs", /From the coordinatorWrite docs for the store.*Queued\. Starts when you merge Memory page UI\.Start now/],
-  ["?thread=unsafe-writes", /Read-only.*Reads your folder, and cannot change it\..*From the coordinator/],
+  ["?thread=unsafe-writes", /Read-only.*From the coordinator/],
   ["?thread=crash-on-start", "Restart Codex"],
   ["?thread=mcp-spike", "Only its history is left"],
   ["?thread=old-sketch", "Restore"],
@@ -76,7 +76,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui&review=1&merge=blocked", "Commit or stash them first", () => click("Merge…"), () => pass(500)],
   ["?thread=memory-page-ui&review=1&merge=conflict", "Ask Codex to fix it", () => click("Merge…"), () => pass(500)],
   ["?thread=memory-page-ui&review=1&merge=fails", "Merge stopped", () => click("Merge…"), () => pass(500), () => click("Merge and clean up"), () => pass(900)],
-  ["?merge=failed", /Worktree manager.*Needs approval.*Memory page UIMerge failed.*Crash on start.*Stopped/],
+  ["?merge=failed", /Worktree manager.*Needs approval.*Memory page UIMerge failed.*Crash on start.*Stopped/, () => click("2 more need you")],
   ["?view=threads&merge=failed", /Needs you.*Worktree manager.*Memory page UI18mMerge failedCrash on start.*Working/],
   ["?thread=memory-page-ui&merge=failed", "Merge failedSee why"],
   ["?thread=memory-page-ui&review=1&merge=failed", "could not be committed.Nothing was merged. main is as it was."],
@@ -129,7 +129,8 @@ describe("the whole way through", () => {
     await pass(500);
     await click("Merge and clean up");
     await pass(900);
-    expect(text()).toContain("Merged into main as 9c3f1d2. Also removed its copy, deleted the branch and archived the task.");
+    // Nothing is left to do there, so it goes back to where the task was opened, and says what happened.
+    expect(text()).toMatch(/^HomeTasksMemory.*Restart testMerged.*Merged Restart test into main as 9c3f1d2\./);
     check();
   });
 
@@ -172,8 +173,13 @@ describe("the whole way through", () => {
     await pass(50);
     expect(text()).toContain("Took back the change to Decisions");
     expect(controls()).not.toContain("Undo the change to Decisions");
+    // Opened from Home, so one step back is Home. Asking for changes still leads to the task.
     await click("Review and merge");
-    await click("Back to the task");
+    await click("Back to Home");
+    await click("Review and merge");
+    await pass(200);
+    await click("Ask for changes");
+    expect(controls()).toContain("Message Codex");
     await click("Back to Home");
     check();
   });
@@ -233,7 +239,14 @@ describe("the whole way through", () => {
     await click("Restart");
     await pass(400);
     expect(controls()).toContain("Restarted");
-    await click("Back");
+    await click("Theme: Auto");
+    await click("Nord");
+    expect(settings().theme).toBe("nord");
+    expect(document.body.dataset.look).toBe("nord");
+    await click("Theme: Nord");
+    await click(/^Auto/);
+    expect(document.body.dataset.look).toBe("auto");
+    await click("Back to Home");
     expect(text()).toContain("The coordinator was restarted");
     check();
   });
@@ -268,7 +281,7 @@ describe("the whole way through", () => {
     expect(text()).toContain("Commit message");
     await click("Merge and clean up");
     await pass(900);
-    expect(text()).toContain("Merged into main");
+    expect(text()).toContain("Merged Memory page UI into main");
     check();
   });
 
@@ -381,7 +394,9 @@ describe("a merge that takes a while", () => {
     expect(sheet()?.open).toBe(true);
     await pass(8000);
     expect(sheet()).toBeNull();
-    expect(text()).toContain("Merged into main");
+    expect(text()).toContain("Merged Memory page UI into main");
+    await click("Memory");
+    expect(text()).not.toContain("Merged Memory page UI");
     check();
   });
 
@@ -515,6 +530,7 @@ describe("a merge that failed", () => {
     await click("Back to the task");
     await click("Back to tasks");
     await click("Home");
+    await click("2 more need you");
     await click(/^Memory page UI/);
     expect(document.activeElement).toBe(card());
     check();
@@ -601,7 +617,7 @@ describe("a page that is there before it has the keyboard", () => {
   it("leaves it where the user is already, and asks only once", async () => {
     away();
     await open("?view=new-thread");
-    const place = control("Where it works: Automatic");
+    const place = control("Where it works: Auto");
     place.focus();
     await arrive();
     expect(document.activeElement).toBe(place);
@@ -760,12 +776,62 @@ describe("a repository without a commit", () => {
 
 it("shows a thread that broke as a problem, not as one to review", async () => {
   await open("");
+  expect(text()).not.toContain("Crash on start when the log folder is missing");
+  await click("2 more need you");
   expect(text()).toContain("Crash on start when the log folder is missingStopped");
   expect(marks().slice(0, 3)).toEqual(["Needs you", "Stopped", "Needs you"]);
   await click("Tasks");
   expect(marks().slice(0, 3)).toEqual(["Needs you", "Stopped", "Needs you"]);
   await click(/^Crash on start/);
   expect(marks()[0]).toBe("Stopped");
+  check();
+});
+
+it("comes back to where the user was on Home and in the list", async () => {
+  const at = () => document.querySelector(".scroll")!;
+  const scroll = async (to: number) => {
+    at().scrollTop = to;
+    at().dispatchEvent(new Event("scroll"));
+    await pass(20);
+  };
+  await open("?view=threads&threads=many");
+  await scroll(120);
+  await click(/^Small task number 5/);
+  await click("Back to tasks");
+  expect(at().scrollTop).toBe(120);
+  // The keyboard goes on from the task that was open.
+  expect(nameOf(document.activeElement!)).toMatch(/^Small task number 5/);
+  await click("Memory");
+  await click("Tasks");
+  expect(at().scrollTop).toBe(120);
+  check();
+});
+
+it("goes back from New task to the page it was opened on, and from its task too", async () => {
+  await open("");
+  useStore.getState().onHost({ type: "navigate", view: "new-thread" });
+  await pass(50);
+  await click("Back to Home");
+  useStore.getState().onHost({ type: "navigate", view: "new-thread" });
+  await pass(50);
+  await type("What should Codex do?", "Add a restart test");
+  await click("Start");
+  await pass(900);
+  await click("Back to Home");
+  check();
+});
+
+it("says each thing about a task once on Home", async () => {
+  await open("?chat=news");
+  // Its card with the button is in the newest reply, so the line on top is for the others.
+  const strip = () => document.querySelector(".needs-you")!.textContent;
+  expect(strip()).not.toContain("Memory page UI");
+  expect(controls().filter((name) => name === "Review and merge")).toHaveLength(1);
+  expect(text().match(/4 files/g)).toHaveLength(1);
+  // One that only had something to tell is a line that leads to it, not a card again.
+  expect(text().match(/Find other unsafe writes/g)).toHaveLength(2);
+  await click("Find other unsafe writes finished");
+  expect(text()).toContain("Read-only");
   check();
 });
 

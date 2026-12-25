@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useRef } from "react";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { Popover } from "./Popover";
 
 export interface Option<T extends string> {
@@ -8,6 +8,8 @@ export interface Option<T extends string> {
   /** A second line, for options whose name does not say it all. */
   hint?: string;
   title?: string;
+  /** Drawn before the name. */
+  sample?: ReactNode;
   /** What it is when nobody picks. */
   usual?: boolean;
 }
@@ -39,6 +41,7 @@ export function Options<T extends string>({ label, options, value, onPick }: { l
           title={o.title}
           onClick={() => onPick(o.value)}
         >
+          {o.sample}
           <span className="grow">
             {o.label}
             {o.hint && <span className="usual block">{o.hint}</span>}
@@ -57,14 +60,13 @@ export function Pick<T extends string>({
   options,
   value,
   onPick,
-  children,
+  icon,
 }: {
   label: string;
   options: readonly Option<T>[];
   value: T;
   onPick: (value: T) => void;
-  /** After the button's text. */
-  children?: ReactNode;
+  icon?: IconName;
 }) {
   const now = options.find((o) => o.value === value)?.label ?? value;
   return (
@@ -74,8 +76,9 @@ export function Pick<T extends string>({
       className="tool-btn"
       button={
         <>
+          {icon && <Icon name={icon} />}
           {now}
-          {children}
+          <Icon name="chevron" />
         </>
       }
     >

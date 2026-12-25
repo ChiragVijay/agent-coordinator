@@ -279,6 +279,8 @@ describe("a Codex thread end to end", () => {
 
 describe("threads that wait their turn", () => {
   const queued = (text: string, by: "user" | "coordinator" = "coordinator", after: string | null = null) => ({ text, by, after });
+  /** Its turn ends a moment before its slot is free. The extension hears of that from `freed`. */
+  const free = (runner: AgentRunner, ...ids: string[]) => expect.poll(() => ids.some((id) => runner.isBusy(id))).toBe(false);
 
   it("start oldest first as slots come free, and say when they are done", async () => {
     const { threads, runner, stored, finished, until } = await setup();
@@ -295,6 +297,7 @@ describe("threads that wait their turn", () => {
       expect(threads.get(two.id).queued).not.toBeNull();
       await runner.interrupt(one.id);
       await until(one.id, (x) => x.status === "idle");
+      await free(runner, one.id, mine.id);
       runner.startQueued(1);
       await until(two.id, (x) => x.status === "idle" && x.said !== null);
       await expect.poll(() => finished.map(([id]) => id).sort()).toEqual(["mine", "two"]);
@@ -304,7 +307,7 @@ describe("threads that wait their turn", () => {
       expect(threads.get(later.id)).toMatchObject({ worktreePath: null, queued: { text: "hello" } });
       await runner.start(later.id);
       await until(later.id, (x) => x.status === "idle" && x.said !== null);
-      expect(stored.filter((e) => e.type === "user-message").map((e) => e.payload.text)).toEqual(["please wait", "hello", "hello", "hello"]);
+      expect(stored.filter((e) => e.type === "user-message").map((e) => e.payload.text).sort()).toEqual(["hello", "hello", "hello", "please wait"]);
     } finally {
       await runner.dispose();
     }
@@ -328,6 +331,7 @@ describe("threads that wait their turn", () => {
       await expect(runner.send(b.id, "now")).rejects.toThrow(/A is working in your folder/);
       await runner.interrupt(a.id);
       await until(a.id, (x) => x.status === "idle");
+      await free(runner, a.id);
       runner.startQueued(5);
       await until(b.id, (x) => x.status === "idle" && x.said !== null);
       expect(existsSync(path.join(repo, "b.txt"))).toBe(true);

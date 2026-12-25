@@ -50,7 +50,13 @@ export const WorktreeUsage = z.object({
 export type WorktreeUsage = z.infer<typeof WorktreeUsage>;
 
 /** What the Settings page can change, besides where the memory and the worktrees are kept. */
+/** The sidebar's colours. "auto" takes them from VS Code's own theme. */
+export const THEMES = ["auto", "light", "paper", "dark", "midnight", "nord", "dracula", "catppuccin", "solarized"] as const;
+export const Theme = z.enum(THEMES);
+export type Theme = z.infer<typeof Theme>;
+
 export const Settings = z.object({
+  theme: Theme,
   coordinatorModel: ModelChoice,
   /** The coordinator's tasks start at once; otherwise each waits for the user's click. */
   startTasks: z.boolean(),
@@ -64,6 +70,7 @@ export const Settings = z.object({
 export type Settings = z.infer<typeof Settings>;
 
 export const DEFAULT_SETTINGS: Settings = {
+  theme: "auto",
   coordinatorModel: NO_CHOICE,
   startTasks: true,
   taskModel: NO_CHOICE,

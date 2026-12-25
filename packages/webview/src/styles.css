@@ -8,8 +8,10 @@
  * Color   Blue: the one main action of a page, and work in progress. Amber: only the ring of a
  *         thread that needs you. Green and red: changed lines and problems. The rest is neutral.
  * Motion  Only work in progress moves by itself. The rest answers a click, once.
+ *
+ * The names below are set on the body, where themes.css can put other colors under them.
  */
-:root {
+body {
   --bg: var(--vscode-sideBar-background);
   --fg: var(--vscode-foreground);
   --muted: var(--vscode-descriptionForeground);
@@ -52,6 +54,7 @@ body {
   margin: 0;
   padding: 0;
   overflow: hidden;
+  background: var(--bg);
   color: var(--fg);
   font-family: var(--vscode-font-family);
   font-size: 13px;
@@ -615,8 +618,18 @@ summary {
 
 .thread-row .sub {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  column-gap: 8px;
+}
+
+/* The name keeps some room; where both do not fit, the state goes below it. */
+.thread-row .sub:not(.small) > .grow {
+  flex-basis: 88px;
+}
+
+.thread-row .sub.small {
+  flex-wrap: nowrap;
 }
 
 .toolbar {
@@ -642,8 +655,29 @@ summary {
   padding-block: 4px;
 }
 
-.needs-you .line-btn {
-  margin-left: 36px;
+.needs-you {
+  max-height: 40%;
+  overflow: hidden auto;
+}
+
+.needs-row {
+  display: flex;
+  align-items: center;
+}
+
+.needs-row .thread-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.needs-row .tool-btn {
+  margin-right: 6px;
+  color: var(--muted);
+}
+
+/* The way to the rest points down, and up once they are here. */
+.needs-row [aria-expanded="true"] > .chevron {
+  transform: rotate(-90deg);
 }
 
 .disk-use {
@@ -788,7 +822,7 @@ summary {
 /* What the coordinator wrote down, with the way to take it back */
 .mem-line {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 8px;
 }
 
@@ -800,6 +834,10 @@ summary {
 
 .mem-line .icon {
   margin-top: 1px;
+}
+
+.mem-line .link {
+  margin: 0;
 }
 
 /* On a task's card, under where it stands */
@@ -884,6 +922,15 @@ summary {
 
 .tool-btn:is(:hover, [aria-expanded="true"]) {
   background: var(--fill);
+}
+
+/* Says that it opens a list. */
+.tool-btn > .chevron {
+  width: 12px;
+  height: 12px;
+  margin: 0 -2px;
+  color: var(--muted);
+  transform: rotate(90deg);
 }
 
 .context {
@@ -1061,7 +1108,7 @@ summary {
   color: var(--error);
 }
 
-.menu-item:is(:hover, :focus) {
+.menu-item:is(:hover, :focus-visible) {
   outline: 1px solid var(--vscode-menu-selectionBorder, transparent);
   outline-offset: -1px;
   background: var(--vscode-menu-selectionBackground, transparent);
@@ -1124,10 +1171,6 @@ summary {
 /* Where the two do not fit side by side, what sets it goes below. */
 .set > .grow {
   flex-basis: 96px;
-}
-
-.set .chevron {
-  transform: rotate(90deg);
 }
 
 .switch {
@@ -1196,7 +1239,7 @@ summary {
 }
 
 .menu-item.two {
-  min-height: 42px;
+  padding-block: 5px;
   line-height: 18px;
 }
 
@@ -1281,6 +1324,14 @@ summary {
   opacity: 0.7;
 }
 
+.swatch {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border: 1px solid color-mix(in srgb, currentcolor 35%, transparent);
+  border-radius: 50%;
+}
+
 .tick {
   display: flex;
   width: 16px;
@@ -1327,6 +1378,21 @@ summary {
   background: var(--vscode-inputValidation-errorBackground);
   color: var(--vscode-inputValidation-errorForeground, var(--fg));
   overflow-wrap: anywhere;
+}
+
+.notice-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 12px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  animation: appear 0.2s ease-out;
+}
+
+.notice-bar > .icon {
+  color: var(--added);
 }
 
 .sheet .error-bar {

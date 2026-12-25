@@ -143,6 +143,34 @@
     "configuration": {
       "title": "Agent Coordinator",
       "properties": {
+        "agentCoordinator.theme": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "light",
+            "paper",
+            "dark",
+            "midnight",
+            "nord",
+            "dracula",
+            "catppuccin",
+            "solarized"
+          ],
+          "default": "auto",
+          "scope": "window",
+          "enumItemLabels": [
+            "Auto",
+            "Light",
+            "Paper",
+            "Dark",
+            "Midnight",
+            "Nord",
+            "Dracula",
+            "Catppuccin",
+            "Solarized"
+          ],
+          "markdownDescription": "Colors of the Agent Coordinator sidebar. **Auto** follows VS Code's own theme. With a high contrast theme in VS Code, the sidebar always uses that."
+        },
         "agentCoordinator.storage": {
           "type": "string",
           "enum": [

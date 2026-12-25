@@ -3,10 +3,11 @@ import { formatBytes } from "../components/format";
 import { PageHead } from "../components/PageHead";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
+import { back, backLabel, over, type Screen } from "../screen";
 import { useStore } from "../store";
 
 /** How much room the tasks' copies of the repo take, and which of them can go now. */
-export function CleanupView() {
+export function CleanupView({ screen }: { screen: Screen }) {
   const u = useStore((s) => s.app?.worktreeUsage);
   const removes = useStore((s) => s.app!.settings.removeAfterMerge);
   const candidates = useStore((s) => s.cleanup);
@@ -28,7 +29,7 @@ export function CleanupView() {
 
   return (
     <div className="screen">
-      <PageHead back="Back to tasks" onBack={() => go({ at: "threads" })} title="Clean up" />
+      <PageHead back={backLabel(screen)} onBack={() => go(back(screen))} title="Clean up" />
       <div className="scroll pad stack">
         {candidates === null ? (
           <p className="muted">Looking…</p>
@@ -89,7 +90,7 @@ export function CleanupView() {
         <p className="muted small">
           {u && `${u.count} ${u.count === 1 ? "copy" : "copies"} on disk, ${formatBytes(u.bytes)}. `}
           {removes ? "They are removed when you merge. " : "They stay after a merge. "}
-          <button type="button" className="link" onClick={() => go({ at: "settings", from: { at: "cleanup" } })}>
+          <button type="button" className="link" onClick={() => go(over("settings", screen))}>
             Settings
           </button>
         </p>

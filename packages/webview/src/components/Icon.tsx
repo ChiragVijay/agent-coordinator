@@ -1,6 +1,14 @@
 /** Small stroke icons on VS Code's 16px grid. */
 const PATHS = {
   book: <path d="M2.5 3.5h4a1.5 1.5 0 011.5 1.5v8a1.2 1.2 0 00-1.2-1.2H2.5zM13.5 3.5h-4A1.5 1.5 0 008 5v8a1.2 1.2 0 011.2-1.2h4.3z" />,
+  branch: (
+    <>
+      <circle cx="4.5" cy="3.8" r="1.5" />
+      <circle cx="4.5" cy="12.2" r="1.5" />
+      <circle cx="11.5" cy="5.3" r="1.5" />
+      <path d="M4.5 5.3v5.4M11.5 6.8c0 2.4-7 1-7 3.9" />
+    </>
+  ),
   back: <path d="M10 3.5L5.5 8l4.5 4.5" />,
   chevron: <path d="M6 3.5L10.5 8 6 12.5" />,
   window: (

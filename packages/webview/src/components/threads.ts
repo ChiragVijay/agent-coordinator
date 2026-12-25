@@ -54,6 +54,15 @@ export function markOf(now: Now, t: Thread): Mark {
   return t.queued ? "queued" : "done";
 }
 
+/** How a thread's card on Home names its state. */
+export function cardState(now: Now, t: Thread): string {
+  const want = wants(now, t);
+  if (want) return want;
+  if (t.merged) return "Merged";
+  const mark = markOf(now, t);
+  return mark === "running" ? "Working" : mark === "queued" ? "Queued" : mark === "archived" ? "Archived" : "Done";
+}
+
 /** What a queued thread waits for, as a whole sentence. */
 export function waiting({ app }: Now, t: Thread): string {
   const wait = waitsFor(t, app.threads);

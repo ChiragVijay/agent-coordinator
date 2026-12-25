@@ -1,4 +1,4 @@
-import { lazy, memo, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import { count, type DiffFile, diffStats, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
 import { ErrorBar } from "../components/ErrorBar";
 import { FilePath } from "../components/FilePath";
@@ -11,7 +11,7 @@ import { DiffCount } from "../components/ThreadRow";
 import { markOf, useNow } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
-import { back, type Screen } from "../screen";
+import { back, backLabel, type Screen, taskOf } from "../screen";
 import { mergeBox, threadBox, useStore } from "../store";
 
 /** Drawing code takes a large library, so it is loaded with the first diff. */
@@ -21,7 +21,7 @@ const FileChanges = lazy(() => import("../components/Diff").then((m) => ({ defau
 const OPEN_LINES = 400;
 
 /** A thread's changes against its base branch, file by file, with the merge sheet. */
-export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" | "review" }> }) {
+export function ReviewView({ screen }: { screen: Extract<Screen, { at: "review" }> }) {
   const { id } = screen;
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
   const entry = useStore((s) => s.diffs[id]);
@@ -51,14 +51,14 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
   const canMerge = !thread.merged && thread.status !== "archived" && files.length > 0;
   // Also when this page was built after the merge began, and there is no sheet to say so.
   const merging = running && !thread.merged;
-  const toThread = () => go(back(screen));
+  const toThread = () => go(taskOf(screen));
   let lines = 0;
 
   return (
     <div className="screen">
       <PageHead
-        back="Back to the task"
-        onBack={toThread}
+        back={backLabel(screen)}
+        onBack={() => go(back(screen))}
         mark={markOf(now, thread)}
         title={thread.name}
         sub={
@@ -79,15 +79,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
         {/* The keyboard starts inside, where the arrow keys scroll. */}
         <div tabIndex={-1} data-autofocus="">
           {thread.merged ? (
-            <Merged thread={thread}>
-              {thread.status === "archived" && (
-                <div className="row">
-                  <button type="button" className="btn btn-secondary" onClick={() => go({ at: screen.from ?? "threads" })}>
-                    {screen.from === "chat" ? "Back to Home" : "Back to tasks"}
-                  </button>
-                </div>
-              )}
-            </Merged>
+            <Merged thread={thread} />
           ) : (
             failure && !merging && <MergeFailed thread={thread} failure={failure} />
           )}
@@ -372,7 +364,8 @@ function AskToFix({ thread: t, ask }: { thread: Thread; ask: string }) {
         const box = threadBox(t.id);
         const typed = useStore.getState().drafts[box] ?? "";
         if (!typed.includes(ask)) setDraft(box, typed ? `${typed}\n${ask}` : ask);
-        go(back(useStore.getState().screen));
+        const { screen } = useStore.getState();
+        go(taskOf(screen.at === "review" ? screen : t));
       }}
     >
       Ask Codex to fix it
@@ -391,7 +384,7 @@ function useOutcome() {
   return card;
 }
 
-function Merged({ thread: t, children }: { thread: Thread; children: ReactNode }) {
+function Merged({ thread: t }: { thread: Thread }) {
   const result = useStore((s) => s.mergeResults[t.id]);
   const card = useOutcome();
   if (!t.merged) return null;
@@ -407,7 +400,6 @@ function Merged({ thread: t, children }: { thread: Thread; children: ReactNode }
             Merged into {t.merged.into} as <code>{t.merged.commit.slice(0, 7)}</code>.{tidied.length > 0 && ` Also ${listed(tidied)}.`}
           </p>
         </div>
-        {children}
       </section>
     </div>
   );

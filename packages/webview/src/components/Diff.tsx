@@ -3,18 +3,30 @@ import { FileDiff, type FileDiffMetadata, type FileDiffOptions, parseDiffFromFil
 import type { DiffFile } from "@agent-coordinator/core";
 import { lineAfter, patchOf } from "./patch";
 
-/** Shiki's own copies of VS Code's default themes, and GitHub's for high contrast. */
+/** Shiki's colours for code that go with each of the sidebar's own themes. */
+const CODE: Record<string, string> = {
+  light: "light-plus",
+  paper: "solarized-light",
+  dark: "dark-plus",
+  midnight: "tokyo-night",
+  nord: "nord",
+  dracula: "dracula",
+  catppuccin: "catppuccin-mocha",
+  solarized: "solarized-dark",
+};
+
+/** For "Auto", Shiki's own copies of VS Code's default themes. High contrast comes before any theme. */
 function themeNow(): string {
-  const { classList } = document.body;
+  const { classList, dataset } = document.body;
   if (classList.contains("vscode-high-contrast-light")) return "github-light-high-contrast";
   if (classList.contains("vscode-high-contrast")) return "github-dark-high-contrast";
-  return classList.contains("vscode-light") ? "light-plus" : "dark-plus";
+  return CODE[dataset.look ?? ""] ?? (classList.contains("vscode-light") ? "light-plus" : "dark-plus");
 }
 
-/** VS Code changes the page's classes when the user picks another theme. */
+/** VS Code changes the page's classes when the user picks another theme there. */
 function onThemeChange(changed: () => void): () => void {
   const observer = new MutationObserver(changed);
-  observer.observe(document.body, { attributeFilter: ["class"] });
+  observer.observe(document.body, { attributeFilter: ["class", "data-look"] });
   return () => observer.disconnect();
 }
 

@@ -8,6 +8,8 @@
 - A task gets a worktree only when it changes code. It can also read your folder without changing it, or edit your folder directly.
 - The memory keeps itself up to date from the conversation and from finished tasks. Each change can be undone, and changing or removing your own words is always asked first.
 - A **Settings** page in the three-dot menu.
+- **Themes** for the sidebar, with code colors to match. Auto follows VS Code, and high contrast in VS Code always comes first.
+- Back always goes to the page you came from, Home and the task list keep your place, and a merge takes you back by itself.
 - Pick the model and how hard it thinks for the coordinator, for all tasks, or for one.
 - Settings that are gone: `agentCoordinator.threads.model` and `.reasoning` are now `agentCoordinator.tasks.model` and `.reasoning`, and only `removeAfterMerge` is left of the `agentCoordinator.worktrees` settings. Set these again if you had changed them.
 - Start a task in one step: say what Codex should do. The task takes its name from that.

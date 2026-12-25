@@ -1,5 +1,6 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { effortLabel, layered, type ModelCatalog, type ModelChoice, NO_CHOICE, resolveModel } from "@agent-coordinator/core";
+import { Icon } from "./Icon";
 import { Options } from "./Pick";
 import { Popover } from "./Popover";
 
@@ -28,6 +29,7 @@ export function ModelPicker({ catalog, ...props }: Omit<PickerProps, "catalog"> 
         <>
           <span className="model-name">{name}</span>
           {effort && <span className="muted">{effort}</span>}
+          <Icon name="chevron" />
         </>
       }
     >

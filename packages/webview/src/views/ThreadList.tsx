@@ -4,6 +4,8 @@ import { Icon } from "../components/Icon";
 import { CommitFirst, noCommit, NoRepo } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
 import { markOf, needsYou, useNow } from "../components/threads";
+import { useKeptScroll } from "../components/useKeptScroll";
+import { over } from "../screen";
 import { FILTER_BOX, useStore } from "../store";
 
 /** Below this many tasks, a filter box is in the way more than it helps. */
@@ -17,6 +19,7 @@ export function ThreadList() {
   const setDraft = useStore((s) => s.setDraft);
   const showArchived = useStore((s) => s.showArchived);
   const toggleArchived = useStore((s) => s.toggleArchived);
+  const list = useKeptScroll("threads");
 
   if (!app.repo.ok) return <NoRepo app={app} />;
 
@@ -30,7 +33,7 @@ export function ThreadList() {
           <CommitFirst />
         ) : (
           <div className="row">
-            <button type="button" className="btn" onClick={() => go({ at: "new-thread" })}>
+            <button type="button" className="btn" onClick={() => go(over("new-thread", { at: "threads" }))}>
               New task
             </button>
           </div>
@@ -70,7 +73,7 @@ export function ThreadList() {
           />
         </div>
       )}
-      <div className="scroll groups">
+      <div className="scroll groups" {...list}>
         {groups.map(
           ([label, threads, more]) =>
             threads.length > 0 && (
@@ -111,7 +114,7 @@ function DiskUse() {
       <span className="grow muted">
         {u.count} {u.count === 1 ? "copy" : "copies"} on disk{!!u.bytes && `, ${formatBytes(u.bytes)}`}
       </span>
-      <button type="button" className="btn btn-quiet" onClick={() => go({ at: "cleanup" })}>
+      <button type="button" className="btn btn-quiet" onClick={() => go(over("cleanup", { at: "threads" }))}>
         Clean up…
       </button>
     </footer>

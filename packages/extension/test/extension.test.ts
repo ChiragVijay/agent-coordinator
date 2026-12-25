@@ -190,8 +190,8 @@ describe("Agent Coordinator in VS Code", () => {
     const config = () => vscode.workspace.getConfiguration("agentCoordinator");
     const none = { model: null, effort: null };
     const usual = (await ac.snapshot()).settings;
-    assert.deepEqual(usual, { coordinatorModel: none, startTasks: true, taskModel: none, tasksAtOnce: 5, autoMemory: true, removeAfterMerge: true });
-    const changed = { coordinatorModel: { model: "some-model", effort: "high" }, startTasks: false, tasksAtOnce: 2, autoMemory: false, removeAfterMerge: false };
+    assert.deepEqual(usual, { theme: "auto", coordinatorModel: none, startTasks: true, taskModel: none, tasksAtOnce: 5, autoMemory: true, removeAfterMerge: true });
+    const changed = { theme: "nord" as const, coordinatorModel: { model: "some-model", effort: "high" }, startTasks: false, tasksAtOnce: 2, autoMemory: false, removeAfterMerge: false };
     try {
       await ac.receive({ type: "saveSettings", settings: changed });
       assert.deepEqual([config().get("coordinator.model"), config().get("coordinator.reasoning"), config().get("tasks.atOnce")], ["some-model", "high", 2]);

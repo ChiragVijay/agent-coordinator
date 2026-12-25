@@ -1,5 +1,5 @@
-import { Component, type ReactNode, useEffect, useRef } from "react";
-import { ErrorBar } from "./components/ErrorBar";
+import { Component, type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { ErrorBar, NoticeBar } from "./components/ErrorBar";
 import { placeFocus } from "./components/focus";
 import { Icon } from "./components/Icon";
 import { send } from "./host";
@@ -24,17 +24,28 @@ export function App() {
   const ready = useStore((s) => s.app !== null);
   const screen = useStore((s) => s.screen);
   const busy = useStore((s) => s.busy);
+  const theme = useStore((s) => s.app?.settings.theme);
   const go = useStore((s) => s.go);
   const main = useRef<HTMLElement>(null);
+  const before = useRef(screen);
   // Every other page has its own bar, with the way back.
   const isTab = TABS.some((t) => t.at === screen.at);
   const key = "id" in screen ? `${screen.at} ${screen.id}` : screen.at;
+
+  // The extension has put the theme on the page already; this follows a change to it.
+  useLayoutEffect(() => {
+    if (theme) document.body.dataset.look = theme;
+  }, [theme]);
 
   // The control that opened this screen is often gone with the last one, and the keyboard with
   // it. Go to where the new screen starts, also when the screen that was asked for is this one.
   useEffect(() => {
     if (!ready) return;
-    return placeFocus(() => main.current?.querySelector<HTMLElement>("[data-autofocus]") ?? main.current);
+    // Back in the list, the keyboard goes on from the task that was open.
+    const left = before.current;
+    before.current = screen;
+    const row = screen.at === "threads" && "id" in left && `[data-task="${CSS.escape(left.id)}"]`;
+    return placeFocus(() => main.current?.querySelector<HTMLElement>("[data-autofocus]") ?? (row ? main.current?.querySelector<HTMLElement>(row) : null) ?? main.current);
   }, [screen, ready]);
 
   return (
@@ -57,6 +68,7 @@ export function App() {
       <main className="page" ref={main} tabIndex={-1}>
         <Boundary key={key}>{ready ? <Page screen={screen} /> : <p className="muted pad">Loading…</p>}</Boundary>
       </main>
+      <NoticeBar />
       <ErrorBar />
     </div>
   );
@@ -82,9 +94,9 @@ function Page({ screen }: { screen: Screen }) {
     case "memory":
       return <MemoryPage show={screen.section} />;
     case "new-thread":
-      return <NewThread />;
+      return <NewThread screen={screen} />;
     case "cleanup":
-      return <CleanupView />;
+      return <CleanupView screen={screen} />;
     case "settings":
       return <SettingsPage screen={screen} />;
     case "thread":

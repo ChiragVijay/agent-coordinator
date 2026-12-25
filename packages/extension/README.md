@@ -12,7 +12,8 @@
 - **Your choice of model** and how hard it thinks, for the coordinator, for all tasks, or for one.
 - **Review and merge.** See a task's changes, click any file or line to open it in VS Code's diff editor, then squash or merge them into the branch it started from. Conflicts stop the merge before anything changes.
 - **Safe cleanup.** Worktrees are removed when you merge, or from **Clean Up Worktrees…**. One with uncommitted changes is kept, and the task says why. Only Discard, after you confirm, deletes work.
-- **Settings** in the three-dot menu: models, how much the coordinator does by itself, tasks at once, memory and worktrees.
+- **Themes** for the sidebar: Auto follows VS Code, or pick Light, Paper, Dark, Midnight, Nord, Dracula, Catppuccin or Solarized.
+- **Settings** in the three-dot menu: theme, models, how much the coordinator does by itself, tasks at once, memory and worktrees.
 - **Many windows, one project.** Every VS Code window on the same repository (a subfolder or a task's worktree included) shows the same tasks. A task working in one window shows as running in the others, which leave it to that window.
 - **Two storage modes.** Private extension storage by default, or `.coordinator/` in the repo so memory travels with the code (event logs stay git-ignored). Switch on the Settings page.
 

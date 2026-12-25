@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ACTIONS_FENCE, type ChatEvent, type MemoryChange, splitReply, startsTurn, type Suggestion, type Thread } from "@agent-coordinator/core";
 import { Clamp, UserMessage } from "../components/Clamp";
 import { Composer, focusComposer } from "../components/Composer";
@@ -9,7 +9,7 @@ import { Markdown } from "../components/Markdown";
 import { ModelPicker } from "../components/ModelPicker";
 import { Activity, AgentNotice, Announce, CommitFirst, noCommit, NoRepo, Problem } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
-import { needsYou, type Now, useNow, wants } from "../components/threads";
+import { markOf, needsYou, type Now, useNow, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { CHAT_BOX, useStore } from "../store";
@@ -33,6 +33,9 @@ export function ChatView() {
     if (project && !loaded) loadChat();
   }, [project, loaded, loadChat]);
 
+  const done = useMemo(() => answers(events), [events]);
+  const cards = useMemo(() => cardsOf(events, done), [events, done]);
+
   if (!app.repo.ok) return <NoRepo app={app} />;
   const codex = app.agents.find((a) => a.agent === "codex");
   const notReady = codex && codex.state !== "ready" ? codex : null;
@@ -42,11 +45,11 @@ export function ChatView() {
 
   return (
     <div className="screen">
-      <NeedsYou now={now} />
-      <Follow label="Conversation with the coordinator">
+      <NeedsYou now={now} shown={cards.newest} />
+      <Follow label="Conversation with the coordinator" page="chat" asked={events.filter((e) => e.type === "user-message").length}>
         {!empty && (
           <div className="rows">
-            <Conversation events={events} canAct={!notReady} canStart={canStart} busy={running || elsewhere} />
+            <Conversation events={events} done={done} cards={cards} canAct={!notReady} canStart={canStart} busy={running || elsewhere} />
           </div>
         )}
         {empty && loaded && !running && <Greeting now={now} blocked={!!notReady || elsewhere} />}
@@ -77,28 +80,48 @@ export function ChatView() {
   );
 }
 
-/** Tasks waiting for the user, so Home answers "is anything stuck on me?". */
-function NeedsYou({ now }: { now: Now }) {
-  const go = useStore((s) => s.go);
-  const all = needsYou(now);
+/**
+ * Tasks waiting for the user, so Home answers "is anything stuck on me?" in one line, with the
+ * rest a click away. One with its card in the newest reply is in sight there already.
+ */
+function NeedsYou({ now, shown }: { now: Now; shown: ReadonlySet<string> }) {
+  const [open, setOpen] = useState(false);
+  const all = needsYou(now).filter(({ thread }) => !shown.has(thread.id));
   if (!all.length) return null;
-  const shown = all.length > 3 ? all.slice(0, 2) : all;
+  const more = all.length - 1;
   return (
     <section className="needs-you" aria-label="Needs you">
-      {shown.map(({ thread, want }) => (
-        <ThreadRow
-          key={thread.id}
-          thread={thread}
-          want={want}
-          to={{ at: want === "Ready to review" || want === "Merge failed" ? "review" : "thread", id: thread.id, from: "chat" }}
-        />
+      {(open ? all : all.slice(0, 1)).map(({ thread, want }, i) => (
+        <div key={thread.id} className="needs-row">
+          <ThreadRow
+            thread={thread}
+            want={want}
+            to={want === "Ready to review" || want === "Merge failed" ? { at: "review", id: thread.id, from: "chat", direct: true } : { at: "thread", id: thread.id, from: "chat" }}
+          />
+          {i === 0 && more > 0 && (
+            <button type="button" className="tool-btn" aria-expanded={open} aria-label={`${more} more need you`} title={`${more} more need you`} onClick={() => setOpen(!open)}>
+              {!open && `+${more}`}
+              <Icon name="chevron" />
+            </button>
+          )}
+        </div>
       ))}
-      {all.length > shown.length && (
-        <button type="button" className="line-btn" onClick={() => go({ at: "threads" })}>
-          {all.length - shown.length} more need you
-        </button>
-      )}
     </section>
+  );
+}
+
+/** A task that is done, as a line that leads to it. */
+function Finished({ id, name, status }: Ev<"threads-finished">["payload"]["threads"][number]) {
+  const go = useStore((s) => s.go);
+  const here = useStore((s) => s.app?.threads.some((t) => t.id === id) ?? false);
+  const failed = status === "failed";
+  const text = `${name} ${failed ? "stopped with an error" : "finished"}`;
+  if (!here) return <p className="event">{text}</p>;
+  return (
+    <button type="button" className="line-btn" onClick={() => go({ at: "thread", id, from: "chat" })}>
+      <Icon name={failed ? "alert" : "check"} />
+      {text}
+    </button>
   );
 }
 
@@ -157,11 +180,13 @@ function offersTask(events: readonly ChatEvent[]): boolean {
 interface Cards {
   finished: Map<ChatEvent, string[]>;
   last: Map<string, ChatEvent>;
+  /** The tasks with their last card in the newest reply, which is in sight where the conversation ends. */
+  newest: ReadonlySet<string>;
 }
 
 /** A task that finished gets its card under what the coordinator says about it. */
 function cardsOf(events: readonly ChatEvent[], done: Map<string, Done>): Cards {
-  const cards: Cards = { finished: new Map(), last: new Map() };
+  const cards = { finished: new Map<ChatEvent, string[]>(), last: new Map<string, ChatEvent>() };
   let news: string[] = [];
   let reply: ChatEvent | null = null;
   const close = () => {
@@ -185,23 +210,26 @@ function cardsOf(events: readonly ChatEvent[], done: Map<string, Done>): Cards {
     }
   }
   close();
-  return cards;
+  const end = events.findLast((e) => startsTurn(e) || e.type === "agent-message");
+  return { ...cards, newest: new Set([...cards.last].flatMap(([id, e]) => (e === end ? [id] : []))) };
 }
 
 /** Everything stored so far. Streamed text is separate, so a token never re-renders this. */
 const Conversation = memo(function Conversation({
   events,
+  done,
+  cards,
   canAct,
   canStart,
   busy,
 }: {
   events: readonly ChatEvent[];
+  done: Map<string, Done>;
+  cards: Cards;
   canAct: boolean;
   canStart: boolean;
   busy: boolean;
 }) {
-  const done = answers(events);
-  const cards = cardsOf(events, done);
   const undone = new Set(events.flatMap((e) => (e.type === "memory-undone" ? [e.payload.changeId] : [])));
   return events.map((e, i) => {
     switch (e.type) {
@@ -209,13 +237,11 @@ const Conversation = memo(function Conversation({
         return <UserMessage key={i} text={e.payload.text} />;
       case "threads-finished":
         return (
-          <Fragment key={i}>
+          <div key={i}>
             {e.payload.threads.map((t) => (
-              <p key={t.id} className="event">
-                {t.name} {t.status === "failed" ? "stopped with an error" : "finished"}
-              </p>
+              <Finished key={t.id} {...t} />
             ))}
-          </Fragment>
+          </div>
         );
       case "restarted":
         return (
@@ -237,7 +263,7 @@ const Conversation = memo(function Conversation({
                   last={cards.last.get(done.get(s.id)?.threadId ?? "") === e}
                 />
               ))}
-              {cards.finished.get(e)?.map((id) => <TaskCard key={id} id={id} last={cards.last.get(id) === e} />)}
+              {cards.finished.get(e)?.map((id) => <TaskCard key={id} id={id} last={cards.last.get(id) === e} told />)}
               {e.payload.memory.map((c) => !c.applied && <MemorySuggestion key={c.heading} heading={c.heading} />)}
             </ul>
             {e.payload.memory.map((c) => c.applied && <MemoryLine key={c.heading} change={c} undone={!!c.undo && undone.has(c.undo.id)} />)}
@@ -341,8 +367,23 @@ function MemorySuggestion({ heading }: { heading: string }) {
 }
 
 /** A task as it stands now. The last card of one that waits for a review has the button for that. */
-function TaskCard({ id, last, ref, arrives = false }: { id: string | null; last: boolean; ref?: React.Ref<HTMLLIElement>; arrives?: boolean }) {
-  const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
+function TaskCard({
+  id,
+  last,
+  told = false,
+  ref,
+  arrives = false,
+}: {
+  id: string | null;
+  last: boolean;
+  /** The line above the reply has said that it finished. */
+  told?: boolean;
+  ref?: React.Ref<HTMLLIElement>;
+  arrives?: boolean;
+}) {
+  const now = useNow();
+  const thread = now.app.threads.find((t) => t.id === id);
+  if (told && (!thread || (markOf(now, thread) === "done" && !thread.merged))) return null;
   return (
     <li className={arrives ? "taken arrive" : "taken"} ref={ref}>
       {thread ? <TaskState thread={thread} last={last} /> : <p className="muted small pad">This task is no longer here.</p>}
@@ -356,10 +397,10 @@ function TaskState({ thread: t, last }: { thread: Thread; last: boolean }) {
   const review = want === "Ready to review" || want === "Merge failed";
   return (
     <>
-      <ThreadRow thread={t} card to={{ at: "thread", id: t.id, from: "chat" }} />
+      <ThreadRow thread={t} card={last || "brief"} to={{ at: "thread", id: t.id, from: "chat" }} />
       {last && review && (
         <div className="row">
-          <button type="button" className="btn" onClick={() => go({ at: "review", id: t.id, from: "chat" })}>
+          <button type="button" className="btn" onClick={() => go({ at: "review", id: t.id, from: "chat", direct: true })}>
             {want === "Merge failed" ? "See why" : "Review and merge"}
           </button>
         </div>

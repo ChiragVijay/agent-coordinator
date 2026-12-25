@@ -27,11 +27,13 @@
  *   usage=high                      conversations that are well filled
  *   cleanup=none                    nothing to clean up
  *   theme=light|hc|hc-light         VS Code's Light Modern or high contrast colors
+ *   look=nord                       one of the sidebar's own themes
  *   empty=1                         a new project: threads=none, chat=empty and empty memory
  */
 import {
   type AppState,
   DEFAULT_SETTINGS,
+  Theme,
   applyEvent,
   type ApprovalDecision,
   type ChatEvent,
@@ -569,7 +571,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
     worktreeUsage: repo
       ? { count, bytes: Object.values(perThread).reduce((a, b) => a + b, 0), perThread, measuredAt: min(5) }
       : null,
-    settings: { ...DEFAULT_SETTINGS, coordinatorModel: { model: null, effort: "high" }, startTasks: !is("start", "ask") },
+    settings: { ...DEFAULT_SETTINGS, theme: Theme.catch("auto").parse(new URLSearchParams(location.search).get("look")), coordinatorModel: { model: null, effort: "high" }, startTasks: !is("start", "ask") },
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
     chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere") },
     merging: is("merge", "running") ? ["memory-page-ui"] : [],

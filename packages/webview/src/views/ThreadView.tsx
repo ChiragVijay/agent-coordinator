@@ -14,11 +14,11 @@ import { DiffCount } from "../components/ThreadRow";
 import { markOf, placeOf, useNow, waiting, type Want, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
-import { back, type Screen } from "../screen";
+import { back, backLabel, type Screen } from "../screen";
 import { threadBox, useStore } from "../store";
 import { Streaming, Timeline } from "./Timeline";
 
-export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" | "review" }> }) {
+export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" }> }) {
   const { id } = screen;
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
   const now = useNow();
@@ -42,7 +42,7 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
   return (
     <div className="screen">
       <PageHead
-        back={screen.from === "chat" ? "Back to Home" : "Back to tasks"}
+        back={backLabel(screen)}
         onBack={() => go(back(screen))}
         mark={thread && markOf(now, thread)}
         title={thread && renaming ? <RenameField thread={thread} onDone={() => setRenaming(false)} /> : (thread?.name ?? "")}
@@ -50,7 +50,7 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
       >
         {thread && <Menu label="More actions" items={actions(thread, merging, () => setRenaming(true))} />}
       </PageHead>
-      <Follow label="Task history">
+      <Follow label="Task history" asked={log?.events.filter((e) => e.type === "user-message").length}>
         {!thread || !log?.loaded ? (
           <p className="muted">Loading…</p>
         ) : (
@@ -124,7 +124,7 @@ function Footer({
   waits,
 }: {
   thread: Thread;
-  screen: Extract<Screen, { at: "thread" | "review" }>;
+  screen: Extract<Screen, { at: "thread" }>;
   agent: AgentStatus | undefined;
   elsewhere: boolean;
   working: boolean;

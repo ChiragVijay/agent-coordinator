@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { agentLabel, count, hasCopy, type Thread, type ThreadEvent } from "@agent-coordinator/core";
+import { agentLabel, count, type Thread, type ThreadEvent } from "@agent-coordinator/core";
 import { Ago } from "../components/Ago";
 import { UserMessage } from "../components/Clamp";
 import { unwrapped } from "../components/command";
@@ -384,8 +384,7 @@ const inCopyOf = (branch: string) => `Started from ${branch}, in its own copy of
 function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null {
   switch (e.type) {
     case "thread-created":
-      if (!hasCopy(e.payload)) return e.payload.place === "folder" ? "Works in your folder." : "Reads your folder, and cannot change it.";
-      // A task that had to wait gets its copy when it starts.
+      // One without a copy says where it works under its name. A task that had to wait gets its copy when it starts.
       return e.payload.worktreePath ? inCopyOf(e.payload.baseBranch) : null;
     case "worktree-created":
       return inCopyOf(e.payload.baseBranch);

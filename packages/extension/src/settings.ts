@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { DEFAULT_SETTINGS, MAX_LIMIT, type Settings } from "@agent-coordinator/core";
+import { DEFAULT_SETTINGS, MAX_LIMIT, type Settings, Theme } from "@agent-coordinator/core";
 
 /** Every setting can differ per folder, so they are always read for the one that is open. */
 export function configuration(): vscode.WorkspaceConfiguration {
@@ -16,6 +16,7 @@ export function readSettings(): Settings {
   };
   const atOnce = Math.round(Number(c.get("tasks.atOnce")));
   return {
+    theme: Theme.catch(DEFAULT_SETTINGS.theme).parse(c.get("theme")),
     coordinatorModel: { model: text("coordinator.model"), effort: text("coordinator.reasoning") },
     startTasks: flag("coordinator.startTasks", DEFAULT_SETTINGS.startTasks),
     taskModel: { model: text("tasks.model"), effort: text("tasks.reasoning") },
@@ -31,6 +32,7 @@ export async function saveSettings(s: Partial<Settings>): Promise<void> {
       ? ([["coordinator.model", s.coordinatorModel.model ?? ""], ["coordinator.reasoning", s.coordinatorModel.effort ?? ""]] as [string, string][])
       : []),
     ...(s.taskModel ? ([["tasks.model", s.taskModel.model ?? ""], ["tasks.reasoning", s.taskModel.effort ?? ""]] as [string, string][]) : []),
+    ["theme", s.theme],
     ["coordinator.startTasks", s.startTasks],
     ["tasks.atOnce", s.tasksAtOnce],
     ["memory.automatic", s.autoMemory],

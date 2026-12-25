@@ -4,10 +4,11 @@ import { AgentNotice, CommitFirst, noCommit, NoRepo } from "../components/notice
 import { ModelPicker } from "../components/ModelPicker";
 import { PageHead } from "../components/PageHead";
 import { type Option, Pick } from "../components/Pick";
+import { back, backLabel, type Screen } from "../screen";
 import { TASK_BOX, useStore } from "../store";
 
 const PLACES: Option<Place>[] = [
-  { value: "auto", label: "Automatic", hint: "A worktree if it changes code" },
+  { value: "auto", label: "Auto", hint: "A worktree if it changes code" },
   { value: "worktree", label: "Own worktree", hint: "Review and merge when done" },
   { value: "folder", label: "My folder", hint: "Edits your files directly" },
   { value: "read-only", label: "Read-only", hint: "Looks, but changes nothing" },
@@ -22,7 +23,7 @@ const ABOUT: Record<Place, (branch: string) => string> = {
 };
 
 /** One question and one button. The place and the model have good defaults and sit in the box. */
-export function NewThread() {
+export function NewThread({ screen }: { screen: Screen }) {
   const app = useStore((s) => s.app)!;
   const task = useStore((s) => s.drafts[TASK_BOX] ?? "");
   const creating = useStore((s) => s.sending[TASK_BOX] !== undefined);
@@ -59,7 +60,7 @@ export function NewThread() {
         create();
       }}
     >
-      <PageHead back="Back to tasks" onBack={() => go({ at: "threads" })} title="New task" />
+      <PageHead back={backLabel(screen)} onBack={() => go(back(screen))} title="New task" />
       <div className="scroll pad stack">
         {empty && <CommitFirst />}
         <div className="field">
@@ -84,7 +85,7 @@ export function NewThread() {
             />
             <div className="composer-bar">
               <span className="grow left">
-                <Pick label="Where it works" options={PLACES} value={place} onPick={(newPlace) => useStore.setState({ newPlace })} />
+                <Pick label="Where it works" icon="branch" options={PLACES} value={place} onPick={(newPlace) => useStore.setState({ newPlace })} />
               </span>
               <ModelPicker
                 catalog={codex?.models}

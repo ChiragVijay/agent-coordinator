@@ -4,6 +4,7 @@ import { App } from "./App";
 import { isVsCode, onHostMessage, receive, send } from "./host";
 import { useStore } from "./store";
 import "./styles.css";
+import "./themes.css";
 
 onHostMessage((msg) => useStore.getState().onHost(msg));
 window.addEventListener("message", (e: MessageEvent) => receive(e.data));

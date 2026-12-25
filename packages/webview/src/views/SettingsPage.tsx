@@ -1,12 +1,12 @@
 import { type ReactNode, useId, useState } from "react";
-import { MAX_LIMIT, type StorageMode } from "@agent-coordinator/core";
+import { MAX_LIMIT, type StorageMode, type Theme } from "@agent-coordinator/core";
 import { Icon } from "../components/Icon";
 import { ModelPicker } from "../components/ModelPicker";
 import { PageHead } from "../components/PageHead";
 import { type Option, Pick } from "../components/Pick";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
-import { back, type Screen } from "../screen";
+import { back, backLabel, type Screen } from "../screen";
 import { useStore } from "../store";
 
 const KEPT: Option<StorageMode>[] = [
@@ -14,8 +14,20 @@ const KEPT: Option<StorageMode>[] = [
   { value: "repo", label: "In the repo", hint: "You can commit and share it" },
 ];
 
+const LOOKS: Option<Theme>[] = [
+  { value: "auto", label: "Auto", hint: "Same as VS Code" },
+  { value: "light", label: "Light" },
+  { value: "paper", label: "Paper" },
+  { value: "dark", label: "Dark" },
+  { value: "midnight", label: "Midnight" },
+  { value: "nord", label: "Nord" },
+  { value: "dracula", label: "Dracula" },
+  { value: "catppuccin", label: "Catppuccin" },
+  { value: "solarized", label: "Solarized" },
+].map((o) => ({ ...o, value: o.value as Theme, sample: <span className="swatch" data-look={o.value} aria-hidden="true" /> }));
+
 /** Everything there is to set, on one page. Each change is saved as it is made, in VS Code's own settings. */
-export function SettingsPage({ screen }: { screen: Extract<Screen, { at: "settings" }> }) {
+export function SettingsPage({ screen }: { screen: Screen }) {
   const app = useStore((s) => s.app)!;
   const save = useStore((s) => s.saveSettings);
   const go = useStore((s) => s.go);
@@ -23,8 +35,13 @@ export function SettingsPage({ screen }: { screen: Extract<Screen, { at: "settin
   const models = app.agents.find((a) => a.agent === "codex")?.models;
   return (
     <div className="screen">
-      <PageHead back="Back" onBack={() => go(back(screen))} title="Settings" />
+      <PageHead back={backLabel(screen)} onBack={() => go(back(screen))} title="Settings" />
       <div className="scroll pad settings">
+        <Group name="Appearance">
+          <Row name="Theme">
+            <Pick label="Theme" options={LOOKS} value={s.theme} onPick={(theme) => save({ theme })} />
+          </Row>
+        </Group>
         <Group name="Coordinator">
           {models && (
             <Row name="Model">
@@ -47,9 +64,7 @@ export function SettingsPage({ screen }: { screen: Extract<Screen, { at: "settin
           <Switch name="Update by itself" hint="Asks before changing what you wrote" on={s.autoMemory} onChange={(autoMemory) => save({ autoMemory })} />
           {project && (
             <Row name="Keep it">
-              <Pick label="Keep the memory" options={KEPT} value={project.storageMode} onPick={(to) => to !== project.storageMode && send({ type: "switchStorage" })}>
-                <Icon name="chevron" />
-              </Pick>
+              <Pick label="Keep the memory" options={KEPT} value={project.storageMode} onPick={(to) => to !== project.storageMode && send({ type: "switchStorage" })} />
             </Row>
           )}
         </Group>

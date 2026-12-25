@@ -16,7 +16,7 @@ import {
   type WebviewMessage,
 } from "@agent-coordinator/core";
 import { loadUiState, saveUiState, send } from "./host";
-import { back, readSaved, type Screen } from "./screen";
+import { back, over, readSaved, type Screen, taskOf } from "./screen";
 
 /** What an agent is doing right now: streamed text not yet stored, and its current step. */
 export interface Live {
@@ -65,6 +65,8 @@ interface UiStore {
   cleanup: CleanupCandidate[] | null;
   busy: string | null;
   error: string | null;
+  /** Good news about something that is not on this page any more. */
+  notice: string | null;
   /** Counts errors, so the same message twice still reads as a new error. */
   errorSeq: number;
   showArchived: boolean;
@@ -82,6 +84,7 @@ interface UiStore {
   /** Saves settings, and shows them at once: the host's answer takes a moment. */
   saveSettings(settings: Partial<Settings>): void;
   dismissError(): void;
+  dismissNotice(): void;
   onHost(msg: HostMessage): void;
 }
 
@@ -106,9 +109,10 @@ export const useStore = create<UiStore>((set, get) => ({
   ...emptyProject(),
   busy: null,
   error: null,
+  notice: null,
   errorSeq: 0,
   showArchived: false,
-  go: (screen) => set({ screen, error: null }),
+  go: (screen) => set({ screen, error: null, notice: null }),
   loadEvents(id) {
     const { events } = get();
     // The entry is made before the log arrives, to catch events that cross with it.
@@ -133,6 +137,7 @@ export const useStore = create<UiStore>((set, get) => ({
     send({ type: "saveSettings", settings });
   },
   dismissError: () => set({ error: null }),
+  dismissNotice: () => set({ notice: null }),
   onHost(msg) {
     const s = get();
     switch (msg.type) {
@@ -144,7 +149,7 @@ export const useStore = create<UiStore>((set, get) => ({
         if ("id" in screen && !msg.state.threads.some((t) => t.id === screen.id)) {
           // Leave a thread that is gone. One the last state did not have either was only just
           // created: the state that lists it is on its way.
-          if (!had || had.threads.some((t) => t.id === screen.id)) set({ screen: back({ ...screen, at: "thread" }) });
+          if (!had || had.threads.some((t) => t.id === screen.id)) set({ screen: back(taskOf(screen)) });
         }
         return;
       }
@@ -217,13 +222,21 @@ export const useStore = create<UiStore>((set, get) => ({
             mergeResults: { ...s.mergeResults, [msg.threadId]: msg.result },
             drafts: without(s.drafts, mergeBox(msg.threadId)),
           });
+          // Nothing is left to do or to see here, so go back to where the review was opened.
+          const { screen } = s;
+          const done = msg.result.archived && msg.result.worktreeRemoved;
+          const task = s.app?.threads.find((t) => t.id === msg.threadId);
+          if (done && task && screen.at === "review" && screen.id === task.id) {
+            s.go({ at: screen.from ?? "threads" });
+            set({ notice: `Merged ${task.name} into ${msg.result.into} as ${msg.result.commit.slice(0, 7)}.` });
+          }
         }
         return;
       case "cleanup":
         set({ cleanup: msg.candidates });
         return;
       case "openCleanup":
-        s.go({ at: "cleanup" });
+        s.go(over("cleanup", s.screen));
         return;
       case "busy":
         set({ busy: msg.busy ? (msg.label ?? "Working…") : null });
@@ -257,15 +270,15 @@ export const useStore = create<UiStore>((set, get) => ({
           // They have moved on while it was being created: do not pull them back.
           if (s.screen.at !== "new-thread") return;
         }
-        s.go({ at: msg.review ? "review" : "thread", id: msg.id });
+        const home = s.screen.at === "new-thread" && s.screen.from?.at === "chat";
+        s.go({ at: msg.review ? "review" : "thread", id: msg.id, ...(home && { from: "chat" as const }) });
         return;
       }
       case "navigate":
         // The user asked for this page from outside it. When VS Code had to build it for that, it
         // gives it no focus: it tried before there was anything to give it to.
         window.focus();
-        if (msg.view !== "settings") s.go({ at: msg.view });
-        else if (s.screen.at !== "settings") s.go({ at: "settings", from: s.screen });
+        s.go(msg.view === "settings" || msg.view === "new-thread" ? over(msg.view, s.screen) : { at: msg.view });
         return;
     }
   },

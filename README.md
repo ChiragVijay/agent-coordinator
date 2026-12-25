@@ -4,7 +4,7 @@ A VS Code extension that gives any repository a project coordinator: one convers
 
 > **Status:** milestone M3 (unreleased; `0.1.0` is M1): the coordinator starts tasks and follows up on them, and Codex runs in them with review and merge. GitHub Copilot arrives in M4.
 
-![Home, Tasks, New task, the model menu and Settings, with sample data](docs/sidebar.png)
+![Home, Tasks, Settings and a review in several themes, with sample data](docs/sidebar.png)
 
 ## How it works
 
@@ -13,6 +13,7 @@ A VS Code extension that gives any repository a project coordinator: one convers
 - **Tasks at once:** 5 by default (`agentCoordinator.tasks.atOnce`, 1 to 10). Only tasks that are working count. The rest are queued. A task that builds on another starts once that one is merged. Tasks you start yourself do not wait.
 - **Where a task works:** in its own worktree when it changes code, in your folder without write access when it only looks, or in your folder with it when you ask for that (one at a time, nothing to merge).
 - **Memory** keeps itself up to date from the conversation and from finished tasks. Each change shows on Home with **Undo**.
+- **Theme:** the sidebar follows VS Code, or uses one of its own eight themes (`agentCoordinator.theme`, colors in `packages/webview/src/themes.css`). High contrast in VS Code always comes first.
 
 All of this can be changed on the **Settings** page, in the sidebar's three-dot menu. It is saved in VS Code's own settings.
 
