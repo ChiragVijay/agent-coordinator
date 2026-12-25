@@ -451,6 +451,18 @@ describe("a page that is there before it has the keyboard", () => {
     check();
   });
 
+  it("asks for it when the user asked for the page, and for nothing else", async () => {
+    away();
+    const focus = vi.spyOn(window, "focus");
+    await open("?view=threads");
+    useStore.getState().onHost({ type: "openThread", id: "memory-page-ui" });
+    await pass(50);
+    expect(focus).not.toHaveBeenCalled();
+    await newThread();
+    expect(focus).toHaveBeenCalledTimes(1);
+    check();
+  });
+
   it("leaves it where the user is already, and asks only once", async () => {
     away();
     await open("?view=new-thread");

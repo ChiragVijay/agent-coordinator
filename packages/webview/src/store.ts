@@ -244,6 +244,9 @@ export const useStore = create<UiStore>((set, get) => ({
         return;
       }
       case "navigate":
+        // The user asked for this page from outside it. When VS Code had to build it for that, it
+        // gives it no focus: it tried before there was anything to give it to.
+        window.focus();
         s.go({ at: msg.view });
         return;
     }
