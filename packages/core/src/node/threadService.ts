@@ -244,10 +244,10 @@ export class ThreadService {
       if (t.worktreePath && (await exists(t.worktreePath))) {
         let keep: string | null = null;
         try {
-          if (await this.git.isDirty(t.worktreePath)) keep = "The worktree has uncommitted changes, so it was kept.";
+          if (await this.git.isDirty(t.worktreePath)) keep = "Its copy has uncommitted changes, so it was kept.";
           else await this.git.removeWorktree(this.repoRoot, t.worktreePath);
         } catch (err) {
-          keep = `git would not remove the worktree, so it was kept: ${gitMessage(err)}`;
+          keep = `git would not remove its copy, so it was kept: ${gitMessage(err)}`;
         }
         events.push(
           keep
@@ -300,7 +300,7 @@ export class ThreadService {
       const t = this.get(id);
       if (t.discarded) return t;
       if (hasTurnInProgress(t)) throw new ThreadError("Stop the thread's turn before discarding it.");
-      if (!t.worktreePath && !t.branch) throw new ThreadError("There is nothing left to discard: this thread's worktree and branch are gone already.");
+      if (!t.worktreePath && !t.branch) throw new ThreadError("There is nothing left to discard: this thread's copy and branch are gone already.");
       if (t.worktreePath && (await exists(t.worktreePath))) {
         await this.git.removeWorktree(this.repoRoot, t.worktreePath, true);
       }
@@ -320,7 +320,7 @@ export class ThreadService {
 
       if (branchError !== null) {
         throw new ThreadError(
-          `The worktree was removed, but git would not delete branch ${t.branch}: ${gitMessage(branchError)}`,
+          `Its copy was removed, but git would not delete branch ${t.branch}: ${gitMessage(branchError)}`,
         );
       }
       return discarded;
@@ -348,7 +348,7 @@ export class ThreadService {
       const t = this.get(id);
       if (t.worktreePath && (await exists(t.worktreePath))) return { thread: t, events: [] };
       if (!t.branch || !(await this.git.branchExists(this.repoRoot, t.branch))) {
-        throw new ThreadError("This thread's branch is gone, so it has no worktree to work in. Start a new thread to keep going.");
+        throw new ThreadError("This thread's branch is gone, so it has nothing to work on. Start a new thread to keep going.");
       }
       const dir = path.join(this.worktreeRoot, id);
       await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
@@ -481,15 +481,15 @@ export class ThreadService {
     return this.serial(id, async () => {
       await this.assertHere(id);
       const t = this.get(id);
-      if (hasTurnInProgress(t)) throw new ThreadError(`${t.name} is working, so its worktree stays.`);
+      if (hasTurnInProgress(t)) throw new ThreadError(`${t.name} is working, so its copy stays.`);
       if (!t.worktreePath) return { thread: t, events: [] };
       if (await exists(t.worktreePath)) {
         const changes = await this.git.status(t.worktreePath, true);
-        if (changes.length) throw new ThreadError(`${t.name} has ${count(changes.length, "uncommitted file")}, so its worktree stays.`);
+        if (changes.length) throw new ThreadError(`${t.name} has ${count(changes.length, "uncommitted file")}, so its copy stays.`);
         try {
           await this.git.removeWorktree(this.repoRoot, t.worktreePath);
         } catch (err) {
-          throw new ThreadError(`git would not remove the worktree of ${t.name}: ${gitMessage(err)}`);
+          throw new ThreadError(`git would not remove the copy of ${t.name}: ${gitMessage(err)}`);
         }
       } else {
         await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);

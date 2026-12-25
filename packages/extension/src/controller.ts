@@ -367,7 +367,9 @@ export class Controller implements vscode.Disposable {
     // A step (a message, a command, an edit) adds to the log alone; the state stays as it was sent.
     if (events.some((e) => !STEPS.has(e.type))) this.schedulePush();
     const ended = events.some((e) => e.type === "turn-complete" || e.type === "worktree-restored");
-    if (ended || events.some((e) => e.type === "file-change")) this.worktrees.refreshStats([threadId]);
+    // Counted at once at the end, so the thread does not say "No changes yet" first.
+    if (ended) this.worktrees.refreshStats([threadId], 0);
+    else if (events.some((e) => e.type === "file-change")) this.worktrees.refreshStats([threadId]);
     if (ended) this.worktrees.scheduleMeasure([threadId], 5000);
   }
 
@@ -825,7 +827,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private async openWorktree(t: Thread, newWindow: boolean): Promise<void> {
-    if (!t.worktreePath) throw new Error("This thread has no worktree. Restore it first.");
+    if (!t.worktreePath) throw new Error("This thread's copy was cleaned up. Restore the thread first.");
     if (newWindow) {
       await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(t.worktreePath), {
         forceNewWindow: true,
@@ -958,7 +960,7 @@ async function confirmDiscard(t: Thread): Promise<boolean> {
     `Discard "${t.name}"?`,
     {
       modal: true,
-      detail: `This deletes the worktree${branch}, including any uncommitted or unmerged work. The thread's history is kept.`,
+      detail: `This deletes its copy of the repo${branch}, including any uncommitted or unmerged work. The thread's history is kept.`,
     },
     "Discard",
   );
@@ -968,11 +970,11 @@ async function confirmDiscard(t: Thread): Promise<boolean> {
 function busyLabel(type: ThreadAction["type"]): string {
   switch (type) {
     case "createThread":
-      return "Creating worktree…";
+      return "Creating the thread…";
     case "archiveThread":
       return "Archiving…";
     case "restoreThread":
-      return "Restoring worktree…";
+      return "Restoring…";
     case "discardThread":
       return "Discarding…";
     default:

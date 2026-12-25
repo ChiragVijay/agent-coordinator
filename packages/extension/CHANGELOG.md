@@ -9,6 +9,9 @@
 - A badge and a notification when a thread needs you, and a notification when a turn or the coordinator is done while you are not looking.
 - Text you typed stays when the sidebar is hidden or a message is refused.
 - A calmer, simpler sidebar with one visual system in dark, light and high contrast themes. Long code lines wrap in reviews, and an approval says what Codex wants and why.
+- **New chat** can be undone: the empty chat offers the previous one until you ask something.
+- A folder without git, or a window without a folder, offers the button that fixes it.
+- A merge that has started says so everywhere and cannot look cancelled, and merged work always reads as merged.
 - Pause and Resume are gone; they only disabled the message box.
 - Review a thread's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
 - Each thread shows how full its conversation is.

@@ -33,7 +33,8 @@ export class WorktreeCare implements vscode.Disposable {
   private warned = false;
   private measureTimer: NodeJS.Timeout | undefined;
   private readonly unmeasured = new Set<string>();
-  private counting: NodeJS.Timeout | undefined;
+  private countTimer: NodeJS.Timeout | undefined;
+  private counting = false;
   private readonly stale = new Set<string>();
   private readonly cleanupTimer = setInterval(() => void this.autoCleanup(), HOUR);
 
@@ -63,12 +64,17 @@ export class WorktreeCare implements vscode.Disposable {
   }
 
   /** Recounts in a moment. An agent can edit many files in a row, and each count runs git several times. */
-  refreshStats(ids: string[]): void {
+  refreshStats(ids: string[], delay = COUNT_DELAY_MS): void {
     for (const id of ids) this.stale.add(id);
-    this.counting ??= setTimeout(() => void this.recount(), COUNT_DELAY_MS);
+    // A count under way looks for more when it is done, and only a sooner one replaces one that waits.
+    if (this.counting || (this.countTimer && delay)) return;
+    clearTimeout(this.countTimer);
+    this.countTimer = setTimeout(() => void this.recount(), delay);
   }
 
   private async recount(): Promise<void> {
+    this.countTimer = undefined;
+    this.counting = true;
     const ids = [...this.stale];
     this.stale.clear();
     const threads = this.host.threads();
@@ -85,7 +91,7 @@ export class WorktreeCare implements vscode.Disposable {
       }
       this.host.schedulePush();
     }
-    this.counting = undefined;
+    this.counting = false;
     if (this.stale.size) this.refreshStats([]);
   }
 
@@ -149,8 +155,8 @@ export class WorktreeCare implements vscode.Disposable {
     this.warned = true;
     const choice = await vscode.window.showWarningMessage(
       full
-        ? `This project now has ${u.count + 1} worktrees; its limit is ${u.maxCount}.`
-        : `This project's worktrees take more than their limit of ${u.maxBytes / GB} GB.`,
+        ? `This project now has ${u.count + 1} copies of the repo; its limit is ${u.maxCount}.`
+        : `This project's copies of the repo take more than their limit of ${u.maxBytes / GB} GB.`,
       "Clean up",
     );
     if (choice) await vscode.commands.executeCommand("agentCoordinator.cleanUpWorktrees");
@@ -194,7 +200,7 @@ export class WorktreeCare implements vscode.Disposable {
     const problems: string[] = [];
     for (const id of ids) {
       try {
-        this.host.runner()?.assertIdle(id, "removing its worktree");
+        this.host.runner()?.assertIdle(id, "removing its copy");
         await this.remove(threads, id, "cleanup");
       } catch (err) {
         problems.push(err instanceof Error ? err.message : String(err));
@@ -213,7 +219,7 @@ export class WorktreeCare implements vscode.Disposable {
 
   dispose(): void {
     clearTimeout(this.measureTimer);
-    clearTimeout(this.counting);
+    clearTimeout(this.countTimer);
     clearInterval(this.cleanupTimer);
   }
 }

@@ -98,7 +98,7 @@ describe("ThreadService", () => {
     }
     const { repo, threads } = await setup("extension", new StubbornGit());
     const t = await threads.create({ name: "Half gone", agent: "codex" });
-    await expect(threads.discard(t.id)).rejects.toThrow(/worktree was removed, but git would not delete branch ac\/half-gone/);
+    await expect(threads.discard(t.id)).rejects.toThrow(/copy was removed, but git would not delete branch ac\/half-gone/);
 
     expect(existsSync(t.worktreePath!)).toBe(false);
     expect(branches(repo)).toContain("ac/half-gone");
