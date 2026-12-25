@@ -45,7 +45,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?view=new-thread&limit=1", "You can go on, or make room first"],
   ["?view=new-thread&codex=signed-out", "codex login"],
   ["?view=new-thread&create=refused", "main has no commits yet", () => type("What should Codex do?", "Fix it"), () => click("Start thread"), () => pass(900)],
-  ["?thread=worktree-manager", /wants to run this commandpnpm test.*Why: The tests write.*reach the network and files outside this thread's copy.*this exact command until Codex restarts/],
+  ["?thread=worktree-manager", /wants to run this commandpnpm test.*Codex says: The tests write.*reach the network and files outside this thread's copy.*this exact command until Codex restarts/],
   ["?thread=worktree-manager&approval=edit", "Codex wants to edit .git/config, which Codex protectsAllow"],
   ["?thread=worktree-manager&approval=network", "Codex wants to connect to registry.npmjs.orgTo install"],
   ["?thread=worktree-manager&approval=tool", 'Codex wants to use github · create_issue{"title":"Torn last line"'],

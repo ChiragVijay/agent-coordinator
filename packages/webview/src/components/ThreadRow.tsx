@@ -28,25 +28,18 @@ export function ThreadRow({
   return (
     <button type="button" className="thread-row" title={name} onClick={() => go(to)}>
       <Ring mark={markOf(app, t)} />
-      {want ? (
-        <>
+      <span className="grow">
+        <span className="sub">
           <span className="cut grow">{name}</span>
-          <span className="muted small">{want}</span>
-        </>
-      ) : (
-        <>
-          <span className="grow">
-            <span className="sub">
-              <span className="cut grow">{name}</span>
-              <Ago ts={t.updatedAt} />
-            </span>
-            <span className="sub muted small">
-              <span className="cut grow">{standing(t, stats, app.elsewhere.includes(t.id), activity)}</span>
-              {stats && wants(app, t) === "Ready to review" && <DiffCount {...stats} />}
-            </span>
+          {want ? <span className="muted small">{want}</span> : <Ago ts={t.updatedAt} />}
+        </span>
+        {!want && (
+          <span className="sub muted small">
+            <span className="cut grow">{standing(t, stats, app.elsewhere.includes(t.id), activity)}</span>
+            {stats && wants(app, t) === "Ready to review" && <DiffCount {...stats} />}
           </span>
-        </>
-      )}
+        )}
+      </span>
     </button>
   );
 }

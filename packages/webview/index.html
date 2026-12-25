@@ -171,6 +171,11 @@
         --vscode-sideBar-background: #ffffff;
         --vscode-textLink-foreground: #0f4a85;
       }
+      /* What VS Code itself puts into every webview. */
+      @layer vscode-default {
+        code { color: orange; background: rgb(128 128 128 / 0.4); padding: 1px 3px; border-radius: 4px; }
+        input:focus, textarea:focus { outline: 1px solid; outline-offset: -1px; }
+      }
       html { background: var(--vscode-sideBar-background); }
       body { max-width: 420px; }
     </style>

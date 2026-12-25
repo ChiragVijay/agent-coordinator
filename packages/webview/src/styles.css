@@ -100,10 +100,15 @@ button:disabled {
   opacity: 0.5;
 }
 
-/* Nothing scrolls sideways: long lines of code wrap, so none of it is out of sight. */
+/* Nothing scrolls sideways: long lines of code wrap, so none of it is out of sight.
+   VS Code gives every webview its own look for code; only the wells here have a background. */
 code,
 pre {
   margin: 0;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
   font: 12px/18px var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -244,6 +249,10 @@ pre {
   padding: 8px 12px 12px;
 }
 
+.foot .grow {
+  flex-basis: auto;
+}
+
 /* The bar on top: the three tabs, or the way back from a page opened from one of them */
 .tabs,
 .page-head {
@@ -253,6 +262,11 @@ pre {
   min-height: 36px;
   padding: 0 8px 0 4px;
   border-bottom: 1px solid var(--line);
+}
+
+/* At the narrowest a second row is better than a button out of sight. */
+.tabs {
+  flex-wrap: wrap;
 }
 
 .tab {
@@ -330,7 +344,7 @@ pre {
 
 .btn-secondary {
   border-color: var(--vscode-button-border, var(--contrast));
-  background: var(--vscode-button-secondaryBackground, transparent);
+  background: var(--vscode-button-secondaryBackground, var(--bg));
   color: var(--vscode-button-secondaryForeground, var(--fg));
 }
 
@@ -591,6 +605,7 @@ summary {
 
 .thread-row .sub {
   display: flex;
+  align-items: baseline;
   gap: 8px;
 }
 
@@ -868,7 +883,12 @@ summary {
 
 .diff-line {
   display: flex;
+  min-height: 1lh;
   padding-right: 8px;
+}
+
+.file .diff-line {
+  font: 12px/18px var(--mono);
 }
 
 .diff-line code {
@@ -1076,6 +1096,17 @@ summary {
   from {
     opacity: 0;
     translate: 0 8px;
+  }
+}
+
+/* A sidebar at its narrowest, or zoomed to 200% */
+@media (max-width: 220px) {
+  .tab {
+    padding: 0 4px;
+  }
+
+  .tab[aria-current]::after {
+    inset-inline: 4px;
   }
 }
 

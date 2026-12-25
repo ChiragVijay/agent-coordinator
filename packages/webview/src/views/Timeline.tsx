@@ -259,7 +259,7 @@ function ApprovalCard({
         </strong>
       </div>
       {input && <code className="well">{input}</code>}
-      {reason && <p>{kind === "other" ? reason : `Why: ${reason}`}</p>}
+      {reason && <p>{kind === "other" ? reason : `${agent} says: ${reason}`}</p>}
       {command && <p className="muted small">If you allow it, it can also reach the network and files outside this thread's copy.</p>}
       {!elsewhere && (
         <>
