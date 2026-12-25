@@ -3,6 +3,7 @@
  * other console error fails the test, so a page that would come up blank never ships.
  */
 import { afterEach, describe, expect, it } from "vitest";
+import { useStore } from "../src/store";
 import { click, close, control, nameOf, open, pass, press, problems, reopen, text, type } from "./app";
 
 afterEach(close);
@@ -295,6 +296,23 @@ describe("a merge that takes a while", () => {
       await pass(50);
       expect(sheet()).toBeNull();
     }
+    check();
+  });
+
+  it("comes back with what was typed when the merge could not run", async () => {
+    await open("?thread=memory-page-ui&review=1&merge=slow");
+    await click("Merge…");
+    await pass(500);
+    await type("Commit message", "List worktrees");
+    await click("Merge and clean up");
+    await pass(200);
+    const { app, onHost } = useStore.getState();
+    onHost({ type: "state", state: { ...app!, merging: [] } });
+    onHost({ type: "error", message: "git is busy." });
+    await pass(50);
+    expect(sheet()?.textContent).toContain("git is busy.");
+    expect((control("Commit message") as HTMLTextAreaElement).value).toBe("List worktrees");
+    expect((control("Merge and clean up") as HTMLButtonElement).disabled).toBe(false);
     check();
   });
 
