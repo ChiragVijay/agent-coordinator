@@ -8,7 +8,8 @@ import { DiffStats, ThreadDiff } from "./diff";
 import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, StorageMode, Thread, ThreadEvent } from "./schema";
 
 export const RepoState = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), root: z.string(), branch: z.string() }),
+  /** `empty`: it has no commit yet, and threads start from one. The `openSourceControl` message leads to it. */
+  z.object({ ok: z.literal(true), root: z.string(), branch: z.string(), empty: z.boolean().default(false) }),
   /** `fix` is what the page offers to do about it: the `openFolder` or `initRepository` message. */
   z.object({ ok: z.literal(false), reason: z.string(), fix: z.enum(["open-folder", "init-repository"]).nullable().default(null) }),
 ]);
@@ -70,6 +71,15 @@ export type CleanupCandidate = z.infer<typeof CleanupCandidate>;
 export const MergeCheck = z.object({ label: z.string(), ok: z.boolean(), detail: z.string().nullable() });
 export type MergeCheck = z.infer<typeof MergeCheck>;
 
+/** Why nothing was merged: in a sentence, with what git or a commit hook printed about it, if anything. */
+export const MergeFailure = z.object({
+  ok: z.literal(false),
+  message: z.string(),
+  output: z.string().nullable(),
+  conflicts: z.array(z.string()),
+});
+export type MergeFailure = z.infer<typeof MergeFailure>;
+
 export const MergeResult = z.discriminatedUnion("ok", [
   z.object({
     ok: z.literal(true),
@@ -80,7 +90,7 @@ export const MergeResult = z.discriminatedUnion("ok", [
     branchDeleted: z.boolean(),
     archived: z.boolean(),
   }),
-  z.object({ ok: z.literal(false), message: z.string(), conflicts: z.array(z.string()) }),
+  MergeFailure,
 ]);
 export type MergeResult = z.infer<typeof MergeResult>;
 
@@ -109,6 +119,8 @@ export const AppState = z.object({
   chat: ChatState.default({ running: false, elsewhere: false, previous: false }),
   /** Threads being merged right now. A merge cannot be called back once it has started. */
   merging: z.array(z.string()).default([]),
+  /** Threads whose last merge failed, until they are merged, sent a message or archived. */
+  mergeFailed: z.record(z.string(), MergeFailure).default({}),
 });
 export type AppState = z.infer<typeof AppState>;
 
@@ -187,6 +199,7 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("listCleanup") }),
   z.object({ type: z.literal("cleanUp"), ids: z.array(id).min(1) }),
   z.object({ type: z.literal("openFolder") }),
+  z.object({ type: z.literal("openSourceControl") }),
   /** Makes the open folder a git repository. */
   z.object({ type: z.literal("initRepository") }),
   z.object({ type: z.literal("loadChat") }),

@@ -94,6 +94,13 @@ describe("Telling the user a thread needs them", () => {
     assert.deepEqual(shown, []);
   });
 
+  it("tells that a merge failed, and opens the thread", async () => {
+    attention.mergeFailed("t");
+    await settled();
+    assert.deepEqual(shown, ["Add a parser could not be merged."]);
+    assert.deepEqual(opened, [{ type: "openThread", id: "t" }]);
+  });
+
   it("does not let a thread's name become a link that runs a command", async () => {
     thread.name = "[Open](command:workbench.action.quit)";
     attention.events("t", [done("completed")]);

@@ -128,7 +128,7 @@ describe("merge", () => {
     const pre = await mergePreflight(new Git(), repo, threads.get(t.id));
     expect(pre.conflicts).toEqual(["README.md"]);
     const { result } = await threads.merge(t.id, opts);
-    expect(result).toEqual({ ok: false, message: "Merge stopped: 1 conflict with main.", conflicts: ["README.md"] });
+    expect(result).toEqual({ ok: false, message: "Merge stopped: 1 conflict with main.", output: null, conflicts: ["README.md"] });
     expect(git(repo, "rev-parse", "HEAD").trim()).toBe(head);
     expect(git(repo, "status", "--porcelain").trim()).toBe("");
     expect(existsSync(wt)).toBe(true);
@@ -190,6 +190,25 @@ describe("merge", () => {
     git(repo, "checkout", "-q", "-b", "elsewhere");
     r = await threads.merge(t.id, opts);
     expect(r.result.ok ? "" : r.result.message).toMatch(/No folder has main checked out/);
+  });
+
+  it("says what a commit hook printed when it refuses, on the thread's side and on main's, and leaves main as it was", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "x.txt"), "x\n");
+    const hook = path.join(repo, ".git", "hooks", "pre-commit");
+    mkdirSync(path.dirname(hook), { recursive: true });
+    const refuse = (when: string) => writeFileSync(hook, `#!/bin/sh\n${when} || exit 0\necho 'src/a.ts:1 no-var'\necho '1 problem' >&2\nexit 1\n`, { mode: 0o755 });
+    refuse("true");
+    const onThread = (await threads.merge(t.id, opts)).result;
+    expect(onThread).toEqual({ ok: false, message: "The thread's changes could not be committed.", output: "src/a.ts:1 no-var\n1 problem", conflicts: [] });
+    refuse('[ "$(git branch --show-current)" = main ]');
+    const onMain = (await threads.merge(t.id, opts)).result;
+    expect(onMain).toEqual({ ok: false, message: "The merge could not be committed.", output: "src/a.ts:1 no-var\n1 problem", conflicts: [] });
+    expect(git(repo, "status", "--porcelain")).toBe("");
+    expect(git(repo, "rev-list", "--count", "HEAD").trim()).toBe("1");
+    // Once the hook lets it, the same thread merges.
+    refuse("false");
+    expect((await threads.merge(t.id, opts)).result.ok).toBe(true);
   });
 
   it("refuses when there is nothing to merge", async () => {

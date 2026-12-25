@@ -34,6 +34,12 @@ export class LiveStream {
     this.schedule();
   }
 
+  /** Says at once what a thread is doing, for one the views are about to hear of. */
+  activityNow(threadId: string, text: string): void {
+    this.live(threadId).activity = text;
+    this.flush();
+  }
+
   /** Call before sending a thread's new events: finished messages take the place of their text. */
   stored(threadId: string, events: readonly ThreadEvent[]): void {
     const live = this.threads.get(threadId);

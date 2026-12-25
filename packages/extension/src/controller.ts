@@ -10,6 +10,7 @@ import {
   count,
   type HostMessage,
   type MemoryView,
+  type MergeFailure,
   nameFromTask,
   type RepoState,
   type StorageMode,
@@ -110,6 +111,7 @@ export class Controller implements vscode.Disposable {
   private readonly windowId = randomUUID();
   private readonly coordinator: Coordinator;
   private readonly merging = new Set<string>();
+  private readonly mergeFailed = new Map<string, MergeFailure>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -213,7 +215,8 @@ export class Controller implements vscode.Disposable {
     // On failure, keep the branch read when the window opened (an empty repository has none yet).
     const branch = await threads.startingBranch().catch(() => undefined);
     if (branch === undefined) return;
-    this.repo = { ...this.repo, branch: branch ?? "a detached commit (check out a branch first)" };
+    const empty = this.repo.empty && !(await this.git?.hasCommits(this.repo.root));
+    this.repo = { ...this.repo, branch: branch ?? "a detached commit (check out a branch first)", empty };
   }
 
   private async loadInto(
@@ -235,7 +238,7 @@ export class Controller implements vscode.Disposable {
     const repoRoot = top ? await git.mainRoot(top) : null;
     this.repo =
       top && repoRoot
-        ? { ok: true, root: repoRoot, branch: await git.currentBranch(top).catch(() => "(no commits)") }
+        ? { ok: true, root: repoRoot, branch: await git.currentBranch(top).catch(() => "(no commits)"), empty: !(await git.hasCommits(top)) }
         : { ok: false, reason: "This folder needs git before you can chat or start threads.", fix: "init-repository" };
 
     const config = settings(folder);
@@ -266,6 +269,7 @@ export class Controller implements vscode.Disposable {
     // Agents run inside the old project's worktrees; they stop (and say why) before it closes.
     await runner?.dispose(RELOAD_REASON);
     this.worktrees.reset();
+    this.mergeFailed.clear();
     this.ws = await openWorkspace({
       root,
       mode,
@@ -306,11 +310,28 @@ export class Controller implements vscode.Disposable {
   private async openGit(): Promise<Git> {
     const api = await gitApi();
     // The folder became a repository in the Source Control view or a terminal.
-    const opened = api?.onDidOpenRepository(async () => {
-      await this.loading;
-      if (!this.repo.ok) await this.reload();
-    });
-    if (opened) this.disposables.push(opened);
+    const follow = (repository: GitRepository): void => {
+      let head = headOf(repository);
+      this.disposables.push(
+        repository.state.onDidChange(async () => {
+          if (head === (head = headOf(repository))) return;
+          // A commit or a checkout, made here or in a terminal.
+          await this.loading;
+          await this.readBranch();
+          this.schedulePush();
+        }),
+      );
+    };
+    if (api) {
+      api.repositories.forEach(follow);
+      this.disposables.push(
+        api.onDidOpenRepository(async (repository) => {
+          follow(repository);
+          await this.loading;
+          if (!this.repo.ok) await this.reload();
+        }),
+      );
+    }
     return new Git(api?.git.path || "git");
   }
 
@@ -364,6 +385,8 @@ export class Controller implements vscode.Disposable {
     this.live.stored(threadId, events);
     this.post({ type: "appendEvents", threadId, events });
     this.attention.events(threadId, events);
+    // Its changes are being worked on again, so what stood in the way of the merge may be gone.
+    if (events.some((e) => e.type === "user-message")) this.mergeFailed.delete(threadId);
     // A step (a message, a command, an edit) adds to the log alone; the state stays as it was sent.
     if (events.some((e) => !STEPS.has(e.type))) this.schedulePush();
     const ended = events.some((e) => e.type === "turn-complete" || e.type === "worktree-restored");
@@ -537,6 +560,7 @@ export class Controller implements vscode.Disposable {
         elsewhere: [],
         chat: { running: false, elsewhere: false, previous: false },
         merging: [],
+        mergeFailed: {},
         ...agentState,
       };
     }
@@ -562,6 +586,7 @@ export class Controller implements vscode.Disposable {
       elsewhere: ws.threads ? await runningElsewhere(ws.threads) : [],
       chat: this.coordinator.state(),
       merging: [...this.merging],
+      mergeFailed: Object.fromEntries(this.mergeFailed),
       ...agentState,
     });
   }
@@ -602,6 +627,8 @@ export class Controller implements vscode.Disposable {
         return void (await vscode.commands.executeCommand("workbench.action.files.openFolder"));
       case "initRepository":
         return this.initRepository();
+      case "openSourceControl":
+        return void (await vscode.commands.executeCommand("workbench.view.scm"));
     }
 
     const ws = await this.workspace();
@@ -717,6 +744,7 @@ export class Controller implements vscode.Disposable {
   private async merge(threads: ThreadService, msg: Extract<WebviewMessage, { type: "mergeThread" }>): Promise<void> {
     if (this.merging.has(msg.id)) throw new Error("This thread is being merged already.");
     this.merging.add(msg.id);
+    this.mergeFailed.delete(msg.id);
     this.post({ type: "busy", busy: true, label: "Merging…" });
     try {
       // A page that opens meanwhile has to know that this cannot be called back.
@@ -734,6 +762,10 @@ export class Controller implements vscode.Disposable {
         this.log.info(`merged ${msg.id} into ${result.into} as ${result.commit} (${result.strategy})`);
         this.worktrees.refreshStats([msg.id]);
         this.worktrees.scheduleMeasure([]);
+      } else {
+        this.log.warn(`could not merge ${msg.id}: ${result.message}${result.output ? `\n${result.output}` : ""}`);
+        this.mergeFailed.set(msg.id, result);
+        this.attention.mergeFailed(msg.id);
       }
     } finally {
       this.merging.delete(msg.id);
@@ -767,10 +799,11 @@ export class Controller implements vscode.Disposable {
     try {
       const thread = await applyThreadAction(threads, msg);
       threadId = thread.id;
-      if (msg.type === "createThread" && msg.task) this.live.activity(threadId, STARTING);
+      if (msg.type === "createThread" && msg.task) this.live.activityNow(threadId, STARTING);
       if (msg.type === "createThread") this.post({ type: "openThread", id: thread.id });
     } finally {
       if (msg.type !== "renameThread") this.worktrees.scheduleMeasure([]);
+      if (threadId && threads.has(threadId) && threads.get(threadId).status === "archived") this.mergeFailed.delete(threadId);
       await this.pushState();
       if (threadId && threads.has(threadId)) await this.postEvents(threads, threadId);
     }
@@ -788,7 +821,7 @@ export class Controller implements vscode.Disposable {
     this.post({ type: "busy", busy: true, label: busyLabel("createThread") });
     try {
       const { id } = await threads.create({ name, agent: "codex" });
-      this.live.activity(id, STARTING);
+      this.live.activityNow(id, STARTING);
       return id;
     } finally {
       this.worktrees.scheduleMeasure([]);
@@ -915,10 +948,17 @@ function settings(folder: vscode.WorkspaceFolder): vscode.WorkspaceConfiguration
 }
 
 /** The part of VS Code's built-in Git extension API used here. */
+interface GitRepository {
+  state: { HEAD: { name?: string; commit?: string } | undefined; onDidChange: vscode.Event<void> };
+}
+
 interface GitApi {
   git: { path: string };
-  onDidOpenRepository: vscode.Event<unknown>;
+  repositories: GitRepository[];
+  onDidOpenRepository: vscode.Event<GitRepository>;
 }
+
+const headOf = ({ state }: GitRepository): string => `${state.HEAD?.name} ${state.HEAD?.commit}`;
 
 async function gitApi(): Promise<GitApi | null> {
   try {

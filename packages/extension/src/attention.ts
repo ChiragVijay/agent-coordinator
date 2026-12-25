@@ -41,6 +41,11 @@ export class Attention implements vscode.Disposable {
     );
   }
 
+  mergeFailed(threadId: string): void {
+    const t = this.find(threadId);
+    if (t) this.soon(threadId, () => this.show(`${plain(t.name)} could not be merged.`, true, { type: "openThread", id: threadId }));
+  }
+
   private soon(key: string, tell: () => Promise<void> | void): void {
     clearTimeout(this.timers.get(key));
     this.timers.set(
@@ -58,8 +63,7 @@ export class Attention implements vscode.Disposable {
     const waiting = t.status === "awaiting-approval";
     if (waiting && this.told.has(threadId)) return;
     if (waiting) this.told.add(threadId);
-    // A thread's name can come from the coordinator, so it must not form a link either.
-    const name = t.name.replaceAll("](", "] (");
+    const name = plain(t.name);
     const text = waiting ? `${name} is waiting for your approval.` : failed ? `${name} stopped with an error.` : `${name} is done.`;
     return this.show(text, failed && !waiting, { type: "openThread", id: threadId });
   }
@@ -73,3 +77,6 @@ export class Attention implements vscode.Disposable {
     for (const t of this.timers.values()) clearTimeout(t);
   }
 }
+
+/** A thread's name can come from the coordinator, so it must not form a link either. */
+const plain = (name: string): string => name.replaceAll("](", "] (");

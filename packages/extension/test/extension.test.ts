@@ -143,6 +143,27 @@ describe("Agent Coordinator in VS Code", () => {
     assert.ok(posted.some((m) => m.type === "error" && /being merged already/.test(m.message)));
   });
 
+  it("keeps saying that a merge failed, with what git said, until the thread is archived", async () => {
+    const ac = await api();
+    await ac.receive({ type: "createThread", name: "Not merged", agent: "codex" });
+    const t = (await ac.snapshot()).threads.find((x) => x.name === "Not merged")!;
+    const hook = path.join(repo(), ".git", "hooks", "pre-commit");
+    mkdirSync(path.dirname(hook), { recursive: true });
+    writeFileSync(path.join(t.worktreePath!, "no.txt"), "no\n");
+    writeFileSync(hook, "#!/bin/sh\necho 'one.ts:1 no-var'\nexit 1\n", { mode: 0o755 });
+    try {
+      await ac.receive({ type: "mergeThread", id: t.id, strategy: "squash", message: "No", removeWorktree: true, deleteBranch: true, archive: true });
+    } finally {
+      rmSync(hook);
+    }
+    const { mergeFailed, merging, repo: r } = await ac.snapshot();
+    assert.deepEqual(merging, []);
+    assert.match(mergeFailed[t.id]?.output ?? "", /one\.ts:1 no-var/);
+    assert.equal(r.ok && r.empty, false);
+    await ac.receive({ type: "archiveThread", id: t.id });
+    assert.equal((await ac.snapshot()).mergeFailed[t.id], undefined);
+  });
+
   it("saves a memory edit to memory.md and marks it as the user's", async () => {
     const ac = await api();
     await ac.receive({ type: "saveSection", heading: "Goals", body: "- Ship the parser" });

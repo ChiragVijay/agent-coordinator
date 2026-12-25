@@ -322,7 +322,7 @@ export function installDevHost(search = location.search): void {
         // The host says that it is over after it has said how it went.
         setTimeout(push);
         if (is("merge", "fails")) {
-          const result = { ok: false as const, message: "Merge stopped: 1 conflict with main.", conflicts: ["packages/core/src/node/store.ts"] };
+          const result = { ok: false as const, message: "Merge stopped: 1 conflict with main.", output: null, conflicts: ["packages/core/src/node/store.ts"] };
           return post({ type: "mergeResult", threadId: msg.id, result });
         }
         const files = state.stats[msg.id]?.files ?? 0;
@@ -406,6 +406,7 @@ export function installDevHost(search = location.search): void {
         return take(msg.id, false);
       case "openFolder":
       case "initRepository":
+      case "openSourceControl":
         Object.assign(state, sampleState((key, value) => key !== "repo" && is(key, value), logs, diffs));
         return push();
       case "openWorktree":
@@ -478,7 +479,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
           worktrees: repo ? { path: WORKTREES, label: "../agent-coordinator.worktrees" } : null,
         },
     repo: repo
-      ? { ok: true, root: "/home/dev/agent-coordinator", branch: "main" }
+      ? { ok: true, root: "/home/dev/agent-coordinator", branch: "main", empty: false }
       : {
           ok: false,
           ...(is("repo", "closed")
@@ -496,6 +497,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
     chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere"), previous: false },
     merging: is("merge", "running") ? ["memory-page-ui"] : [],
+    mergeFailed: {},
     memory: {
       preamble: "# Project memory",
       sections: [

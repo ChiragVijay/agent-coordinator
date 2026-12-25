@@ -34,6 +34,13 @@ describe("Streaming to the sidebar", () => {
     ]);
   });
 
+  it("says at once what a new thread is doing, once", async () => {
+    live.activityNow("t", "Starting Codex");
+    assert.deepEqual(posted, [{ type: "activity", threadId: "t", text: "Starting Codex" }]);
+    await beat();
+    assert.equal(posted.length, 1);
+  });
+
   it("gives a sidebar that opens half-way the text from its start, once", async () => {
     live.delta("t", "m1", "Hello ");
     live.activity("t", "Writing");
