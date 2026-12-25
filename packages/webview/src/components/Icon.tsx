@@ -1,8 +1,14 @@
 /** Small stroke icons on VS Code's 16px grid. */
 const PATHS = {
-  /** A new chat: a pencil on an empty page. */
-  compose: <path d="M8 3H4a1.2 1.2 0 00-1.2 1.2v7.6A1.2 1.2 0 004 13h7.6a1.2 1.2 0 001.2-1.2V8M12 2.6l1.4 1.4L8.2 9.2l-1.9.5.5-1.9z" />,
   book: <path d="M2.5 3.5h4a1.5 1.5 0 011.5 1.5v8a1.2 1.2 0 00-1.2-1.2H2.5zM13.5 3.5h-4A1.5 1.5 0 008 5v8a1.2 1.2 0 011.2-1.2h4.3z" />,
+  branch: (
+    <>
+      <circle cx="4.5" cy="3.8" r="1.5" />
+      <circle cx="4.5" cy="12.2" r="1.5" />
+      <circle cx="11.5" cy="5.3" r="1.5" />
+      <path d="M4.5 5.3v5.4M11.5 6.8c0 2.4-7 1-7 3.9" />
+    </>
+  ),
   back: <path d="M10 3.5L5.5 8l4.5 4.5" />,
   chevron: <path d="M6 3.5L10.5 8 6 12.5" />,
   window: (
@@ -31,6 +37,8 @@ const PATHS = {
   trash: <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" />,
   edit: <path d="M10.5 3l2.5 2.5L6 12.5H3.5V10z" />,
   check: <path d="M3.5 8.5l3 3 6-7" />,
+  plus: <path d="M8 3.5v9M3.5 8h9" />,
+  minus: <path d="M3.5 8h9" />,
   close: <path d="M4 4l8 8M12 4l-8 8" />,
   file: <path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3" />,
   tool: <path d="M13 4.6a3.2 3.2 0 01-4.3 4L4.9 12.9a1.3 1.3 0 01-1.8-1.8l4.3-3.8a3.2 3.2 0 014-4.3L9.5 4.9l1.6 1.6z" />,

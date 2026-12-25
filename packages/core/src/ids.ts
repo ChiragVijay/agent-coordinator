@@ -2,7 +2,7 @@
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/;
 
 /**
- * Turns a thread name into a short, safe id (also used for its branch and worktree folder).
+ * Turns a task's name into a short, safe id (also used for its branch and worktree folder).
  * It is lowercase ASCII, so it means the same on case-insensitive file systems, and never a
  * name Windows reserves.
  */
@@ -15,11 +15,11 @@ export function slugify(name: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 40)
     .replace(/-+$/, "");
-  if (!slug) return "thread";
-  return WINDOWS_RESERVED.test(slug) ? `${slug}-thread` : slug;
+  if (!slug) return "task";
+  return WINDOWS_RESERVED.test(slug) ? `${slug}-task` : slug;
 }
 
-/** A thread's name from the task it is given: its first line, cut at a word to stay short. */
+/** A name from the task it is given: its first line, cut at a word to stay short. */
 export function nameFromTask(task: string): string {
   const line = task.split("\n").find((l) => l.trim())?.trim().replace(/[.:;,\s]+$/, "") ?? "";
   if (line.length <= 50) return line;

@@ -1,11 +1,25 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
+import { scrolled } from "./useKeptScroll";
 
 /**
  * A scrolling conversation that stays at its end as it grows, but only while the reader is
- * there. Scrolling up, or opening something to read, stops it; "Latest" goes back.
+ * there. Scrolling up, or opening something to read, stops it; "Latest" goes back, and so does
+ * sending a message.
  */
-export function Follow({ label, children }: { label: string; children: ReactNode }) {
+export function Follow({
+  label,
+  page,
+  asked = 0,
+  children,
+}: {
+  label: string;
+  /** Comes back to where the reader was on this page, when they had scrolled up. */
+  page?: string;
+  /** How many messages the user has sent. One more means they want to see what comes next. */
+  asked?: number | undefined;
+  children: ReactNode;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
@@ -23,7 +37,28 @@ export function Follow({ label, children }: { label: string; children: ReactNode
     else if (el.scrollTop < lastTop.current) atEnd.current = false;
     lastTop.current = el.scrollTop;
     setAway(!atEnd.current);
+    if (!page) return;
+    if (atEnd.current) scrolled.delete(page);
+    else scrolled.set(page, el.scrollTop);
   };
+
+  useLayoutEffect(() => {
+    const top = page && scrolled.get(page);
+    if (top === undefined || top === "" || !box.current) return;
+    atEnd.current = false;
+    box.current.scrollTop = lastTop.current = top;
+    setAway(true);
+  }, [page]);
+
+  const seen = useRef(asked);
+  useEffect(() => {
+    if (asked > seen.current) {
+      atEnd.current = true;
+      toEnd();
+      setAway(false);
+    }
+    seen.current = asked;
+  }, [asked]);
 
   useEffect(() => {
     const resized = new ResizeObserver(() => {

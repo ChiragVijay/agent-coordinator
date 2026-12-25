@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { type AppState, count, type Thread } from "@agent-coordinator/core";
+import { type AppState, count, hasCopy, type Thread, waitsFor } from "@agent-coordinator/core";
 import { useStore } from "../store";
 import type { Mark } from "./Ring";
 import { unwrapped } from "./command";
@@ -30,7 +30,7 @@ const busy = ({ app, starting }: Now, t: Thread): boolean => starting.includes(t
 export function wants(now: Now, t: Thread): Want | null {
   if (now.app.elsewhere.includes(t.id) || busy(now, t)) return null;
   if (t.status === "awaiting-approval") return "Needs approval";
-  if (t.status !== "idle" || t.merged) return null;
+  if (t.status !== "idle" || t.merged || t.queued) return null;
   if (now.app.mergeFailed[t.id]) return "Merge failed";
   if (t.note) return "Stopped";
   return now.app.stats[t.id] ? "Ready to review" : null;
@@ -50,8 +50,32 @@ export function markOf(now: Now, t: Thread): Mark {
   if (t.status === "archived") return "archived";
   const want = wants(now, t);
   if (want) return want === "Stopped" || want === "Merge failed" ? want : "needs-you";
-  return t.status === "idle" && !busy(now, t) ? "idle" : "running";
+  if (t.status !== "idle" || busy(now, t)) return "running";
+  return t.queued ? "queued" : "done";
 }
+
+/** How a thread's card on Home names its state. */
+export function cardState(now: Now, t: Thread): string {
+  const want = wants(now, t);
+  if (want) return want;
+  if (t.merged) return "Merged";
+  const mark = markOf(now, t);
+  return mark === "running" ? "Working" : mark === "queued" ? "Queued" : mark === "archived" ? "Archived" : "Done";
+}
+
+/** What a queued thread waits for, as a whole sentence. */
+export function waiting({ app }: Now, t: Thread): string {
+  const wait = waitsFor(t, app.threads);
+  if (!wait) return "Starts when another task is done";
+  const { name } = wait.for;
+  return { merged: `Starts when you merge ${name}`, done: `Starts when ${name} is done`, folder: `Starts when ${name} is out of your folder` }[wait.until];
+}
+
+/** Where a thread works, when that is not its own copy. */
+export const placeOf = (t: Thread): string | null => (hasCopy(t) ? null : t.place === "folder" ? "In your folder" : "Read-only");
+
+/** The start of an agent's report, without its Markdown. */
+const plain = (text: string) => text.replace(/[*`]+|^#+\s+|^[-*]\s+/g, "").trim();
 
 /** Where a thread stands, in a few words. The same words everywhere a thread is listed. */
 export function standing(now: Now, t: Thread, activity: string | null): string {
@@ -64,11 +88,13 @@ export function standing(now: Now, t: Thread, activity: string | null): string {
   if (app.merging.includes(t.id)) return `Merging into ${t.baseBranch}`;
   if (app.elsewhere.includes(t.id)) return "Running in another window";
   if (activity && t.status !== "awaiting-approval") return unwrapped(activity);
-  if (t.status === "running") return "Working";
+  if (t.status === "running") return placeOf(t) ?? "Working";
   if (wants(now, t) === "Merge failed") return "Merge failed";
   if (t.note) return unwrapped(t.note);
   if (t.status === "awaiting-approval") return "Needs approval";
+  if (t.queued) return waiting(now, t);
   if (t.merged) return `Merged into ${t.merged.into}`;
   const stats = app.stats[t.id];
-  return stats ? `${count(stats.files, "file")} to review` : "No changes yet";
+  if (stats) return `${count(stats.files, "file")} to review`;
+  return (t.said && plain(t.said)) || (hasCopy(t) ? "No changes yet" : placeOf(t)!);
 }

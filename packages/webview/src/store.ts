@@ -8,12 +8,15 @@ import {
   type MergeCheck,
   type MergeResult,
   type ModelChoice,
+  type Place,
+  type Settings,
+  startsTurn,
   type ThreadDiff,
   type ThreadEvent,
   type WebviewMessage,
 } from "@agent-coordinator/core";
 import { loadUiState, saveUiState, send } from "./host";
-import { back, readSaved, type Screen } from "./screen";
+import { back, over, readSaved, type Screen, taskOf } from "./screen";
 
 /** What an agent is doing right now: streamed text not yet stored, and its current step. */
 export interface Live {
@@ -35,8 +38,6 @@ const QUIET: Live = { text: {}, activity: null };
 /** The text boxes whose contents are kept, by key (see `drafts`). */
 export const CHAT_BOX = "chat";
 export const TASK_BOX = "new-thread";
-/** The optional name on the New thread page. */
-export const NAME_BOX = "new-thread-name";
 export const FILTER_BOX = "filter";
 export const threadBox = (id: string) => `thread:${id}`;
 export const mergeBox = (id: string) => `merge:${id}`;
@@ -50,8 +51,9 @@ interface UiStore {
   sending: Record<string, string>;
   /** The task a thread was just created with, until it is delivered as that thread's first message. */
   firstTask: { id: string; text: string } | null;
-  /** The model picked on the New thread page, for that one thread. */
+  /** The model and the place picked on the New task page, for that one thread. */
   newModel: ModelChoice | null;
+  newPlace: Place;
   events: Record<string, Log<ThreadEvent> & { skipped: number }>;
   /** When this page opens in the middle of a message, the host starts that message over. */
   live: Record<string, Live>;
@@ -63,6 +65,8 @@ interface UiStore {
   cleanup: CleanupCandidate[] | null;
   busy: string | null;
   error: string | null;
+  /** Good news about something that is not on this page any more. */
+  notice: string | null;
   /** Counts errors, so the same message twice still reads as a new error. */
   errorSeq: number;
   showArchived: boolean;
@@ -77,7 +81,10 @@ interface UiStore {
   /** Forgets the last merge checks and outcome, so the merge sheet waits for fresh ones. */
   startMerge(id: string): void;
   toggleArchived(): void;
+  /** Saves settings, and shows them at once: the host's answer takes a moment. */
+  saveSettings(settings: Partial<Settings>): void;
   dismissError(): void;
+  dismissNotice(): void;
   onHost(msg: HostMessage): void;
 }
 
@@ -98,12 +105,14 @@ export const useStore = create<UiStore>((set, get) => ({
   sending: {},
   firstTask: null,
   newModel: null,
+  newPlace: "auto",
   ...emptyProject(),
   busy: null,
   error: null,
+  notice: null,
   errorSeq: 0,
   showArchived: false,
-  go: (screen) => set({ screen, error: null }),
+  go: (screen) => set({ screen, error: null, notice: null }),
   loadEvents(id) {
     const { events } = get();
     // The entry is made before the log arrives, to catch events that cross with it.
@@ -122,7 +131,13 @@ export const useStore = create<UiStore>((set, get) => ({
     send({ type: "mergePreflight", id });
   },
   toggleArchived: () => set({ showArchived: !get().showArchived }),
+  saveSettings(settings) {
+    const { app } = get();
+    if (app) set({ app: { ...app, settings: { ...app.settings, ...settings } } });
+    send({ type: "saveSettings", settings });
+  },
   dismissError: () => set({ error: null }),
+  dismissNotice: () => set({ notice: null }),
   onHost(msg) {
     const s = get();
     switch (msg.type) {
@@ -134,7 +149,7 @@ export const useStore = create<UiStore>((set, get) => ({
         if ("id" in screen && !msg.state.threads.some((t) => t.id === screen.id)) {
           // Leave a thread that is gone. One the last state did not have either was only just
           // created: the state that lists it is on its way.
-          if (!had || had.threads.some((t) => t.id === screen.id)) set({ screen: back({ ...screen, at: "thread" }) });
+          if (!had || had.threads.some((t) => t.id === screen.id)) set({ screen: back(taskOf(screen)) });
         }
         return;
       }
@@ -157,9 +172,10 @@ export const useStore = create<UiStore>((set, get) => ({
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
           live: { ...s.live, [id]: settle(s.live[id] ?? QUIET, msg.events) },
         });
-        if (msg.events.some((e) => e.type === "user-message")) {
+        const asked = msg.events.find((e) => e.type === "user-message");
+        if (asked) {
           if (s.firstTask?.id === id) set({ firstTask: null });
-          set(delivered(get(), threadBox(id)));
+          set(delivered(get(), threadBox(id), asked.payload.text));
         }
         return;
       }
@@ -171,20 +187,20 @@ export const useStore = create<UiStore>((set, get) => ({
         return;
       }
       case "chat": {
-        // Before the first load, events that crossed with it are kept; after it, this is a new chat.
+        // Before the first load, events that crossed with it are kept; after it, this is all there is.
         const events = s.chat.loaded ? msg.events : catchUp(msg.events, s.chat.events);
         // The host follows this with all of the reply that has streamed so far, so start from none.
         set({ chat: { events, loaded: true, text: {}, activity: null } });
         return;
       }
       case "appendChat": {
-        const asked = msg.events.some((e) => e.type === "user-message");
-        const ended = msg.events.some((e) => e.type === "turn-complete");
+        const asked = msg.events.find((e) => e.type === "user-message");
+        const turn = msg.events.findLast((e) => startsTurn(e) || e.type === "turn-complete");
         set({
-          app: s.app && (asked || ended) ? { ...s.app, chat: { ...s.app.chat, running: !ended } } : s.app,
+          app: s.app && turn ? { ...s.app, chat: { ...s.app.chat, running: turn.type !== "turn-complete" } } : s.app,
           chat: { ...settle(s.chat, msg.events), events: withNew(s.chat.events, msg.events) },
         });
-        if (asked) set(delivered(get(), CHAT_BOX));
+        if (asked) set(delivered(get(), CHAT_BOX, asked.payload.text));
         return;
       }
       case "chatDelta":
@@ -206,13 +222,21 @@ export const useStore = create<UiStore>((set, get) => ({
             mergeResults: { ...s.mergeResults, [msg.threadId]: msg.result },
             drafts: without(s.drafts, mergeBox(msg.threadId)),
           });
+          // Nothing is left to do or to see here, so go back to where the review was opened.
+          const { screen } = s;
+          const done = msg.result.archived && msg.result.worktreeRemoved;
+          const task = s.app?.threads.find((t) => t.id === msg.threadId);
+          if (done && task && screen.at === "review" && screen.id === task.id) {
+            s.go({ at: screen.from ?? "threads" });
+            set({ notice: `Merged ${task.name} into ${msg.result.into} as ${msg.result.commit.slice(0, 7)}.` });
+          }
         }
         return;
       case "cleanup":
         set({ cleanup: msg.candidates });
         return;
       case "openCleanup":
-        s.go({ at: "cleanup" });
+        s.go(over("cleanup", s.screen));
         return;
       case "busy":
         set({ busy: msg.busy ? (msg.label ?? "Working…") : null });
@@ -239,20 +263,22 @@ export const useStore = create<UiStore>((set, get) => ({
           set({
             firstTask: { id: msg.id, text },
             newModel: null,
+            newPlace: "auto",
             sending: without(s.sending, TASK_BOX),
-            drafts: without(without(s.drafts, TASK_BOX), NAME_BOX),
+            drafts: without(s.drafts, TASK_BOX),
           });
           // They have moved on while it was being created: do not pull them back.
           if (s.screen.at !== "new-thread") return;
         }
-        s.go({ at: msg.review ? "review" : "thread", id: msg.id });
+        const home = s.screen.at === "new-thread" && s.screen.from?.at === "chat";
+        s.go({ at: msg.review ? "review" : "thread", id: msg.id, ...(home && { from: "chat" as const }) });
         return;
       }
       case "navigate":
         // The user asked for this page from outside it. When VS Code had to build it for that, it
         // gives it no focus: it tried before there was anything to give it to.
         window.focus();
-        s.go({ at: msg.view });
+        s.go(msg.view === "settings" || msg.view === "new-thread" ? over(msg.view, s.screen) : { at: msg.view });
         return;
     }
   },
@@ -274,10 +300,11 @@ function spoken(live: Live, more: { itemId: string; text: string }): Live {
 }
 
 /** A sent message showed up in its log, so it leaves its box. Anything typed after it stays. */
-function delivered(s: UiStore, box: string): Partial<UiStore> {
-  const sent = s.sending[box];
-  if (sent === undefined) return {};
+function delivered(s: UiStore, box: string, text: string): Partial<UiStore> {
   const draft = (s.drafts[box] ?? "").trimStart();
+  // The page may have been opened again since it was sent, and know only what is in the box.
+  const sent = s.sending[box] ?? (draft.trimEnd() === text ? text : undefined);
+  if (sent === undefined) return {};
   const rest = draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft;
   return { sending: without(s.sending, box), drafts: rest ? { ...s.drafts, [box]: rest } : without(s.drafts, box) };
 }

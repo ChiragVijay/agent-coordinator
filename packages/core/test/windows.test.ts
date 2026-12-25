@@ -132,7 +132,7 @@ describe("two windows writing to one thread", () => {
     await a.record(t.id, [{ type: "turn-started", payload: { turnId: "turn-1" } }]);
     expect(b.get(t.id).status).toBe("idle");
     const refused = /another VS Code window/;
-    await expect(b.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true })).rejects.toThrow(refused);
+    await expect(b.removeWorktree(t.id, "cleanup")).rejects.toThrow(refused);
     await expect(b.archive(t.id)).rejects.toThrow(refused);
     await expect(b.discard(t.id)).rejects.toThrow(refused);
     await expect(b.merge(t.id, { strategy: "squash", message: "x", removeWorktree: false, deleteBranch: false, archive: false })).rejects.toThrow(

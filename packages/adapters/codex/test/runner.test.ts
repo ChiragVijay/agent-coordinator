@@ -24,6 +24,7 @@ async function setup() {
   const threads = ws.threads!;
   const bin = fakeCodex();
   const stored: ThreadEvent[] = [];
+  const finished: [string, string][] = [];
   const waiters: { test: (t: ReturnType<typeof threads.get>) => boolean; resolve: () => void }[] = [];
   const runner = new AgentRunner(
     threads,
@@ -35,6 +36,7 @@ async function setup() {
       },
       delta: () => undefined,
       activity: () => undefined,
+      finished: (id, status) => void finished.push([id, status]),
       failed: (_id, err) => {
         throw err;
       },
@@ -42,7 +44,7 @@ async function setup() {
   );
   const until = (id: string, test: (t: ReturnType<typeof threads.get>) => boolean) =>
     test(threads.get(id)) ? Promise.resolve() : new Promise<void>((resolve) => waiters.push({ test, resolve }));
-  return { repo, root, threads, runner, stored, until };
+  return { repo, root, threads, runner, stored, finished, until };
 }
 
 describe("a Codex thread end to end", () => {
@@ -192,7 +194,7 @@ describe("a Codex thread end to end", () => {
     const { threads, runner, until } = await setup();
     try {
       const t = await threads.create({ name: "Cleaned", agent: "codex" });
-      await threads.removeWorktree(t.id, { reason: "cleanup", deleteMergedBranch: true });
+      await threads.removeWorktree(t.id, "cleanup");
       expect(threads.get(t.id).worktreePath).toBeNull();
       await runner.send(t.id, "hello");
       await until(t.id, (x) => x.status === "idle" && x.usage !== null);
@@ -272,5 +274,84 @@ describe("a Codex thread end to end", () => {
     await missing.send(t.id, "hello");
     await until(t.id, (x) => x.note !== null);
     expect(threads.get(t.id)).toMatchObject({ status: "idle", note: expect.stringMatching(/isn't installed/) });
+  });
+});
+
+describe("threads that wait their turn", () => {
+  const queued = (text: string, by: "user" | "coordinator" = "coordinator", after: string | null = null) => ({ text, by, after });
+  /** Its turn ends a moment before its slot is free. The extension hears of that from `freed`. */
+  const free = (runner: AgentRunner, ...ids: string[]) => expect.poll(() => ids.some((id) => runner.isBusy(id))).toBe(false);
+
+  it("start oldest first as slots come free, and say when they are done", async () => {
+    const { threads, runner, stored, finished, until } = await setup();
+    try {
+      const one = await threads.create({ name: "One", agent: "codex", queued: queued("please wait") });
+      const two = await threads.create({ name: "Two", agent: "codex", queued: queued("hello") });
+      const mine = await threads.create({ name: "Mine", agent: "codex", queued: queued("hello", "user") });
+      const later = await threads.create({ name: "Later", agent: "codex", queued: queued("hello", "coordinator", "one") });
+      runner.startQueued(1);
+      await until(one.id, (x) => x.status === "running");
+      // What the user started themselves does not wait for a slot.
+      await until(mine.id, (x) => x.queued === null && x.status === "idle" && x.said !== null);
+      runner.startQueued(1);
+      expect(threads.get(two.id).queued).not.toBeNull();
+      await runner.interrupt(one.id);
+      await until(one.id, (x) => x.status === "idle");
+      await free(runner, one.id, mine.id);
+      runner.startQueued(1);
+      await until(two.id, (x) => x.status === "idle" && x.said !== null);
+      await expect.poll(() => finished.map(([id]) => id).sort()).toEqual(["mine", "two"]);
+      expect(threads.get(two.id)).toMatchObject({ askedBy: "coordinator", branch: "ac/two" });
+      // The first is not merged, so what builds on it still waits.
+      runner.startQueued(5);
+      expect(threads.get(later.id)).toMatchObject({ worktreePath: null, queued: { text: "hello" } });
+      await runner.start(later.id);
+      await until(later.id, (x) => x.status === "idle" && x.said !== null);
+      expect(stored.filter((e) => e.type === "user-message").map((e) => e.payload.text).sort()).toEqual(["hello", "hello", "hello", "please wait"]);
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it("work in the user's folder one at a time, and only read when that is all they may do", async () => {
+    const { repo, threads, runner, until } = await setup();
+    try {
+      const look = await threads.create({ name: "Look", agent: "codex", place: "read-only" });
+      await runner.send(look.id, "show settings");
+      await until(look.id, (x) => x.status === "idle" && x.said !== null);
+      const said = (await threads.events(look.id)).records.findLast((e) => e.type === "agent-message");
+      const { started } = JSON.parse(said?.type === "agent-message" ? said.payload.text : "");
+      expect(started).toMatchObject({ cwd: repo, sandbox: "read-only", developerInstructions: expect.stringContaining("not change them") });
+
+      const a = await threads.create({ name: "A", agent: "codex", place: "folder" });
+      const b = await threads.create({ name: "B", agent: "codex", place: "folder", queued: queued("write b.txt") });
+      await runner.send(a.id, "please wait");
+      await until(a.id, (x) => x.status === "running");
+      runner.startQueued(5);
+      await expect(runner.send(b.id, "now")).rejects.toThrow(/A is working in your folder/);
+      await runner.interrupt(a.id);
+      await until(a.id, (x) => x.status === "idle");
+      await free(runner, a.id);
+      runner.startQueued(5);
+      await until(b.id, (x) => x.status === "idle" && x.said !== null);
+      expect(existsSync(path.join(repo, "b.txt"))).toBe(true);
+      expect(git(repo, "worktree", "list").trim().split("\n")).toHaveLength(1);
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it("say why when they could not start", async () => {
+    const { repo, threads, runner, finished, until } = await setup();
+    try {
+      const t = await threads.create({ name: "Late", agent: "codex", queued: queued("hello") });
+      git(repo, "checkout", "-q", "--detach");
+      runner.startQueued(5);
+      await until(t.id, (x) => x.note !== null);
+      expect(threads.get(t.id)).toMatchObject({ queued: null, note: expect.stringMatching(/detached commit/) });
+      await expect.poll(() => finished).toEqual([["late", "failed"]]);
+    } finally {
+      await runner.dispose();
+    }
   });
 });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type AppState, applyEvent, type ChatEvent, type HostMessage, type Thread, type ThreadEvent, type WebviewMessage } from "@agent-coordinator/core";
 import { setDevHost } from "../src/host";
-import { readSaved } from "../src/screen";
+import { back, readSaved } from "../src/screen";
 import { catchUp, CHAT_BOX, TASK_BOX, threadBox, useStore, withNew } from "../src/store";
 
 let sent: WebviewMessage[] = [];
@@ -26,6 +26,10 @@ const thread = (id: string): Thread => ({
   name: id,
   agent: "codex",
   status: "idle",
+  place: "worktree",
+  queued: null,
+  askedBy: "user",
+  said: null,
   worktreePath: `/wt/${id}`,
   branch: `ac/${id}`,
   baseBranch: "main",
@@ -58,7 +62,7 @@ it("keeps what was typed until the message is in the log, and what was typed aft
   store().submit(box, "Run the tests", { type: "sendMessage", id: "t1", text: "Run the tests" });
   expect(store().drafts[box]).toBe("Run the tests");
   store().setDraft(box, "Run the tests\nand then lint");
-  hear({ type: "appendEvents", threadId: "t1", events: [ev(1, "user-message", { text: "Run the tests" })] });
+  hear({ type: "appendEvents", threadId: "t1", events: [ev(1, "user-message", { text: "Run the tests", by: "user" })] });
   expect(store().drafts[box]).toBe("and then lint");
   expect(store().sending).toEqual({});
 });
@@ -81,7 +85,7 @@ it("hands a new thread's task back when the thread is made but the message is no
   expect(store().drafts).toEqual({ [threadBox("t1")]: "Fix it" });
 });
 
-it("does not pull someone back who left the New thread page while it was working", () => {
+it("does not pull someone back who left the New task page while it was working", () => {
   store().go({ at: "new-thread" });
   store().submit(TASK_BOX, "Fix it", { type: "createThread", agent: "codex", task: "Fix it" });
   store().go({ at: "memory" });
@@ -101,14 +105,14 @@ it("stays on a thread that was just created when an older state arrives", () => 
 it("drops what it knew when the window opens another project", () => {
   hear(app([thread("t1")]));
   store().loadEvents("t1");
-  hear({ type: "events", threadId: "t1", events: [ev(1, "user-message", { text: "Hi" })], skipped: 0 });
+  hear({ type: "events", threadId: "t1", events: [ev(1, "user-message", { text: "Hi", by: "user" })], skipped: 0 });
   hear({ type: "chat", events: [chat(1, "user-message", { text: "Hi" })] });
   hear(app([thread("t1")], "/b"));
   expect(store()).toMatchObject({ events: {}, chat: { events: [], loaded: false } });
 });
 
 it("keeps events that cross with the log, once each, also when a thread is opened again", () => {
-  const [a, b, c, d] = [1, 2, 3, 4].map((n) => ev(n, "user-message", { text: `${n}` })) as [ThreadEvent, ThreadEvent, ThreadEvent, ThreadEvent];
+  const [a, b, c, d] = [1, 2, 3, 4].map((n) => ev(n, "user-message", { text: `${n}`, by: "user" })) as [ThreadEvent, ThreadEvent, ThreadEvent, ThreadEvent];
   hear(app([thread("t1")]));
   const log = () => store().events["t1"]?.events;
   // Not open yet, so nothing is collected.
@@ -174,13 +178,16 @@ it("shows a thread's message so far when the view opens in the middle of one, on
   expect(live()?.text).toEqual({ n: "Next" });
 });
 
-it("falls back to the chat for state an older version saved", () => {
+it("falls back to Home for state an older version saved", () => {
   const home = { screen: { at: "chat" }, drafts: {} };
   for (const old of [undefined, null, "x", { route: "thread", threadId: "t1", tab: "threads" }, { screen: { at: "nowhere" }, drafts: [1] }, { screen: { at: "thread" } }]) {
     expect(readSaved(old)).toEqual(home);
   }
-  const saved = { screen: { at: "review", id: "t1" }, drafts: { chat: "Hello" } };
-  expect(readSaved(saved)).toEqual(saved);
+  expect(readSaved({ screen: { at: "settings", from: { at: "nowhere" } } })).toEqual(home);
+  for (const screen of [{ at: "review", id: "t1" }, { at: "settings", from: { at: "thread", id: "t1", from: "chat" } }]) {
+    const saved = { screen, drafts: { chat: "Hello" } };
+    expect(readSaved(saved)).toEqual(saved);
+  }
 });
 
 it("comes back to the same screen and text after VS Code throws the page away", async () => {
@@ -196,4 +203,30 @@ it("comes back to the same screen and text after VS Code throws the page away", 
   const second = (await reopen()).getState();
   expect(second.screen).toEqual({ at: "new-thread" });
   expect(second.drafts).toEqual({ [TASK_BOX]: "Fix it" });
+});
+
+it("goes back from Settings to where they were opened", () => {
+  hear(app([thread("t1")]));
+  store().go({ at: "thread", id: "t1", from: "chat" });
+  hear({ type: "navigate", view: "settings" }, { type: "navigate", view: "settings" });
+  expect(back(store().screen)).toEqual({ at: "thread", id: "t1", from: "chat" });
+  // Going to and fro between two pages that open over others does not pile them up.
+  const settings = store().screen;
+  hear({ type: "navigate", view: "new-thread" });
+  expect(back(store().screen)).toEqual(settings);
+  hear({ type: "navigate", view: "settings" });
+  expect(store().screen).toEqual(settings);
+});
+
+it("empties the box when a message that waited is passed on, also after the page was opened again", () => {
+  hear(app([]));
+  store().setDraft(CHAT_BOX, "And the docs");
+  const news = chat(1, "threads-finished", { threads: [{ id: "t1", name: "One", status: "completed" }] });
+  hear({ type: "appendChat", events: [news] });
+  expect(store().app?.chat.running).toBe(true);
+  expect(store().drafts[CHAT_BOX]).toBe("And the docs");
+  // The end of one turn and the start of the next can come together.
+  hear({ type: "appendChat", events: [chat(2, "turn-complete", { status: "completed", error: null }), chat(2, "user-message", { text: "And the docs" })] });
+  expect(store().app?.chat.running).toBe(true);
+  expect(store().drafts).toEqual({});
 });

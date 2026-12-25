@@ -164,10 +164,10 @@ describe("slugify", () => {
     expect(slugify("Memory page UI!")).toBe("memory-page-ui");
     expect(slugify("Café  déjà vu")).toBe("cafe-deja-vu");
     expect(slugify("../../etc")).toBe("etc");
-    expect(slugify("???")).toBe("thread");
+    expect(slugify("???")).toBe("task");
     expect(slugify("x".repeat(80))).toHaveLength(40);
-    expect(slugify("CON")).toBe("con-thread");
-    expect(slugify("lpt1")).toBe("lpt1-thread");
+    expect(slugify("CON")).toBe("con-task");
+    expect(slugify("lpt1")).toBe("lpt1-task");
     expect(slugify("console")).toBe("console");
   });
 });

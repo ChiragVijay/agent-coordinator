@@ -1,35 +1,44 @@
-import { nameFromTask, slugify } from "@agent-coordinator/core";
+import type { Place } from "@agent-coordinator/core";
 import { MAX_MESSAGE } from "../components/Composer";
-import { formatBytes } from "../components/format";
-import { Icon } from "../components/Icon";
-import { AgentNotice, CommitFirst, noCommit, NoRepo, Notice } from "../components/notices";
+import { AgentNotice, CommitFirst, noCommit, NoRepo } from "../components/notices";
 import { ModelPicker } from "../components/ModelPicker";
 import { PageHead } from "../components/PageHead";
-import { send } from "../host";
-import { NAME_BOX, TASK_BOX, useStore } from "../store";
+import { type Option, Pick } from "../components/Pick";
+import { back, backLabel, type Screen } from "../screen";
+import { TASK_BOX, useStore } from "../store";
 
-/** One question and one button. The name and the folder have good defaults and sit under Options. */
-export function NewThread() {
+const PLACES: Option<Place>[] = [
+  { value: "auto", label: "Auto", hint: "A worktree if it changes code" },
+  { value: "worktree", label: "Own worktree", hint: "Review and merge when done" },
+  { value: "folder", label: "My folder", hint: "Edits your files directly" },
+  { value: "read-only", label: "Read-only", hint: "Looks, but changes nothing" },
+];
+
+/** What to expect, under the box. */
+const ABOUT: Record<Place, (branch: string) => string> = {
+  auto: (branch) => `Codex works in its own copy of ${branch}, and asks before going outside it. You review and merge what it changes.`,
+  worktree: (branch) => `Codex works in its own copy of ${branch}, and asks before going outside it. You review and merge what it changes.`,
+  folder: () => "Codex edits the files in your folder, so there is nothing to merge afterwards. One task at a time can do this.",
+  "read-only": () => "Codex reads your folder and reports back. It cannot change anything.",
+};
+
+/** One question and one button. The place and the model have good defaults and sit in the box. */
+export function NewThread({ screen }: { screen: Screen }) {
   const app = useStore((s) => s.app)!;
   const task = useStore((s) => s.drafts[TASK_BOX] ?? "");
-  const name = useStore((s) => s.drafts[NAME_BOX] ?? "");
   const creating = useStore((s) => s.sending[TASK_BOX] !== undefined);
   const model = useStore((s) => s.newModel);
+  const place = useStore((s) => s.newPlace);
   const setDraft = useStore((s) => s.setDraft);
   const submit = useStore((s) => s.submit);
   const go = useStore((s) => s.go);
 
-  const folder = app.project?.worktrees;
-  if (!app.repo.ok || !folder) return <NoRepo app={app} />;
+  if (!app.repo.ok) return <NoRepo app={app} />;
 
   const codex = app.agents.find((a) => a.agent === "codex");
   const notReady = codex && codex.state !== "ready" ? codex : null;
-  const u = app.worktreeUsage;
-  const full = !!u && (u.count >= u.maxCount || (u.bytes !== null && u.bytes >= u.maxBytes));
   const empty = noCommit(app);
   const ready = task.trim().length > 0 && !notReady && !empty && !creating;
-  const slug = slugify(name.trim() || nameFromTask(task) || "new-thread");
-  const sep = folder.path.includes("\\") ? "\\" : "/";
 
   // The text stays here until the host opens the new thread, so a refused create loses nothing.
   const create = () => {
@@ -38,7 +47,7 @@ export function NewThread() {
       type: "createThread",
       agent: "codex",
       task: task.trim(),
-      ...(name.trim() && { name: name.trim() }),
+      place,
       ...((model?.model || model?.effort) && { model }),
     });
   };
@@ -51,7 +60,7 @@ export function NewThread() {
         create();
       }}
     >
-      <PageHead back="Back to threads" onBack={() => go({ at: "threads" })} title="New thread" />
+      <PageHead back={backLabel(screen)} onBack={() => go(back(screen))} title="New task" />
       <div className="scroll pad stack">
         {empty && <CommitFirst />}
         <div className="field">
@@ -75,72 +84,23 @@ export function NewThread() {
               }}
             />
             <div className="composer-bar">
+              <span className="grow left">
+                <Pick label="Where it works" icon="branch" options={PLACES} value={place} onPick={(newPlace) => useStore.setState({ newPlace })} />
+              </span>
               <ModelPicker
                 catalog={codex?.models}
-                under={app.models.threads}
+                under={app.settings.taskModel}
                 value={model}
                 onChange={(newModel) => useStore.setState({ newModel })}
               />
               <button type="submit" className="btn" disabled={!ready}>
-                {creating ? "Starting…" : "Start thread"}
+                {creating ? "Starting…" : "Start"}
               </button>
             </div>
           </div>
         </div>
         {notReady && <AgentNotice agent={notReady} />}
-        <p className="muted small">
-          Codex works freely in its own copy of {app.repo.branch}, asks before going outside it, and never merges by itself.
-        </p>
-        {full && u && (
-          <Notice
-            actions={
-              <>
-                <button type="button" className="btn btn-secondary" onClick={() => go({ at: "cleanup" })}>
-                  Clean up…
-                </button>
-                <button type="button" className="btn btn-quiet" onClick={() => send({ type: "openWorktreeSettings" })}>
-                  Change the limit
-                </button>
-              </>
-            }
-          >
-            This project is at its limit of {u.maxCount} copies or {formatBytes(u.maxBytes)}. You can go on, or make room first.
-          </Notice>
-        )}
-        <details>
-          <summary className="line-btn">
-            <Icon name="chevron" />
-            Options
-          </summary>
-          <div className="stack">
-            <label className="field">
-              <span className="label">Name</span>
-              <input
-                className="input"
-                maxLength={80}
-                placeholder={nameFromTask(task) || "Taken from the task"}
-                value={name}
-                onChange={(e) => setDraft(NAME_BOX, e.target.value)}
-              />
-            </label>
-            <div className="field">
-              <span className="label">Worktree</span>
-              <span className="small wrap" title={`${folder.path}${sep}${slug}`}>
-                {folder.label}
-                {sep}
-                {slug}
-              </span>
-              <button type="button" className="link small" onClick={() => send({ type: "openWorktreeSettings" })}>
-                Change where worktrees go
-              </button>
-            </div>
-            {codex?.models && (
-              <button type="button" className="link small" onClick={() => send({ type: "openModelSettings" })}>
-                Change the default model for threads
-              </button>
-            )}
-          </div>
-        </details>
+        <p className="muted small">{ABOUT[place](app.repo.branch)}</p>
       </div>
     </form>
   );

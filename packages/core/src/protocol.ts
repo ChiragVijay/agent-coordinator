@@ -6,7 +6,8 @@ import { ModelCatalog, ModelChoice, NO_CHOICE } from "./models";
 import { z } from "zod";
 import { ChatEvent, ChatState } from "./chat";
 import { DiffStats, ThreadDiff } from "./diff";
-import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, StorageMode, Thread, ThreadEvent } from "./schema";
+import { DEFAULT_LIMIT, MAX_LIMIT } from "./queue";
+import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, Place, StorageMode, Thread, ThreadEvent } from "./schema";
 
 export const RepoState = z.discriminatedUnion("ok", [
   /** `empty`: it has no commit yet, and threads start from one. The `openSourceControl` message leads to it. */
@@ -38,27 +39,45 @@ export const AgentStatus = z.object({
 });
 export type AgentStatus = z.infer<typeof AgentStatus>;
 
-/** The thread worktrees on disk and the limits the settings put on them. */
+/** The thread worktrees on disk. */
 export const WorktreeUsage = z.object({
   count: z.number().int().nonnegative(),
   /** Total size, or null until the first background measurement finishes. */
   bytes: z.number().nonnegative().nullable(),
   perThread: z.record(z.string(), z.number().nonnegative()),
-  maxCount: z.number().int().positive(),
-  maxBytes: z.number().positive(),
   measuredAt: z.string().nullable(),
 });
 export type WorktreeUsage = z.infer<typeof WorktreeUsage>;
 
-export const CleanupPolicy = z.enum(["onMerge", "idle", "never"]);
-export type CleanupPolicy = z.infer<typeof CleanupPolicy>;
+/** What the Settings page can change, besides where the memory and the worktrees are kept. */
+/** The sidebar's colours. "auto" takes them from VS Code's own theme. */
+export const THEMES = ["auto", "light", "paper", "dark", "midnight", "nord", "dracula", "catppuccin", "solarized"] as const;
+export const Theme = z.enum(THEMES);
+export type Theme = z.infer<typeof Theme>;
 
-export const WorktreeSettings = z.object({
-  cleanup: CleanupPolicy,
-  idleDays: z.number().int().positive(),
-  deleteMergedBranches: z.boolean(),
+export const Settings = z.object({
+  theme: Theme,
+  coordinatorModel: ModelChoice,
+  /** The coordinator's tasks start at once; otherwise each waits for the user's click. */
+  startTasks: z.boolean(),
+  /** For threads that have no choice of their own. */
+  taskModel: ModelChoice,
+  tasksAtOnce: z.number().int().min(1).max(MAX_LIMIT),
+  /** The coordinator's changes to the memory are made at once; otherwise each waits for the user's OK. */
+  autoMemory: z.boolean(),
+  removeAfterMerge: z.boolean(),
 });
-export type WorktreeSettings = z.infer<typeof WorktreeSettings>;
+export type Settings = z.infer<typeof Settings>;
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: "auto",
+  coordinatorModel: NO_CHOICE,
+  startTasks: true,
+  taskModel: NO_CHOICE,
+  tasksAtOnce: DEFAULT_LIMIT,
+  autoMemory: true,
+  removeAfterMerge: true,
+};
 
 /** A worktree that "Clean up now" can remove, or one it keeps and why. */
 export const CleanupCandidate = z.object({
@@ -116,12 +135,10 @@ export const AppState = z.object({
   /** Changes on each thread's branch against its base, for threads that have any. */
   stats: z.record(z.string(), DiffStats),
   worktreeUsage: WorktreeUsage.nullable(),
-  worktreeSettings: WorktreeSettings,
-  /** The models set for the coordinator, and for threads that have none of their own. */
-  models: z.object({ coordinator: ModelChoice, threads: ModelChoice }).default({ coordinator: NO_CHOICE, threads: NO_CHOICE }),
+  settings: Settings,
   /** Threads whose turn another VS Code window on the same repository is running now. */
   elsewhere: z.array(z.string()).default([]),
-  chat: ChatState.default({ running: false, elsewhere: false, previous: false }),
+  chat: ChatState.default({ running: false, elsewhere: false }),
   /** Threads being merged right now. A merge cannot be called back once it has started. */
   merging: z.array(z.string()).default([]),
   /** Threads whose last merge failed, until they are merged, sent a message or archived. */
@@ -134,7 +151,7 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("events"), threadId: z.string(), events: z.array(ThreadEvent), skipped: z.number() }),
   z.object({ type: z.literal("busy"), busy: z.boolean(), label: z.string().optional() }),
   z.object({ type: z.literal("error"), message: z.string() }),
-  z.object({ type: z.literal("navigate"), view: z.enum(["chat", "threads", "memory", "new-thread"]) }),
+  z.object({ type: z.literal("navigate"), view: z.enum(["chat", "threads", "memory", "new-thread", "settings"]) }),
   /** `review` opens its changes, which also say why a merge failed. */
   z.object({ type: z.literal("openThread"), id: z.string(), review: z.boolean().optional() }),
   /** New events for a thread whose log the webview already has. */
@@ -153,7 +170,7 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mergeResult"), threadId: z.string(), result: MergeResult }),
   z.object({ type: z.literal("cleanup"), candidates: z.array(CleanupCandidate) }),
   z.object({ type: z.literal("openCleanup") }),
-  /** The coordinator chat's whole log, in answer to `loadChat` and after `newChat`. */
+  /** The coordinator chat's whole log, in answer to `loadChat`. */
   z.object({ type: z.literal("chat"), events: z.array(ChatEvent) }),
   z.object({ type: z.literal("appendChat"), events: z.array(ChatEvent) }),
   /** The coordinator's reply as it streams, action block included (see `splitReply`). */
@@ -176,12 +193,14 @@ export const WebviewMessage = z.discriminatedUnion("type", [
     name: name.optional(),
     task: message.optional(),
     model: ModelChoice.nullable().optional(),
+    place: Place.optional(),
   }),
+  /** Starts a queued thread now, whatever it was waiting for. */
+  z.object({ type: z.literal("startThread"), id }),
   /** From its next message on. Null goes back to the settings. */
   z.object({ type: z.literal("setThreadModel"), id, model: ModelChoice.nullable() }),
-  /** Saved in the settings, so it holds for every project. */
-  z.object({ type: z.literal("setCoordinatorModel"), model: ModelChoice }),
-  z.object({ type: z.literal("openModelSettings") }),
+  /** Saved in VS Code's settings, so it holds for every project. */
+  z.object({ type: z.literal("saveSettings"), settings: Settings.partial() }),
   z.object({ type: z.literal("renameThread"), id, name }),
   z.object({ type: z.literal("archiveThread"), id }),
   z.object({ type: z.literal("restoreThread"), id }),
@@ -194,7 +213,7 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("dismissProposal"), id }),
   z.object({ type: z.literal("openMemoryFile") }),
   z.object({ type: z.literal("switchStorage") }),
-  z.object({ type: z.literal("openWorktreeSettings") }),
+  z.object({ type: z.literal("chooseWorktreeFolder") }),
   z.object({ type: z.literal("sendMessage"), id, text: message }),
   z.object({ type: z.literal("interruptTurn"), id }),
   z.object({ type: z.literal("respondApproval"), id, requestId: z.string().min(1), decision: ApprovalDecision }),
@@ -212,9 +231,8 @@ export const WebviewMessage = z.discriminatedUnion("type", [
     id,
     strategy: MergeStrategy,
     message: z.string().trim().min(1).max(10_000),
-    removeWorktree: z.boolean(),
-    deleteBranch: z.boolean(),
-    archive: z.boolean(),
+    /** Removes the worktree and the branch, and archives the thread. */
+    tidy: z.boolean(),
   }),
   z.object({ type: z.literal("listCleanup") }),
   z.object({ type: z.literal("cleanUp"), ids: z.array(id).min(1) }),
@@ -225,10 +243,10 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("loadChat") }),
   z.object({ type: z.literal("askCoordinator"), text: message }),
   z.object({ type: z.literal("stopCoordinator") }),
-  /** Starts the conversation over; memory and threads stay. */
-  z.object({ type: z.literal("newChat") }),
-  /** Brings back the chat that the last `newChat` set aside, while the new one is still empty. */
-  z.object({ type: z.literal("previousChat") }),
+  /** A new session for the coordinator; the conversation, memory and threads stay. */
+  z.object({ type: z.literal("restartCoordinator") }),
+  /** Takes back a change that the coordinator made to the memory. */
+  z.object({ type: z.literal("undoMemory"), id }),
   z.object({ type: z.literal("takeSuggestion"), id }),
   z.object({ type: z.literal("dismissSuggestion"), id }),
 ]);

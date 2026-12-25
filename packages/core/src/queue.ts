@@ -1,0 +1,29 @@
+import { hasTurnInProgress } from "./reduce";
+import { hasCopy, type Thread } from "./schema";
+
+/** How many threads work at once unless the settings say otherwise, and the most they can say. */
+export const DEFAULT_LIMIT = 5;
+export const MAX_LIMIT = 10;
+
+/** The agent is at work. One that waits for an approval, or is done, takes up no slot. */
+export const isWorking = (t: Pick<Thread, "status">): boolean => t.status === "running";
+
+/** What a thread that has not started its queued message waits for, besides a free slot. */
+export interface Wait {
+  for: Thread;
+  /** Its work has to be merged, its turn has to end, or it has to let go of the user's folder. */
+  until: "merged" | "done" | "folder";
+}
+
+/** Null when a free slot is all that keeps a queued thread from starting. */
+export function waitsFor(t: Thread, all: readonly Thread[]): Wait | null {
+  const before = t.queued?.after ? all.find((x) => x.id === t.queued?.after) : undefined;
+  if (before) {
+    // A copy is made from what is merged, so work that is only in another copy would be missing from it.
+    if (hasCopy(before) ? !before.merged : before.queued || hasTurnInProgress(before)) {
+      return { for: before, until: hasCopy(before) ? "merged" : "done" };
+    }
+  }
+  const editing = t.place === "folder" && all.find((x) => x.id !== t.id && x.place === "folder" && hasTurnInProgress(x));
+  return editing ? { for: editing, until: "folder" } : null;
+}

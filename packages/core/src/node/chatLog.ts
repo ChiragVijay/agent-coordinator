@@ -1,4 +1,5 @@
-import type { ChatEvent, Suggestion } from "../chat";
+import { type ChatEvent, startsTurn, type Suggestion } from "../chat";
+import { ROLE_ID } from "./coordinatorPrompt";
 import { KeyedQueue } from "./fsutil";
 import type { Store } from "./store";
 
@@ -12,8 +13,8 @@ export type NewChatEvent = Payload<ChatEvent>;
  */
 export class ChatLog {
   events: readonly ChatEvent[] = [];
-  /** This chat is empty, and there is an earlier one to go back to. */
-  previous = false;
+  /** How far into the file this has read, in bytes: the chat only ever grows. */
+  private end = 0;
   private readonly queue = new KeyedQueue();
 
   constructor(
@@ -22,7 +23,7 @@ export class ChatLog {
     private readonly tell: {
       /** New events, written here or by another window. */
       changed(events: readonly ChatEvent[]): void;
-      /** The log is another one now: a new chat was started, here or in another window. */
+      /** The log is another one now: the file was replaced or deleted. */
       replaced(events: readonly ChatEvent[]): void;
     },
   ) {}
@@ -50,50 +51,54 @@ export class ChatLog {
     });
   }
 
-  /** Starts an empty log. The old one stays in the project's folder under another name. */
-  startOver(): Promise<void> {
-    return this.queue.run("log", async () => {
-      await this.store.setChatAside(this.now());
-      await this.read();
-    });
-  }
-
-  /** Goes back to the chat that was set aside last. False when this one is not empty, or there is none. */
-  comeBack(): Promise<boolean> {
-    return this.queue.run("log", async () => {
-      await this.read();
-      if (this.events.length || !(await this.store.bringChatBack())) return false;
-      this.events = await this.store.readChat();
-      this.previous = false;
-      this.tell.replaced(this.events);
-      return true;
-    });
-  }
-
-  /** The last question has no end yet: it is being answered, or was when its window went away. */
+  /** The last turn has no end yet: it is being answered, or was when its window went away. */
   get open(): boolean {
-    return this.last("user-message", "turn-complete")?.type === "user-message";
+    const last = this.events.findLast((e) => startsTurn(e) || e.type === "turn-complete");
+    return !!last && startsTurn(last);
   }
 
-  /** The agent's own id for this conversation, to resume it by. */
+  /**
+   * The agent's own id for this conversation, to resume it by. Null after an update that changed
+   * the coordinator's instructions: an agent keeps the ones its session began with, so a resumed
+   * one would go on answering in a way this version may not read.
+   */
   get sessionId(): string | null {
-    const e = this.last("session-started");
-    return e?.type === "session-started" ? e.payload.sessionId : null;
+    const e = this.events.findLast((x) => x.type === "session-started" || x.type === "restarted");
+    return e?.type === "session-started" && e.payload.role === ROLE_ID ? e.payload.sessionId : null;
   }
 
-  /** How many questions have been asked in this chat. */
+  /** How many turns there have been. */
   get asked(): number {
-    return this.events.filter((e) => e.type === "user-message").length;
+    return this.events.filter(startsTurn).length;
   }
 
-  /** The suggestion, or null once it has been taken or dismissed. Undefined when this chat has none by that id. */
+  /** The suggestion, or null once it has been taken or dismissed. Undefined when there is none by that id. */
   suggestion(id: string): Suggestion | null | undefined {
-    if (this.events.some((e) => e.type === "suggestion-done" && e.payload.suggestionId === id)) return null;
+    if (this.answer(id)) return null;
     return this.events.flatMap((e) => (e.type === "agent-message" ? e.payload.suggestions : [])).find((s) => s.id === id);
   }
 
-  private last(...types: ChatEvent["type"][]): ChatEvent | undefined {
-    return this.events.filter((e) => types.includes(e.type)).at(-1);
+  /** What became of a suggestion. */
+  answer(id: string): Extract<ChatEvent, { type: "suggestion-done" }>["payload"] | undefined {
+    for (const e of this.events) if (e.type === "suggestion-done" && e.payload.suggestionId === id) return e.payload;
+    return undefined;
+  }
+
+  /** How often the coordinator put threads to work after others had finished, since it last heard from the user. */
+  get followUps(): number {
+    let count = 0;
+    let counting = false;
+    for (const e of this.events) {
+      if (e.type === "threads-finished") counting = true;
+      else if (e.type === "user-message" || (e.type === "suggestion-done" && e.payload.by === "user")) {
+        count = 0;
+        counting = false;
+      } else if (counting && e.type === "suggestion-done") {
+        count++;
+        counting = false;
+      }
+    }
+    return count;
   }
 
   private append(e: NewChatEvent): Promise<void> {
@@ -101,12 +106,12 @@ export class ChatLog {
   }
 
   private async read(then?: () => unknown): Promise<void> {
-    const before = this.events;
-    const now = (this.events = await this.store.readChat());
-    this.previous = !now.length && (await this.store.hasChatAside());
+    const tail = await this.store.readChatFrom(this.end);
+    this.end = tail.end;
+    if (tail.reset) this.events = tail.records;
+    else if (tail.records.length) this.events = [...this.events, ...tail.records];
     await then?.();
-    const grew = now.length >= before.length && (!before[0] || JSON.stringify(now[0]) === JSON.stringify(before[0]));
-    if (!grew) this.tell.replaced(now);
-    else if (now.length > before.length) this.tell.changed(now.slice(before.length));
+    if (tail.reset) this.tell.replaced(this.events);
+    else if (tail.records.length) this.tell.changed(tail.records);
   }
 }

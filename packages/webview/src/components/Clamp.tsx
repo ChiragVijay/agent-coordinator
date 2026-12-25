@@ -23,10 +23,11 @@ export function Clamp({ text, lines, children }: { text: string; lines: number; 
   );
 }
 
-/** What the user wrote. A very long message is folded, so the answer is not pages away from the question. */
-export function UserMessage({ text }: { text: string }) {
+/** What an agent was asked. A very long message is folded, so the answer is not pages away from the question. */
+export function UserMessage({ text, from }: { text: string; /** Whose words they are, when not the user's own. */ from?: string | undefined }) {
   return (
     <div className="msg">
+      {from && <p className="muted small">{from}</p>}
       <Clamp text={text} lines={12} />
     </div>
   );

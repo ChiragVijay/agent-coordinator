@@ -1,6 +1,5 @@
-import { Component, type ReactNode, useEffect, useRef } from "react";
-import { ErrorBar } from "./components/ErrorBar";
-import { focusComposer } from "./components/Composer";
+import { Component, type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { ErrorBar, NoticeBar } from "./components/ErrorBar";
 import { placeFocus } from "./components/focus";
 import { Icon } from "./components/Icon";
 import { send } from "./host";
@@ -11,12 +10,13 @@ import { CleanupView } from "./views/CleanupView";
 import { MemoryPage } from "./views/MemoryPage";
 import { NewThread } from "./views/NewThread";
 import { ReviewView } from "./views/ReviewView";
+import { SettingsPage } from "./views/SettingsPage";
 import { ThreadList } from "./views/ThreadList";
 import { ThreadView } from "./views/ThreadView";
 
 const TABS = [
-  { at: "chat", label: "Chat" },
-  { at: "threads", label: "Threads" },
+  { at: "chat", label: "Home" },
+  { at: "threads", label: "Tasks" },
   { at: "memory", label: "Memory" },
 ] as const;
 
@@ -24,17 +24,28 @@ export function App() {
   const ready = useStore((s) => s.app !== null);
   const screen = useStore((s) => s.screen);
   const busy = useStore((s) => s.busy);
+  const theme = useStore((s) => s.app?.settings.theme);
   const go = useStore((s) => s.go);
   const main = useRef<HTMLElement>(null);
+  const before = useRef(screen);
   // Every other page has its own bar, with the way back.
   const isTab = TABS.some((t) => t.at === screen.at);
   const key = "id" in screen ? `${screen.at} ${screen.id}` : screen.at;
+
+  // The extension has put the theme on the page already; this follows a change to it.
+  useLayoutEffect(() => {
+    if (theme) document.body.dataset.look = theme;
+  }, [theme]);
 
   // The control that opened this screen is often gone with the last one, and the keyboard with
   // it. Go to where the new screen starts, also when the screen that was asked for is this one.
   useEffect(() => {
     if (!ready) return;
-    return placeFocus(() => main.current?.querySelector<HTMLElement>("[data-autofocus]") ?? main.current);
+    // Back in the list, the keyboard goes on from the task that was open.
+    const left = before.current;
+    before.current = screen;
+    const row = screen.at === "threads" && "id" in left && `[data-task="${CSS.escape(left.id)}"]`;
+    return placeFocus(() => main.current?.querySelector<HTMLElement>("[data-autofocus]") ?? (row ? main.current?.querySelector<HTMLElement>(row) : null) ?? main.current);
   }, [screen, ready]);
 
   return (
@@ -51,33 +62,15 @@ export function App() {
               {t.label}
             </button>
           ))}
-          {screen.at === "chat" && <NewChat />}
           {screen.at === "memory" && <OpenMemoryFile />}
         </nav>
       )}
       <main className="page" ref={main} tabIndex={-1}>
         <Boundary key={key}>{ready ? <Page screen={screen} /> : <p className="muted pad">Loading…</p>}</Boundary>
       </main>
+      <NoticeBar />
       <ErrorBar />
     </div>
-  );
-}
-
-/** Starts the conversation over. Only there once there is one, and not in the middle of an answer. */
-function NewChat() {
-  const ready = useStore((s) => {
-    const { chat, repo } = s.app ?? {};
-    return !!repo?.ok && !chat?.running && !chat?.elsewhere && s.chat.events.some((e) => e.type === "user-message" || e.type === "agent-message");
-  });
-  if (!ready) return null;
-  const start = () => {
-    send({ type: "newChat" });
-    focusComposer();
-  };
-  return (
-    <button type="button" className="icon-btn" aria-label="New chat" title="New chat. Memory and threads stay." onClick={start}>
-      <Icon name="compose" />
-    </button>
   );
 }
 
@@ -101,9 +94,11 @@ function Page({ screen }: { screen: Screen }) {
     case "memory":
       return <MemoryPage show={screen.section} />;
     case "new-thread":
-      return <NewThread />;
+      return <NewThread screen={screen} />;
     case "cleanup":
-      return <CleanupView />;
+      return <CleanupView screen={screen} />;
+    case "settings":
+      return <SettingsPage screen={screen} />;
     case "thread":
       return <ThreadView screen={screen} />;
     case "review":
@@ -122,7 +117,7 @@ class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
     return (
       <section className="pad stack">
         <h1 className="title">This page ran into a problem</h1>
-        <p className="muted">Your threads and memory are safe.</p>
+        <p className="muted">Your tasks and memory are safe.</p>
         <div className="row">
           <button type="button" className="btn" onClick={() => this.setState({ failed: false })}>
             Try again
@@ -135,7 +130,7 @@ class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
               useStore.getState().go({ at: "threads" });
             }}
           >
-            Go to threads
+            Go to tasks
           </button>
         </div>
       </section>

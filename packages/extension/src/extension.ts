@@ -27,7 +27,7 @@ export function activate(context: vscode.ExtensionContext): AgentCoordinatorApi 
   controller = c;
   const provider = new HomeViewProvider(context.extensionUri, c);
 
-  const reveal = (view: "chat" | "threads" | "memory" | "new-thread") => c.reveal({ type: "navigate", view });
+  const reveal = (view: "chat" | "threads" | "memory" | "new-thread" | "settings") => c.reveal({ type: "navigate", view });
   const safely = (fn: () => Promise<void>) => async () => {
     try {
       await fn();
@@ -46,14 +46,13 @@ export function activate(context: vscode.ExtensionContext): AgentCoordinatorApi 
     vscode.window.registerWebviewViewProvider(HomeViewProvider.viewId, provider, {
       webviewOptions: { retainContextWhenHidden: false },
     }),
-    vscode.commands.registerCommand("agentCoordinator.newThread", () => reveal("new-thread")),
-    vscode.commands.registerCommand("agentCoordinator.showChat", () => reveal("chat")),
-    vscode.commands.registerCommand("agentCoordinator.showThreads", () => reveal("threads")),
+    vscode.commands.registerCommand("agentCoordinator.newTask", () => reveal("new-thread")),
+    vscode.commands.registerCommand("agentCoordinator.showHome", () => reveal("chat")),
+    vscode.commands.registerCommand("agentCoordinator.showTasks", () => reveal("threads")),
     vscode.commands.registerCommand("agentCoordinator.showMemory", () => reveal("memory")),
     vscode.commands.registerCommand("agentCoordinator.openMemoryFile", safely(() => c.openMemoryFile())),
-    vscode.commands.registerCommand("agentCoordinator.switchStorage", safely(() => c.switchStorage())),
-    vscode.commands.registerCommand("agentCoordinator.refresh", () => c.reload()),
-    vscode.commands.registerCommand("agentCoordinator.rescanAgents", () => c.rescanAgents()),
+    vscode.commands.registerCommand("agentCoordinator.showSettings", () => reveal("settings")),
+    vscode.commands.registerCommand("agentCoordinator.refresh", () => Promise.all([c.reload(), c.rescanAgents()])),
     vscode.commands.registerCommand("agentCoordinator.showLogs", () => log.show(true)),
     vscode.commands.registerCommand("agentCoordinator.cleanUpWorktrees", () => c.reveal({ type: "openCleanup" })),
   );

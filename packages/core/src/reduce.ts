@@ -33,8 +33,14 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
       return { ...t, keptReason: event.payload.reason };
     case "worktree-restored":
       return { ...t, worktreePath: event.payload.worktreePath, keptReason: null };
+    case "worktree-created":
+      return { ...t, ...event.payload };
+    case "queued":
+      return { ...t, queued: event.payload };
     case "user-message":
-      return { ...t, note: null };
+      return { ...t, note: null, queued: null, askedBy: event.payload.by };
+    case "agent-message":
+      return { ...t, said: start(event.payload.text) || t.said };
     case "session-started":
       return { ...t, agentSessionId: event.payload.sessionId };
     case "turn-started":
@@ -67,10 +73,17 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
     case "merged":
       return { ...t, merged: { commit: event.payload.commit, into: event.payload.into, at: event.ts, tip: event.payload.tip } };
     default:
-      // Steps (messages, commands, file changes) live in the log, not the snapshot.
+      // Steps (commands, file changes) live in the log, not the snapshot.
       return t;
   }
 }
+
+/** The start of a message, on one line. */
+function start(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > SAID_LIMIT ? `${line.slice(0, SAID_LIMIT)}…` : line;
+}
+const SAID_LIMIT = 300;
 
 function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);

@@ -1,16 +1,15 @@
-import { memo, useEffect, useRef, useState } from "react";
-import { ACTIONS_FENCE, type ChatEvent, type MemoryChange, splitReply, type Suggestion } from "@agent-coordinator/core";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { ACTIONS_FENCE, type ChatEvent, type MemoryChange, splitReply, startsTurn, type Suggestion, type Thread } from "@agent-coordinator/core";
 import { Clamp, UserMessage } from "../components/Clamp";
 import { Composer, focusComposer } from "../components/Composer";
 import { ContextRing } from "../components/ContextRing";
 import { Follow } from "../components/Follow";
-import { listed } from "../components/format";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
 import { ModelPicker } from "../components/ModelPicker";
 import { Activity, AgentNotice, Announce, CommitFirst, noCommit, NoRepo, Problem } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
-import { needsYou, type Now, useNow } from "../components/threads";
+import { markOf, needsYou, type Now, useNow, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { CHAT_BOX, useStore } from "../store";
@@ -20,9 +19,13 @@ type Done = Ev<"suggestion-done">["payload"];
 
 const ask = (text: string) => ({ type: "askCoordinator", text }) as const;
 
-const usageOf = (events: readonly ChatEvent[]) => events.filter((e) => e.type === "usage").at(-1)?.payload.usage ?? null;
+/** Null until the first answer, also of a new session, which starts out empty. */
+const usageOf = (events: readonly ChatEvent[]) => {
+  const e = events.findLast((x) => x.type === "usage" || x.type === "session-started" || x.type === "restarted");
+  return e?.type === "usage" ? e.payload.usage : null;
+};
 
-/** The home screen: a conversation with the coordinator, which reads and suggests but changes nothing itself. */
+/** Home: the one conversation with the coordinator, which puts tasks to work and hears how they end. */
 export function ChatView() {
   const now = useNow();
   const { app } = now;
@@ -34,6 +37,9 @@ export function ChatView() {
     if (project && !loaded) loadChat();
   }, [project, loaded, loadChat]);
 
+  const done = useMemo(() => answers(events), [events]);
+  const cards = useMemo(() => cardsOf(events, done), [events, done]);
+
   if (!app.repo.ok) return <NoRepo app={app} />;
   const codex = app.agents.find((a) => a.agent === "codex");
   const notReady = codex && codex.state !== "ready" ? codex : null;
@@ -43,11 +49,11 @@ export function ChatView() {
 
   return (
     <div className="screen">
-      <NeedsYou now={now} />
-      <Follow label="Conversation with the coordinator">
+      <NeedsYou now={now} shown={cards.newest} />
+      <Follow label="Conversation with the coordinator" page="chat" asked={events.filter((e) => e.type === "user-message").length}>
         {!empty && (
           <div className="rows">
-            <Conversation events={events} canAct={!notReady} canStart={canStart} busy={running || elsewhere} />
+            <Conversation events={events} done={done} cards={cards} canAct={!notReady} canStart={canStart} busy={running || elsewhere} />
           </div>
         )}
         {empty && loaded && !running && <Greeting now={now} blocked={!!notReady || elsewhere} />}
@@ -55,21 +61,22 @@ export function ChatView() {
       </Follow>
       <footer className="foot">
         {notReady && <AgentNotice agent={notReady} />}
-        {!canStart && offersThread(events) && <CommitFirst />}
+        {!canStart && offersTask(events) && <CommitFirst />}
         <Composer
           box={CHAT_BOX}
           who="the coordinator"
-          placeholder={empty ? "Message the coordinator" : "Reply"}
+          placeholder="Message the coordinator"
+          waits
           message={ask}
           working={running}
           onStop={elsewhere ? undefined : () => send({ type: "stopCoordinator" })}
           blocked={!!notReady || elsewhere}
         >
-          <ContextRing usage={usageOf(events)} who="the coordinator" fresh="New chat starts fresh, and keeps the memory." />
+          <ContextRing usage={usageOf(events)} fresh="Your project memory stays." />
           <ModelPicker
             catalog={codex?.models}
-            value={app.models.coordinator}
-            onChange={(model) => send({ type: "setCoordinatorModel", model })}
+            value={app.settings.coordinatorModel}
+            onChange={(coordinatorModel) => useStore.getState().saveSettings({ coordinatorModel })}
           />
         </Composer>
       </footer>
@@ -77,28 +84,48 @@ export function ChatView() {
   );
 }
 
-/** Threads waiting for the user, so the home screen answers "is anything stuck on me?". */
-function NeedsYou({ now }: { now: Now }) {
-  const go = useStore((s) => s.go);
-  const all = needsYou(now);
+/**
+ * Tasks waiting for the user, so Home answers "is anything stuck on me?" in one line, with the
+ * rest a click away. One with its card in the newest reply is in sight there already.
+ */
+function NeedsYou({ now, shown }: { now: Now; shown: ReadonlySet<string> }) {
+  const [open, setOpen] = useState(false);
+  const all = needsYou(now).filter(({ thread }) => !shown.has(thread.id));
   if (!all.length) return null;
-  const shown = all.length > 3 ? all.slice(0, 2) : all;
+  const more = all.length - 1;
   return (
     <section className="needs-you" aria-label="Needs you">
-      {shown.map(({ thread, want }) => (
-        <ThreadRow
-          key={thread.id}
-          thread={thread}
-          want={want}
-          to={{ at: want === "Ready to review" || want === "Merge failed" ? "review" : "thread", id: thread.id, from: "chat" }}
-        />
+      {(open ? all : all.slice(0, 1)).map(({ thread, want }, i) => (
+        <div key={thread.id} className="needs-row">
+          <ThreadRow
+            thread={thread}
+            want={want}
+            to={want === "Ready to review" || want === "Merge failed" ? { at: "review", id: thread.id, from: "chat", direct: true } : { at: "thread", id: thread.id, from: "chat" }}
+          />
+          {i === 0 && more > 0 && (
+            <button type="button" className="tool-btn" aria-expanded={open} aria-label={`${more} more need you`} title={`${more} more need you`} onClick={() => setOpen(!open)}>
+              {!open && `+${more}`}
+              <Icon name="chevron" />
+            </button>
+          )}
+        </div>
       ))}
-      {all.length > shown.length && (
-        <button type="button" className="line-btn" onClick={() => go({ at: "threads" })}>
-          {all.length - shown.length} more need you
-        </button>
-      )}
     </section>
+  );
+}
+
+/** A task that is done, as a line that leads to it. */
+function Finished({ id, name, status }: Ev<"threads-finished">["payload"]["threads"][number]) {
+  const go = useStore((s) => s.go);
+  const here = useStore((s) => s.app?.threads.some((t) => t.id === id) ?? false);
+  const failed = status === "failed";
+  const text = `${name} ${failed ? "stopped with an error" : "finished"}`;
+  if (!here) return <p className="event">{text}</p>;
+  return (
+    <button type="button" className="line-btn" onClick={() => go({ at: "thread", id, from: "chat" })}>
+      <Icon name={failed ? "alert" : "check"} />
+      {text}
+    </button>
   );
 }
 
@@ -111,11 +138,12 @@ function askAgain(text: string): void {
 function Greeting({ now, blocked }: { now: Now; blocked: boolean }) {
   const { app } = now;
   const sending = useStore((s) => s.sending[CHAT_BOX] !== undefined);
-  const [returning, goBack] = usePending();
   return (
     <div className="greeting">
       <h1 className="title">Ask about {app.project?.name ?? "this project"}, or say what you want done</h1>
-      <p className="muted">The coordinator knows the code, the memory and every thread. It suggests work, and you decide what starts.</p>
+      <p className="muted">
+        The coordinator knows the code, the memory and every task. {app.settings.startTasks ? "It starts the tasks, and you approve every merge." : "It suggests tasks, and you decide what starts."}
+      </p>
       <ul className="cards">
         {starters(now).map((text) => (
           <li key={text}>
@@ -125,21 +153,6 @@ function Greeting({ now, blocked }: { now: Now; blocked: boolean }) {
           </li>
         ))}
       </ul>
-      {app.chat.previous && (
-        <button
-          type="button"
-          className="line-btn"
-          disabled={returning || sending}
-          onClick={() => {
-            goBack();
-            send({ type: "previousChat" });
-            focusComposer();
-          }}
-        >
-          <Icon name="back" />
-          Back to the previous chat
-        </button>
-      )}
     </div>
   );
 }
@@ -161,40 +174,103 @@ function answers(events: readonly ChatEvent[]): Map<string, Done> {
   return new Map(events.flatMap((e) => (e.type === "suggestion-done" ? [[e.payload.suggestionId, e.payload]] : [])));
 }
 
-/** There is a thread to start among the suggestions that wait for an answer. */
-function offersThread(events: readonly ChatEvent[]): boolean {
+/** There is a task to start among the suggestions that wait for an answer. */
+function offersTask(events: readonly ChatEvent[]): boolean {
   const done = answers(events);
   return events.some((e) => e.type === "agent-message" && e.payload.suggestions.some((s) => s.type === "start-thread" && !done.has(s.id)));
+}
+
+/** The tasks each reply has a card for besides its suggestions, and the place of every task's last card. */
+interface Cards {
+  finished: Map<ChatEvent, string[]>;
+  last: Map<string, ChatEvent>;
+  /** The tasks with their last card in the newest reply, which is in sight where the conversation ends. */
+  newest: ReadonlySet<string>;
+}
+
+/** A task that finished gets its card under what the coordinator says about it. */
+function cardsOf(events: readonly ChatEvent[], done: Map<string, Done>): Cards {
+  const cards = { finished: new Map<ChatEvent, string[]>(), last: new Map<string, ChatEvent>() };
+  let news: string[] = [];
+  let reply: ChatEvent | null = null;
+  const close = () => {
+    if (reply && news.length) {
+      cards.finished.set(reply, news);
+      for (const id of news) cards.last.set(id, reply);
+    }
+    news = [];
+    reply = null;
+  };
+  for (const e of events) {
+    if (startsTurn(e)) close();
+    if (e.type === "threads-finished") news = e.payload.threads.map((t) => t.id);
+    if (e.type !== "agent-message") continue;
+    reply = e;
+    for (const s of e.payload.suggestions) {
+      const id = done.get(s.id)?.threadId;
+      if (!id) continue;
+      cards.last.set(id, e);
+      news = news.filter((x) => x !== id);
+    }
+  }
+  close();
+  const end = events.findLast((e) => startsTurn(e) || e.type === "agent-message");
+  return { ...cards, newest: new Set([...cards.last].flatMap(([id, e]) => (e === end ? [id] : []))) };
 }
 
 /** Everything stored so far. Streamed text is separate, so a token never re-renders this. */
 const Conversation = memo(function Conversation({
   events,
+  done,
+  cards,
   canAct,
   canStart,
   busy,
 }: {
   events: readonly ChatEvent[];
+  done: Map<string, Done>;
+  cards: Cards;
   canAct: boolean;
   canStart: boolean;
   busy: boolean;
 }) {
-  const done = answers(events);
+  const undone = new Set(events.flatMap((e) => (e.type === "memory-undone" ? [e.payload.changeId] : [])));
   return events.map((e, i) => {
     switch (e.type) {
       case "user-message":
         return <UserMessage key={i} text={e.payload.text} />;
+      case "threads-finished":
+        return (
+          <div key={i}>
+            {e.payload.threads.map((t) => (
+              <Finished key={t.id} {...t} />
+            ))}
+          </div>
+        );
+      case "restarted":
+        return (
+          <p key={i} className="event">
+            The coordinator was restarted
+          </p>
+        );
       case "agent-message":
         return (
           <div key={i} className="reply">
             {e.payload.text && <Markdown text={e.payload.text} />}
-            <MemoryLine changes={e.payload.memory} />
             <ul className="cards">
               {e.payload.suggestions.map((s) => (
-                <SuggestionCard key={s.id} suggestion={s} done={done.get(s.id)} canAct={canAct && (canStart || s.type !== "start-thread")} />
+                <SuggestionCard
+                  key={s.id}
+                  suggestion={s}
+                  done={done.get(s.id)}
+                  canAct={canAct && (canStart || s.type !== "start-thread")}
+                  last={cards.last.get(done.get(s.id)?.threadId ?? "") === e}
+                />
               ))}
+              {cards.finished.get(e)?.map((id) => <TaskCard key={id} id={id} last={cards.last.get(id) === e} told />)}
               {e.payload.memory.map((c) => !c.applied && <MemorySuggestion key={c.heading} heading={c.heading} />)}
             </ul>
+            {e.payload.memory.map((c) => c.applied && <MemoryLine key={c.heading} change={c} undone={!!c.undo && undone.has(c.undo.id)} />)}
           </div>
         );
       case "turn-complete":
@@ -205,8 +281,9 @@ const Conversation = memo(function Conversation({
   });
 });
 
+/** What the user asked in the last turn. Null when it was about tasks that finished. */
 function lastAsked(events: readonly ChatEvent[]): string | null {
-  const last = events.findLast((e) => e.type === "user-message");
+  const last = events.findLast(startsTurn);
   return last?.type === "user-message" ? last.payload.text : null;
 }
 
@@ -237,18 +314,43 @@ function TurnEnd({ event: e, retry }: { event: Ev<"turn-complete">; retry: strin
   );
 }
 
-/** What the coordinator wrote down by itself. What it would like to change in the user's own words is a suggestion. */
-function MemoryLine({ changes }: { changes: readonly MemoryChange[] }) {
+/** What the coordinator wrote down by itself, and the way to take it back. */
+function MemoryLine({ change: c, undone }: { change: MemoryChange; undone: boolean }) {
   const go = useStore((s) => s.go);
-  const headings = changes.filter((c) => c.applied).map((c) => c.heading);
-  const [first] = headings;
-  if (!first) return null;
+  const [undoing, undo] = usePending(undone);
   return (
-    <button type="button" className="line-btn" onClick={() => go({ at: "memory", section: first })}>
-      <Icon name="book" />
-      Updated {listed(headings)} in memory
-    </button>
+    <div className="mem-line">
+      <button type="button" className="line-btn grow" title="Show it in the memory" onClick={() => go({ at: "memory", section: c.heading })}>
+        <Icon name="book" />
+        <span>{undone ? `Took back the change to ${c.heading}` : whatChanged(c)}</span>
+      </button>
+      {c.undo && !undone && (
+        <button
+          type="button"
+          className="link small"
+          aria-label={`Undo the change to ${c.heading}`}
+          disabled={undoing}
+          onClick={() => {
+            undo();
+            send({ type: "undoMemory", id: c.undo!.id });
+          }}
+        >
+          Undo
+        </button>
+      )}
+    </div>
   );
+}
+
+/** "Added to Decisions: every write to disk is atomic", or only which section it was when more has changed. */
+function whatChanged({ heading, undo }: MemoryChange): string {
+  const lines = (text: string | null) => (text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const before = lines(undo?.before ?? null);
+  const after = lines(undo?.after ?? null);
+  const added = after.filter((l) => !before.includes(l));
+  if (!added.length || !before.every((l) => after.includes(l))) return `Updated ${heading} in the memory`;
+  const first = added[0]!.replace(/^([-*]|\d+\.)\s+/, "").replace(/[*`]+/g, "");
+  return added.length > 1 ? `Added ${added.length} lines to ${heading}` : `Added to ${heading}: ${first}`;
 }
 
 /** A change to a section the user wrote, for as long as it waits for an answer on the memory page. */
@@ -268,14 +370,57 @@ function MemorySuggestion({ heading }: { heading: string }) {
   );
 }
 
-/** Work the coordinator suggests. It becomes a link to the thread once the user has taken it. */
-function SuggestionCard({ suggestion: s, done, canAct }: { suggestion: Suggestion; done: Done | undefined; canAct: boolean }) {
+/** A task as it stands now. The last card of one that waits for a review has the button for that. */
+function TaskCard({
+  id,
+  last,
+  told = false,
+  ref,
+  arrives = false,
+}: {
+  id: string | null;
+  last: boolean;
+  /** The line above the reply has said that it finished. */
+  told?: boolean;
+  ref?: React.Ref<HTMLLIElement>;
+  arrives?: boolean;
+}) {
+  const now = useNow();
+  const thread = now.app.threads.find((t) => t.id === id);
+  if (told && (!thread || (markOf(now, thread) === "done" && !thread.merged))) return null;
+  return (
+    <li className={arrives ? "taken arrive" : "taken"} ref={ref}>
+      {thread ? <TaskState thread={thread} last={last} /> : <p className="muted small pad">This task is no longer here.</p>}
+    </li>
+  );
+}
+
+function TaskState({ thread: t, last }: { thread: Thread; last: boolean }) {
+  const go = useStore((s) => s.go);
+  const want = wants(useNow(), t);
+  const review = want === "Ready to review" || want === "Merge failed";
+  return (
+    <>
+      <ThreadRow thread={t} card={last || "brief"} to={{ at: "thread", id: t.id, from: "chat" }} />
+      {last && review && (
+        <div className="row">
+          <button type="button" className="btn" onClick={() => go({ at: "review", id: t.id, from: "chat", direct: true })}>
+            {want === "Merge failed" ? "See why" : "Review and merge"}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Work the coordinator wants done. It becomes the task's card once it has started, by itself or by a click. */
+function SuggestionCard({ suggestion: s, done, canAct, last }: { suggestion: Suggestion; done: Done | undefined; canAct: boolean; last: boolean }) {
   const threadId = done ? done.threadId : s.type === "message-thread" ? s.threadId : null;
   const thread = useStore((st) => st.app?.threads.find((t) => t.id === threadId));
   const [pending, start] = usePending(done);
   const [pressed, setPressed] = useState<"takeSuggestion" | "dismissSuggestion" | null>(null);
   const card = useRef<HTMLLIElement>(null);
-  // The button that was pressed goes away with the answer; the keyboard goes to the thread's link.
+  // The button that was pressed goes away with the answer; the keyboard goes to the task's link.
   useEffect(() => {
     if (!done || !pressed || document.activeElement !== document.body) return;
     const link = card.current?.querySelector("button");
@@ -284,23 +429,9 @@ function SuggestionCard({ suggestion: s, done, canAct }: { suggestion: Suggestio
   }, [done, pressed]);
 
   if (done?.outcome === "dismissed") return null;
-  const newThread = s.type === "start-thread";
-  if (done) {
-    return (
-      <li className={pressed ? "taken arrive" : "taken"} ref={card}>
-        {thread ? (
-          <ThreadRow
-            thread={thread}
-            name={newThread ? thread.name : `Sent to ${thread.name}`}
-            to={{ at: "thread", id: thread.id, from: "chat" }}
-          />
-        ) : (
-          <p className="muted small pad">This thread is no longer here.</p>
-        )}
-      </li>
-    );
-  }
+  if (done) return <TaskCard id={done.threadId} last={last} ref={card} arrives={!!pressed} />;
 
+  const newThread = s.type === "start-thread";
   const why = newThread ? null : whyNot(thread);
   const taking = pending && pressed === "takeSuggestion";
   const answer = (type: "takeSuggestion" | "dismissSuggestion") => {
@@ -310,10 +441,10 @@ function SuggestionCard({ suggestion: s, done, canAct }: { suggestion: Suggestio
   };
   return (
     <li className="card suggestion" ref={card}>
-      <strong>{newThread ? s.name : `Message ${thread?.name ?? "a thread that is no longer here"}`}</strong>
+      <strong>{newThread ? s.name : `Message ${thread?.name ?? "a task that is no longer here"}`}</strong>
       <Clamp text={newThread ? s.task : s.text} lines={2}>
         <button type="button" className="btn btn-secondary" disabled={!canAct || pending || !!why} onClick={() => answer("takeSuggestion")}>
-          {newThread ? (taking ? "Starting…" : "Start thread") : taking ? "Sending…" : "Send message"}
+          {newThread ? (taking ? "Starting…" : "Start task") : taking ? "Sending…" : "Send message"}
         </button>
         <button type="button" className="btn btn-quiet" disabled={pending} onClick={() => answer("dismissSuggestion")}>
           Dismiss
@@ -327,7 +458,7 @@ function SuggestionCard({ suggestion: s, done, canAct }: { suggestion: Suggestio
 /** Why a message cannot go to a thread right now, or null when it can. */
 function whyNot(t: { status: string } | undefined): string | null {
   if (!t) return "It cannot be sent.";
-  if (t.status === "archived") return "This thread is archived.";
+  if (t.status === "archived") return "This task is archived.";
   return t.status === "idle" ? null : "Wait until it stops working.";
 }
 

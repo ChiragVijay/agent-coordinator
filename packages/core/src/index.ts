@@ -8,6 +8,7 @@ export * from "./schema";
 export * from "./models";
 export * from "./chat";
 export * from "./reduce";
+export * from "./queue";
 export * from "./memory";
 export * from "./protocol";
 export * from "./agents";

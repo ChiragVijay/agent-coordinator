@@ -1,28 +1,32 @@
 import { lstat, readdir } from "node:fs/promises";
 import * as path from "node:path";
-import type { CleanupCandidate, CleanupPolicy } from "../protocol";
+import type { DiffStats } from "../diff";
+import type { CleanupCandidate } from "../protocol";
 import type { Thread } from "../schema";
 import type { Git } from "./git";
 import { count } from "../ids";
 import { hasTurnInProgress } from "../reduce";
 
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+/** From here on a thread counts as left behind, and "Clean up" offers its copy. */
+const IDLE_DAYS = 7;
 
 /**
  * Worktrees that "Clean up now" offers to remove: merged threads, archived ones whose
- * worktree was kept, and threads idle for `idleDays`. Running threads are never listed.
+ * worktree was kept, and threads idle for a week. Running threads are never listed.
  * A worktree with uncommitted changes is listed as kept, with how many files.
  */
 export async function cleanupCandidates(
   git: Git,
   threads: readonly Thread[],
-  opts: { idleDays: number; now: Date; sizes: Readonly<Record<string, number>>; exists(p: string): Promise<boolean> },
+  opts: { now: Date; sizes: Readonly<Record<string, number>>; exists(p: string): Promise<boolean> },
 ): Promise<CleanupCandidate[]> {
   const out: CleanupCandidate[] = [];
   for (const t of threads) {
     if (!t.worktreePath || hasTurnInProgress(t)) continue;
     if (!(await opts.exists(t.worktreePath))) continue;
-    const reason = whyRemovable(t, opts.idleDays, opts.now);
+    const reason = whyRemovable(t, opts.now);
     if (!reason) continue;
     const changes = await git.status(t.worktreePath, true).catch(() => null);
     out.push({
@@ -42,20 +46,22 @@ export async function cleanupCandidates(
 }
 
 /** Why a thread's worktree can go, or null when it should stay. */
-export function whyRemovable(t: Thread, idleDays: number, now: Date): string | null {
+export function whyRemovable(t: Thread, now: Date): string | null {
   if (t.merged) return `Merged ${ago(t.merged.at, now)}`;
   if (t.status === "archived") return "Archived, branch kept";
   const idle = (now.getTime() - Date.parse(t.updatedAt)) / DAY;
-  if (idle >= idleDays) return `Idle ${Math.floor(idle)} days`;
+  if (idle >= IDLE_DAYS) return `Idle ${Math.floor(idle)} days`;
   return null;
 }
 
-/** Threads whose worktree the cleanup setting removes on its own (it skips any with changes). */
-export function autoCleanupIds(threads: readonly Thread[], policy: CleanupPolicy, idleDays: number, now: Date): string[] {
-  if (policy !== "idle") return [];
+/**
+ * Copies nobody chose that turned out not to be needed: the agent finished without changing
+ * anything, an hour ago or more. They go on their own, and come back if the thread goes on.
+ */
+export function unneededCopies(threads: readonly Thread[], changes: (id: string) => DiffStats | null, now: Date): string[] {
   return threads
-    .filter((t) => t.worktreePath && !hasTurnInProgress(t))
-    .filter((t) => whyRemovable(t, idleDays, now) !== null && !t.keptReason)
+    .filter((t) => t.place === "auto" && t.worktreePath && t.status === "idle" && !t.queued && !t.note && t.said !== null)
+    .filter((t) => !changes(t.id) && now.getTime() - Date.parse(t.updatedAt) >= HOUR)
     .map((t) => t.id);
 }
 

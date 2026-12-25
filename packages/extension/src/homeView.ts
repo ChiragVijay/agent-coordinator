@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { PRODUCT_NAME } from "@agent-coordinator/core";
 import type { Controller } from "./controller";
+import { readSettings } from "./settings";
 
 /** Sidebar view that hosts the React webview. All state lives in the Controller. */
 export class HomeViewProvider implements vscode.WebviewViewProvider {
@@ -44,7 +45,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
   <link rel="stylesheet" href="${style.toString()}" />
   <title>${PRODUCT_NAME}</title>
 </head>
-<body>
+<body data-look="${readSettings().theme}">
   <div id="root"></div>
   <script type="module" nonce="${nonce}" src="${script.toString()}"></script>
 </body>

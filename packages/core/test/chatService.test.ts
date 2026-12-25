@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { AgentEvent, AgentStatus, ChatEvent, Suggestion } from "../src/index";
+import { type AgentEvent, type AgentStatus, type ChatEvent, startsTurn, type Suggestion } from "../src/index";
 import {
   type AgentAdapter,
   type AgentSession,
@@ -97,6 +97,7 @@ class FakeAgent implements AgentAdapter {
 async function windowOn(root: string, repo: string | null, agent = new FakeAgent(), name = "one", stopGraceMs = 5_000) {
   const ws = await openWorkspace({ root, mode: "extension", name: "app", repoRoot: repo, window: name, ...(repo ? { worktreeRoot: `${repo}.worktrees` } : {}) });
   const heard: ChatEvent[] = [];
+  const settings = { startTasks: false, autoMemory: true };
   const seen = { deltas: "", replaced: 0, activity: [] as (string | null)[], failed: [] as unknown[], logged: [] as string[], messages: [] as [string, string][] };
   const hooks: ChatHooks = {
     changed: (events) => void heard.push(...events),
@@ -107,7 +108,11 @@ async function windowOn(root: string, repo: string | null, agent = new FakeAgent
     delta: (_id, text) => void (seen.deltas += text),
     activity: (text) => void seen.activity.push(text),
     state: () => undefined,
-    createThread: async (n) => (await ws.threads!.create({ name: n, agent: "codex" })).id,
+    startThread: async (s, by) => {
+      const queued = { text: s.task, by, after: s.after };
+      return (await ws.threads!.create({ name: s.name, agent: "codex", place: s.place, queued })).id;
+    },
+    settings: () => settings,
     messageThread: async (id, text) => void seen.messages.push([id, text]),
     changesOf: () => null,
     failed: (err) => void seen.failed.push(err),
@@ -123,9 +128,9 @@ async function windowOn(root: string, repo: string | null, agent = new FakeAgent
   };
   /** Until the turn is over and its end was heard of, which comes just after. */
   const idle = () =>
-    until(async () => heard.filter((e) => e.type === "user-message" || e.type === "turn-complete").at(-1)?.type === "turn-complete" && !chat.state().running);
+    until(async () => heard.filter((e) => startsTurn(e) || e.type === "turn-complete").at(-1)?.type === "turn-complete" && !chat.state().running);
   const file = path.join(root, "chat.jsonl");
-  return { ws, chat, agent, hooks, heard, seen, until, idle, file, types: () => heard.map((e) => e.type) };
+  return { ws, chat, agent, hooks, settings, heard, seen, until, idle, file, types: () => heard.map((e) => e.type) };
 }
 const open = async (repo: string | null = null) => windowOn(tempDir("ac-store-"), repo);
 
@@ -185,7 +190,7 @@ describe("asking the coordinator", () => {
     await w.ws.threads!.record(t.id, [{ type: "agent-message", payload: { itemId: "1", text: "The form\nposts twice." } }]);
     await w.chat.ask("status?");
     await w.idle();
-    expect(w.agent.last.sent[0]).toContain('{"id":"fix-login","name":"Fix login","status":"idle","branch":"ac/fix-login","lastSaid":"The form posts twice."}');
+    expect(w.agent.last.sent[0]).toContain(`{"id":"fix-login","name":"Fix login","status":"idle","branch":"ac/fix-login","folder":${JSON.stringify(t.worktreePath)},"lastSaid":"The form posts twice."}`);
   });
 
   it("refuses when the agent is missing or signed out, says what to do, and writes nothing", async () => {
@@ -193,7 +198,7 @@ describe("asking the coordinator", () => {
     w.agent.status = { ...READY, state: "signed-out", fix: "codex login", message: "Codex isn't signed in." };
     await expect(w.chat.ask("hello?")).rejects.toThrow('Codex isn\'t signed in. Run "codex login" in a terminal, then send your message again.');
     expect(existsSync(w.file)).toBe(false);
-    expect(w.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false });
     w.agent.status = READY;
     await w.chat.ask("hello?");
     await w.idle();
@@ -215,16 +220,19 @@ describe("asking the coordinator", () => {
     expect(w.agent.last.sent[0]).toMatch(/<earlier-in-this-chat>\nUser: hello\?\n<\/earlier-in-this-chat>\n\nand now\?$/);
   });
 
-  it("refuses a second question while it answers the first", async () => {
+  it("takes a second message while it answers the first, and no third", async () => {
     const w = await open();
     w.agent.onSend = () => undefined;
-    const first = w.chat.ask("one");
-    await expect(w.chat.ask("two")).rejects.toThrow(/still answering/);
-    await first;
-    await expect(w.chat.ask("two")).rejects.toThrow(/still answering/);
+    await w.chat.ask("one");
+    const second = w.chat.ask("two");
+    await expect(w.chat.ask("three")).rejects.toThrow(/still waiting/);
+    expect(w.types().filter((t) => t === "user-message")).toHaveLength(1);
+    w.agent.last.end();
+    await second;
     w.agent.last.end();
     await w.idle();
-    expect(w.types().filter((t) => t === "user-message")).toHaveLength(1);
+    expect(w.types().filter((t) => t === "user-message")).toHaveLength(2);
+    expect(w.agent.sessions).toHaveLength(1);
   });
 
   it("lets the next question in as soon as anyone hears that the turn is over", async () => {
@@ -260,7 +268,7 @@ describe("asking the coordinator", () => {
   it("survives the agent dying mid-answer: keeps what it said, and resumes with a new process", async () => {
     const w = await open();
     w.agent.onSend = (s) => {
-      s.listener.delta("m1", 'Half an ans\n```coordinator\n{"suggest"');
+      s.listener.delta("m1", 'Half an ans\n```coordinator\n{"do"');
       s.die();
     };
     await w.chat.ask("one");
@@ -299,7 +307,7 @@ describe("stopping", () => {
     await asked;
     expect(w.agent.last.sent).toEqual([]);
     expect(lastOf(w.heard, "turn-complete").payload.status).toBe("interrupted");
-    expect(w.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false });
   });
 
   it("works on an agent that does not listen, by closing it", async () => {
@@ -386,6 +394,26 @@ describe("the chat after a restart", () => {
     expect(lastOf(two.heard, "session-started").payload.sessionId).toBe(two.agent.last.sessionId);
   });
 
+  it("starts a new session, told what was said, when an update has changed what the coordinator is told", async () => {
+    const root = tempDir("ac-store-");
+    // As versions before this one wrote it, and as a later one with other instructions would.
+    for (const payload of [{ sessionId: "ses-old" }, { sessionId: "ses-old", role: "another" }]) {
+      appendFileSync(path.join(root, "chat.jsonl"), line("user-message", { text: "one" }) + line("session-started", payload) + line("turn-complete", { status: "completed", error: null }));
+      const w = await windowOn(root, null);
+      await w.chat.ask("two");
+      await w.idle();
+      expect(w.agent.last.options.resumeSessionId).toBeNull();
+      expect(w.agent.last.sent[0]).toContain("<earlier-in-this-chat>\nUser: one");
+      // Once is enough: the next process resumes the new session.
+      await w.chat.dispose("closed");
+      const next = await windowOn(root, null);
+      await next.chat.ask("three");
+      await next.idle();
+      expect(next.agent.last.options.resumeSessionId).toBe(w.agent.last.sessionId);
+      await next.chat.dispose("closed");
+    }
+  });
+
   it("ends a question that a crashed window left open", async () => {
     const root = tempDir("ac-store-");
     await windowOn(root, null);
@@ -398,52 +426,25 @@ describe("the chat after a restart", () => {
     expect(w.types().filter((t) => t === "turn-complete")).toHaveLength(2);
   });
 
-  it("starts over with New chat, and keeps the old log", async () => {
+  it("gets a new session when the user restarts it, and keeps the conversation", async () => {
     const w = await open();
+    await w.chat.restart();
+    expect(w.heard).toEqual([]);
     await w.chat.ask("one");
     await w.idle();
     const first = w.agent.last;
-    await w.chat.newChat();
-    expect(w.heard).toEqual([]);
-    expect(first.disposed).toBe(true);
-    const kept = readdirSync(path.dirname(w.file)).filter((f) => /^chat-\d{8}T\d{6}\.jsonl$/.test(f));
-    expect(kept).toHaveLength(1);
-    expect(readFileSync(path.join(path.dirname(w.file), kept[0]!), "utf8")).toContain('"text":"one"');
-    // Straight away, while an answer is under way too.
+    // While an answer is under way too.
     w.agent.onSend = () => undefined;
     await w.chat.ask("two");
-    expect(w.agent.last.options.resumeSessionId).toBeNull();
-    expect(w.agent.last.sent[0]).not.toContain("<earlier-in-this-chat>");
-    await w.chat.newChat();
-    expect(w.heard).toEqual([]);
-    expect(w.chat.state()).toEqual({ running: false, elsewhere: false, previous: true });
-    expect(readdirSync(path.dirname(w.file)).filter((f) => f.startsWith("chat-"))).toHaveLength(2);
-  });
-
-  it("goes back to the chat that New chat set aside, until something is asked in the new one", async () => {
-    const w = await open();
-    await expect(w.chat.previousChat()).rejects.toThrow(/no earlier chat/);
-    await w.chat.ask("one");
-    await w.idle();
-    const before = [...w.heard];
-    const session = w.agent.last.sessionId;
-    expect(w.chat.state().previous).toBe(false);
-    await w.chat.newChat();
-    expect(w.chat.state().previous).toBe(true);
-    await w.chat.previousChat();
-    expect(w.heard).toEqual(before);
-    expect(w.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
-    // It carries on, with the agent's own record of it.
-    await w.chat.ask("two");
-    await w.idle();
-    expect(w.agent.last.options.resumeSessionId).toBe(session);
-    // With something in the new chat, there is no going back over it.
-    await w.chat.newChat();
+    await w.chat.restart();
+    expect(first.disposed).toBe(true);
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(w.types().slice(-2)).toEqual(["turn-complete", "restarted"]);
     await w.chat.ask("three");
+    expect(w.agent.last.options.resumeSessionId).toBeNull();
+    expect(w.agent.last.sent[0]).toContain("<earlier-in-this-chat>\nUser: one\n\nYou: Hello.\n\nUser: two");
+    w.agent.last.end();
     await w.idle();
-    expect(w.chat.state().previous).toBe(false);
-    await expect(w.chat.previousChat()).rejects.toThrow(/no earlier chat/);
-    expect(readFileSync(w.file, "utf8")).toContain('"text":"three"');
   });
 
   it("ends the answer with a reason when the project closes, and goes on when it is only opened again", async () => {
@@ -488,18 +489,18 @@ describe("two windows on one project", () => {
     one.agent.onSend = () => undefined;
     await one.chat.ask("from one");
     await two.chat.sync();
-    expect(two.chat.state()).toEqual({ running: true, elsewhere: true, previous: false });
+    expect(two.chat.state()).toEqual({ running: true, elsewhere: true });
     expect(two.types()).toEqual(["user-message", "session-started"]);
     await expect(two.chat.ask("from two")).rejects.toThrow(/another VS Code window/);
     await expect(two.chat.stop()).rejects.toThrow(/another VS Code window/);
-    await expect(two.chat.newChat()).rejects.toThrow(/another VS Code window/);
-    expect(one.chat.state()).toEqual({ running: true, elsewhere: false, previous: false });
+    await expect(two.chat.restart()).rejects.toThrow(/another VS Code window/);
+    expect(one.chat.state()).toEqual({ running: true, elsewhere: false });
     one.agent.last.say("Hello, one.");
     one.agent.last.end();
     await one.idle();
 
     await two.chat.sync();
-    expect(two.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
+    expect(two.chat.state()).toEqual({ running: false, elsewhere: false });
     expect(two.heard).toEqual(one.heard);
     // Each window's agent process only knows what was asked through it, so the next one starts afresh.
     await two.chat.ask("from two");
@@ -522,29 +523,10 @@ describe("two windows on one project", () => {
     const lease = path.join(root, "live", "chat", "turn.json");
     const gone = spawnSync(process.execPath, ["-e", ""]).pid;
     writeFileSync(lease, JSON.stringify({ ...JSON.parse(readFileSync(lease, "utf8")), pid: gone }));
-    expect(two.chat.state()).toEqual({ running: true, elsewhere: true, previous: false });
+    expect(two.chat.state()).toEqual({ running: true, elsewhere: true });
     await two.chat.stop();
     expect(lastOf(two.heard, "turn-complete").payload).toMatchObject({ status: "interrupted", error: expect.stringContaining("closed before the answer") });
-    expect(two.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
-  });
-
-  it("follows a new chat started in the other window", async () => {
-    const root = tempDir("ac-store-");
-    const one = await windowOn(root, null, new FakeAgent(), "one");
-    const two = await windowOn(root, null, new FakeAgent(), "two");
-    await one.chat.ask("one");
-    await one.idle();
-    await two.chat.sync();
-    await two.chat.newChat();
-    await two.chat.ask("two");
-    await two.idle();
-    // As long as the old log was, but another one.
-    expect(two.heard).toHaveLength(one.heard.length);
-    await one.chat.sync();
-    expect(one.heard).toEqual(two.heard);
-    await one.chat.ask("three");
-    await one.idle();
-    expect(one.agent.last.options.resumeSessionId).toBe(two.agent.last.sessionId);
+    expect(two.chat.state()).toEqual({ running: false, elsewhere: false });
   });
 
   it("does not lock a thread that is called chat, coordinator or turn", async () => {
@@ -559,7 +541,7 @@ describe("two windows on one project", () => {
       expect(await other.elsewhere(t.id)).toMatchObject({ window: "one" });
       await w.ws.threads!.leases.release(t.id);
     }
-    expect(w.chat.state()).toEqual({ running: true, elsewhere: false, previous: false });
+    expect(w.chat.state()).toEqual({ running: true, elsewhere: false });
   });
 });
 
@@ -572,10 +554,10 @@ describe("suggestions", () => {
     w.agent.onSend = (s) => {
       s.say(
         `Take these.${block({
-          suggest: [
-            { type: "start-thread", name: "Add tests", task: "Write tests" },
-            { type: "message-thread", threadId: t.id, text: "Check Safari" },
-            { type: "message-thread", threadId: "no-such-thread", text: "hi" },
+          do: [
+            { type: "start-task", name: "Add tests", task: "Write tests" },
+            { type: "message-task", taskId: t.id, text: "Check Safari" },
+            { type: "message-task", taskId: "no-such-task", text: "hi" },
           ],
         })}`,
       );
@@ -587,7 +569,7 @@ describe("suggestions", () => {
     return { ...w, root, repo, thread: t, start: start!, message: message! };
   }
 
-  it("start nothing by themselves", async () => {
+  it("start nothing by themselves when the user wants to be asked", async () => {
     const w = await suggested();
     expect(suggestions(w.heard)).toHaveLength(2);
     expect(w.ws.threads!.list().map((t) => t.id)).toEqual(["fix-login"]);
@@ -600,9 +582,9 @@ describe("suggestions", () => {
     await w.chat.take(w.start.id);
     await w.chat.dismiss(w.start.id);
     expect(w.ws.threads!.list().map((t) => t.id).sort()).toEqual(["add-tests", "fix-login"]);
-    expect(w.seen.messages).toEqual([["add-tests", "Write tests"]]);
+    expect(w.ws.threads!.get("add-tests")).toMatchObject({ place: "auto", worktreePath: null, queued: { text: "Write tests", by: "user", after: null } });
     expect(w.heard.filter((e) => e.type === "suggestion-done").map((e) => e.payload)).toEqual([
-      { suggestionId: w.start.id, outcome: "taken", threadId: "add-tests" },
+      { suggestionId: w.start.id, outcome: "taken", threadId: "add-tests", by: "user" },
     ]);
   });
 
@@ -620,33 +602,118 @@ describe("suggestions", () => {
       throw new Error("Restore the thread before sending it a message.");
     };
     await expect(w.chat.take(w.message.id)).rejects.toThrow(/Restore the thread/);
-    w.hooks.createThread = async () => {
-      throw new Error("This project already has 8 worktrees, its limit.");
+    w.hooks.startThread = async () => {
+      throw new Error("This repository has no commits yet.");
     };
-    await expect(w.chat.take(w.start.id)).rejects.toThrow(/its limit/);
+    await expect(w.chat.take(w.start.id)).rejects.toThrow(/no commits yet/);
     expect(w.types()).not.toContain("suggestion-done");
     w.hooks.messageThread = async (id, text) => void w.seen.messages.push([id, text]);
     await w.chat.take(w.message.id);
     expect(w.seen.messages).toEqual([["fix-login", "Check Safari"]]);
   });
 
-  it("count as taken once the thread exists, even if its agent did not take the task", async () => {
-    const w = await suggested();
-    w.hooks.messageThread = async () => {
-      throw new Error("Codex isn't installed");
-    };
-    await expect(w.chat.take(w.start.id)).rejects.toThrow("Codex isn't installed");
-    expect(lastOf(w.heard, "suggestion-done").payload).toMatchObject({ outcome: "taken", threadId: "add-tests" });
-  });
-
-  it("can be dismissed, and are gone with their chat", async () => {
+  it("can be dismissed", async () => {
     const w = await suggested();
     await w.chat.dismiss(w.start.id);
     await w.chat.take(w.start.id);
     expect(w.ws.threads!.list()).toHaveLength(1);
-    expect(lastOf(w.heard, "suggestion-done").payload).toEqual({ suggestionId: w.start.id, outcome: "dismissed", threadId: null });
-    await w.chat.newChat();
-    await expect(w.chat.take(w.message.id)).rejects.toThrow(/earlier chat/);
+    expect(lastOf(w.heard, "suggestion-done").payload).toEqual({ suggestionId: w.start.id, outcome: "dismissed", threadId: null, by: "user" });
+    await expect(w.chat.take("no-such-suggestion")).rejects.toThrow(/no longer there/);
+  });
+});
+
+describe("work the coordinator starts", () => {
+  const wants = (...work: unknown[]) => (s: FakeSession) => {
+    s.say(`On it.${block({ do: work })}`, `m${Math.random()}`);
+    s.end();
+  };
+  const taken = (events: ChatEvent[]) => events.flatMap((e) => (e.type === "suggestion-done" ? [[e.payload.threadId, e.payload.by]] : []));
+  async function working() {
+    const w = await open(tempRepo());
+    w.settings.startTasks = true;
+    return w;
+  }
+
+  it("starts at once, in the right place, and builds on what it names", async () => {
+    const w = await working();
+    w.agent.onSend = wants(
+      { type: "start-task", name: "Find it", task: "Look", where: "read-only" },
+      { type: "start-task", name: "Fix it", task: "Fix" },
+      { type: "start-task", name: "Docs", task: "Write", after: "Fix it" },
+    );
+    await w.chat.ask("Do it all");
+    await w.idle();
+    const { threads } = w.ws;
+    expect(threads!.get("find-it")).toMatchObject({ place: "read-only", worktreePath: null, queued: { by: "coordinator", after: null } });
+    expect(threads!.get("fix-it")).toMatchObject({ place: "auto", queued: { text: "Fix" } });
+    expect(threads!.get("docs").queued).toEqual({ text: "Write", by: "coordinator", after: "fix-it" });
+    expect(taken(w.heard)).toEqual([["find-it", "coordinator"], ["fix-it", "coordinator"], ["docs", "coordinator"]]);
+    // In one go, so no button shows for a moment on what is under way already.
+    const at = w.types().indexOf("agent-message");
+    expect(w.types().slice(at, at + 4)).toEqual(["agent-message", "suggestion-done", "suggestion-done", "suggestion-done"]);
+  });
+
+  it("leaves what could not start as a card, with what builds on it", async () => {
+    const w = await working();
+    w.hooks.startThread = async () => {
+      throw new Error("This repository has no commits yet.");
+    };
+    w.agent.onSend = wants({ type: "start-task", name: "A", task: "a" }, { type: "start-task", name: "B", task: "b", after: "A" });
+    await w.chat.ask("Do it");
+    await w.idle();
+    expect(suggestions(w.heard)).toHaveLength(2);
+    expect(taken(w.heard)).toEqual([]);
+    expect(w.seen.failed).toHaveLength(2);
+    await expect(w.chat.take(suggestions(w.heard)[1]!.id)).rejects.toThrow("Start “A” first");
+  });
+
+  it("is told when a task is done, with all it said, and follows up", async () => {
+    const w = await working();
+    const t = await w.ws.threads!.create({ name: "Find it", agent: "codex", place: "read-only" });
+    const long = `Two places. ${"x".repeat(1000)}`;
+    await w.ws.threads!.record(t.id, [{ type: "agent-message", payload: { itemId: "1", text: long } }]);
+    w.agent.onSend = wants({ type: "start-task", name: "Fix it", task: "Fix both" });
+    await w.chat.report({ id: t.id, name: t.name, status: "completed" });
+    await w.idle();
+    expect(w.types()).toEqual(["threads-finished", "session-started", "agent-message", "suggestion-done", "turn-complete"]);
+    expect(w.agent.last.sent[0]).toMatch(/<finished-tasks>\n\{"id":"find-it","name":"Find it","ended":"done","said":"Two places\. x{1000}"\}\n<\/finished-tasks>$/);
+    expect(w.ws.threads!.has("fix-it")).toBe(true);
+  });
+
+  it("hears of what finished while it was answering once it is done, all at once, after the user's message", async () => {
+    const w = await working();
+    w.agent.onSend = () => undefined;
+    await w.chat.ask("one");
+    await w.chat.report({ id: "a", name: "A", status: "completed" });
+    await w.chat.report({ id: "b", name: "B", status: "failed" });
+    const asked = w.chat.ask("two");
+    w.agent.last.end();
+    await asked;
+    expect(w.types()).not.toContain("threads-finished");
+    w.agent.onSend = (s) => s.end();
+    w.agent.last.end();
+    await w.until(() => w.types().includes("threads-finished"));
+    await w.idle();
+    expect(lastOf(w.heard, "threads-finished").payload.threads.map((t) => t.name)).toEqual(["A", "B"]);
+  });
+
+  it("checks with the user after three follow-ups in a row, and never edits their folder on its own", async () => {
+    const w = await working();
+    let n = 0;
+    w.agent.onSend = (s) => wants({ type: "start-task", name: `Step ${++n}`, task: "Go on" })(s);
+    for (let i = 0; i < 4; i++) {
+      await w.chat.report({ id: "a", name: "A", status: "completed" });
+      await w.idle();
+    }
+    expect(taken(w.heard)).toHaveLength(3);
+    expect(w.agent.last.sent.at(-1)).toContain("check with them now");
+    await w.chat.ask("Go on");
+    await w.idle();
+    expect(taken(w.heard)).toHaveLength(4);
+    w.agent.onSend = wants({ type: "start-task", name: "Mine", task: "Edit", where: "folder" });
+    await w.chat.report({ id: "a", name: "A", status: "completed" });
+    await w.idle();
+    expect(w.ws.threads!.has("mine")).toBe(false);
   });
 });
 
@@ -664,22 +731,52 @@ describe("the memory", () => {
   it("changes at once where the coordinator writes, and waits for the user's OK where they do", async () => {
     const w = await open();
     await w.ws.memory.writeSection("Goals", "- Mine", "user");
+    await w.ws.memory.writeSection("Notes", "- Mine", "user");
     await remember(w, [
       { heading: "conventions", body: "- Use pnpm" },
       { heading: "Goals", body: "- Ours", reason: "You said so" },
       { heading: "Release", body: "- Fridays" },
+      { heading: "Notes", body: "- Mine\n- Ours" },
     ]);
-    expect(lastOf(w.heard, "agent-message").payload.memory).toEqual([
+    expect(lastOf(w.heard, "agent-message").payload.memory).toMatchObject([
       { heading: "Conventions", applied: true },
-      { heading: "Goals", applied: false },
-      { heading: "Release", applied: true },
+      { heading: "Goals", applied: false, undo: null },
+      { heading: "Release", applied: true, undo: { before: null, after: "- Fridays" } },
+      { heading: "Notes", applied: true, undo: { before: "- Mine", by: "user" } },
     ]);
+    // Something was added to it, but it is still the user's.
+    expect((await w.ws.memory.view()).sections.find((s) => s.heading === "Notes")).toMatchObject({ body: "- Mine\n- Ours", updatedBy: "user" });
     expect(await body(w, "Conventions")).toBe("- Use pnpm");
     expect(await body(w, "Goals")).toBe("- Mine");
     expect((await w.ws.memory.view()).proposals).toMatchObject([{ heading: "Goals", after: "- Ours", reason: "You said so", by: "coordinator" }]);
     // Saying the same again is not a change.
     await remember(w, [{ heading: "Conventions", body: "- Use pnpm" }]);
     expect(lastOf(w.heard, "agent-message").payload.memory).toEqual([]);
+  });
+
+  it("takes a change back, tells the coordinator, and leaves alone what changed since", async () => {
+    const w = await open();
+    await remember(w, [{ heading: "Release", body: "- Fridays" }, { heading: "Notes", body: "- One" }]);
+    const [release, notes] = lastOf(w.heard, "agent-message").payload.memory;
+    await w.chat.undoMemory(release!.undo!.id);
+    expect(await body(w, "Release")).toBeUndefined();
+    expect(lastOf(w.heard, "memory-undone").payload).toEqual({ changeId: release!.undo!.id });
+    await w.ws.memory.writeSection("Notes", "- Two", "user");
+    await expect(w.chat.undoMemory(notes!.undo!.id)).rejects.toThrow(/Notes has changed since/);
+    await remember(w, []);
+    expect(w.agent.last.sent.at(-1)).toContain("undid your last change to Release");
+    await remember(w, []);
+    expect(w.agent.last.sent.at(-1)).not.toContain("undid your last change");
+  });
+
+  it("waits for the user's OK every time when they want it to", async () => {
+    const w = await open();
+    w.settings.autoMemory = false;
+    await remember(w, [{ heading: "Release", body: "- Fridays" }]);
+    expect(await body(w, "Release")).toBeUndefined();
+    const [proposal] = (await w.ws.memory.view()).proposals;
+    await w.ws.memory.acceptProposal(proposal!.id);
+    expect(await body(w, "Release")).toBe("- Fridays");
   });
 
   it("says so when a change was not made, whatever the reply claims", async () => {
@@ -691,7 +788,15 @@ describe("the memory", () => {
       memory: [],
     });
     await remember(w, [{ heading: "", body: "" }], "Saved.");
-    expect(lastOf(w.heard, "agent-message").payload.text).toMatch(/^Saved\.\n\n\(Part of this reply could not be read/);
+    expect(lastOf(w.heard, "agent-message").payload.text).toMatch(/^Saved\.\n\n\(Part of this reply did not work/);
     expect(w.seen.logged.at(-1)).toContain('{"heading":"","body":""}');
+    // The coordinator hears of it too, once, so it can put it right.
+    w.agent.onSend = (s) => s.end();
+    await w.chat.ask("what happened?");
+    await w.idle();
+    expect(w.agent.last.sent.at(-1)).toContain('could not be used, and nothing came of it: {"heading":"","body":""}');
+    await w.chat.ask("and now?");
+    await w.idle();
+    expect(w.agent.last.sent.at(-1)).not.toContain("could not be used");
   });
 });

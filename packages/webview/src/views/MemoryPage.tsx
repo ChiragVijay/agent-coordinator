@@ -21,7 +21,7 @@ export function MemoryPage({ show }: { show: string | undefined }) {
   /** The section the user asked for last. It opens ready to type in. */
   const [added, setAdded] = useState<string | null>(null);
   const page = useRef<HTMLDivElement>(null);
-  // Opened from the chat's line about a change: go to the section it is about.
+  // Opened from Home's line about a change: go to the section it is about.
   useEffect(() => {
     if (!show) return;
     const box = page.current;
@@ -39,7 +39,7 @@ export function MemoryPage({ show }: { show: string | undefined }) {
   return (
     <div className="scroll pad memory" ref={page}>
       <p className="muted small">
-        Every chat and thread starts with this. {app.project.storageMode === "repo" ? "Kept in the repo, in .coordinator/." : "Private to this computer."}
+        The coordinator and every task start with this. The coordinator keeps it up to date. {app.project.storageMode === "repo" ? "Kept in the repo, in .coordinator/." : "Private to this computer."}
       </p>
 
       {memory.proposals.map((p) => (

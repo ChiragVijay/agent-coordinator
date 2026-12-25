@@ -15,3 +15,19 @@ export function ErrorBar() {
     </div>
   );
 }
+
+/** What went well on a page that has closed since. It goes with the next page. */
+export function NoticeBar() {
+  const notice = useStore((s) => s.notice);
+  const dismiss = useStore((s) => s.dismissNotice);
+  if (!notice) return null;
+  return (
+    <div className="notice-bar" role="status">
+      <Icon name="check" />
+      <span className="grow">{notice}</span>
+      <button type="button" className="icon-btn" aria-label="Dismiss" onClick={dismiss}>
+        <Icon name="close" />
+      </button>
+    </div>
+  );
+}

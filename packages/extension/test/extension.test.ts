@@ -91,19 +91,11 @@ describe("Agent Coordinator in VS Code", () => {
     }
   });
 
-  it("still starts a thread past the worktree limit", async () => {
+  it("works in the user's folder without a worktree when asked to", async () => {
     const ac = await api();
-    const config = vscode.workspace.getConfiguration("agentCoordinator");
-    await config.update("worktrees.maxCount", 1, vscode.ConfigurationTarget.Global);
-    try {
-      await ac.receive({ type: "createThread", name: "One too many", agent: "codex" });
-      const state = await ac.snapshot();
-      assert.equal(state.worktreeUsage?.maxCount, 1);
-      assert.ok(state.worktreeUsage.count > 1, "both worktrees should be there");
-      assert.ok(state.threads.some((t) => t.name === "One too many" && t.worktreePath));
-    } finally {
-      await config.update("worktrees.maxCount", undefined, vscode.ConfigurationTarget.Global);
-    }
+    await ac.receive({ type: "createThread", name: "Only looks", agent: "codex", place: "read-only" });
+    const thread = (await ac.snapshot()).threads.find((t) => t.name === "Only looks")!;
+    assert.deepEqual([thread.place, thread.worktreePath, thread.branch], ["read-only", null, null]);
   });
 
   it("tells an open thread that Clean up removed its worktree", async () => {
@@ -159,7 +151,7 @@ describe("Agent Coordinator in VS Code", () => {
     writeFileSync(path.join(t.worktreePath!, "once.txt"), "once\n");
     const posted: HostMessage[] = [];
     const sub = ac.onDidPost((m) => posted.push(m));
-    const merge = { type: "mergeThread", id: t.id, strategy: "squash", message: "Merge once", removeWorktree: true, deleteBranch: true, archive: true };
+    const merge = { type: "mergeThread", id: t.id, strategy: "squash", message: "Merge once", tidy: true };
     try {
       await Promise.all([ac.receive(merge), ac.receive(merge)]);
     } finally {
@@ -181,7 +173,7 @@ describe("Agent Coordinator in VS Code", () => {
     writeFileSync(path.join(t.worktreePath!, "no.txt"), "no\n");
     writeFileSync(hook, "#!/bin/sh\necho 'one.ts:1 no-var'\nexit 1\n", { mode: 0o755 });
     try {
-      await ac.receive({ type: "mergeThread", id: t.id, strategy: "squash", message: "No", removeWorktree: true, deleteBranch: true, archive: true });
+      await ac.receive({ type: "mergeThread", id: t.id, strategy: "squash", message: "No", tidy: true });
     } finally {
       rmSync(hook);
     }
@@ -193,25 +185,28 @@ describe("Agent Coordinator in VS Code", () => {
     assert.equal((await ac.snapshot()).mergeFailed[t.id], undefined);
   });
 
-  it("saves the coordinator's model in the settings, and a thread's with the thread", async () => {
+  it("saves what the Settings page changes, and leaves nothing behind when it goes back to the default", async () => {
     const ac = await api();
     const config = () => vscode.workspace.getConfiguration("agentCoordinator");
+    const none = { model: null, effort: null };
+    const usual = (await ac.snapshot()).settings;
+    assert.deepEqual(usual, { theme: "auto", coordinatorModel: none, startTasks: true, taskModel: none, tasksAtOnce: 5, autoMemory: true, removeAfterMerge: true });
+    const changed = { theme: "nord" as const, coordinatorModel: { model: "some-model", effort: "high" }, startTasks: false, tasksAtOnce: 2, autoMemory: false, removeAfterMerge: false };
     try {
-      await ac.receive({ type: "setCoordinatorModel", model: { model: "some-model", effort: "high" } });
-      assert.deepEqual([config().get("coordinator.model"), config().get("coordinator.reasoning")], ["some-model", "high"]);
-      const state = await ac.snapshot();
-      assert.deepEqual(state.models, { coordinator: { model: "some-model", effort: "high" }, threads: { model: null, effort: null } });
-
-      const mine = { model: "other-model", effort: null };
-      await ac.receive({ type: "createThread", name: "With its own model", agent: "codex", model: mine });
-      const find = async () => (await ac.snapshot()).threads.find((t) => t.name === "With its own model")!;
-      assert.deepEqual((await find()).model, mine);
-      await ac.receive({ type: "setThreadModel", id: (await find()).id, model: null });
-      assert.equal((await find()).model, null);
+      await ac.receive({ type: "saveSettings", settings: changed });
+      assert.deepEqual([config().get("coordinator.model"), config().get("coordinator.reasoning"), config().get("tasks.atOnce")], ["some-model", "high", 2]);
+      assert.deepEqual((await ac.snapshot()).settings, { ...usual, ...changed });
     } finally {
-      await ac.receive({ type: "setCoordinatorModel", model: { model: null, effort: null } });
+      await ac.receive({ type: "saveSettings", settings: usual });
     }
-    assert.equal(config().inspect("coordinator.model")?.globalValue, undefined);
+    for (const key of ["coordinator.model", "coordinator.startTasks", "tasks.atOnce"]) assert.equal(config().inspect(key)?.globalValue, undefined, key);
+
+    const mine = { model: "other-model", effort: null };
+    await ac.receive({ type: "createThread", name: "With its own model", agent: "codex", model: mine });
+    const find = async () => (await ac.snapshot()).threads.find((t) => t.name === "With its own model")!;
+    assert.deepEqual((await find()).model, mine);
+    await ac.receive({ type: "setThreadModel", id: (await find()).id, model: null });
+    assert.equal((await find()).model, null);
   });
 
   it("saves a memory edit to memory.md and marks it as the user's", async () => {
@@ -369,9 +364,7 @@ describe("Agent Coordinator in VS Code", () => {
           id,
           strategy: "squash",
           message: "Add feature.txt",
-          removeWorktree: true,
-          deleteBranch: true,
-          archive: false,
+          tidy: true,
         });
         const result = posted.find((m) => m.type === "mergeResult");
         assert.ok(result && result.type === "mergeResult", "a merge result should be sent");

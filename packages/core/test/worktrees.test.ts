@@ -139,7 +139,7 @@ describe("a window opened on a linked worktree", () => {
     git(b.worktreePath!, "checkout", "-q", "main");
     const pre = await threads.preflight(a.id);
     expect(pre.target).toBeNull();
-    expect(pre.blocking?.detail).toMatch(/only in a thread's worktree/);
+    expect(pre.blocking?.detail).toMatch(/only in a task's worktree/);
     const { result } = await threads.merge(a.id, opts);
     expect(result.ok).toBe(false);
   });

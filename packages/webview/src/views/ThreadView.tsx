@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
+import { agentLabel, type AgentStatus, count, hasCopy, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
 import { Composer } from "../components/Composer";
 import { ContextRing } from "../components/ContextRing";
 import { ModelPicker } from "../components/ModelPicker";
+import { UserMessage } from "../components/Clamp";
 import { Follow } from "../components/Follow";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
@@ -10,14 +11,14 @@ import { Menu, type MenuItem } from "../components/Menu";
 import { AgentNotice, Announce, Merging, Notice } from "../components/notices";
 import { PageHead } from "../components/PageHead";
 import { DiffCount } from "../components/ThreadRow";
-import { markOf, useNow, type Want, wants } from "../components/threads";
+import { markOf, placeOf, useNow, waiting, type Want, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
-import { back, type Screen } from "../screen";
+import { back, backLabel, type Screen } from "../screen";
 import { threadBox, useStore } from "../store";
 import { Streaming, Timeline } from "./Timeline";
 
-export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" | "review" }> }) {
+export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" }> }) {
   const { id } = screen;
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
   const now = useNow();
@@ -35,29 +36,32 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
     loadEvents(id);
   }, [id, project, loadEvents]);
 
+  // Until it starts, the message is not in the log.
+  const queued = working ? null : thread?.queued;
   const label = thread ? agentLabel(thread.agent) : "";
   return (
     <div className="screen">
       <PageHead
-        back={screen.from === "chat" ? "Back to the chat" : "Back to threads"}
+        back={backLabel(screen)}
         onBack={() => go(back(screen))}
         mark={thread && markOf(now, thread)}
         title={thread && renaming ? <RenameField thread={thread} onDone={() => setRenaming(false)} /> : (thread?.name ?? "")}
-        sub={thread?.branch}
+        sub={thread && (thread.branch ?? placeOf(thread))}
       >
         {thread && <Menu label="More actions" items={actions(thread, merging, () => setRenaming(true))} />}
       </PageHead>
-      <Follow label="Thread history">
+      <Follow label="Task history" asked={log?.events.filter((e) => e.type === "user-message").length}>
         {!thread || !log?.loaded ? (
           <p className="muted">Loading…</p>
         ) : (
           <>
             {log.skipped > 0 && (
-              <p className="muted small">{count(log.skipped, "damaged line")} in this thread's log could not be read.</p>
+              <p className="muted small">{count(log.skipped, "damaged line")} in this task's log could not be read.</p>
             )}
             {/* A box of its own, so a streamed token does not lay out the whole history again. */}
             <div className="rows">
               <Timeline thread={thread} events={log.events} elsewhere={elsewhere} />
+              {queued && <UserMessage text={queued.text} from={queued.by === "coordinator" ? "From the coordinator" : undefined} />}
             </div>
             <Streaming id={id} status={thread.status} agent={label} />
           </>
@@ -75,7 +79,17 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
           <Merging />
         </footer>
       ) : (
-        thread && <Footer thread={thread} screen={screen} agent={agent} elsewhere={elsewhere} working={working} want={wants(now, thread)} />
+        thread && (
+          <Footer
+            thread={thread}
+            screen={screen}
+            agent={agent}
+            elsewhere={elsewhere}
+            working={working}
+            want={wants(now, thread)}
+            waits={queued && thread.status === "idle" ? waiting(now, thread) : null}
+          />
+        )
       )}
     </div>
   );
@@ -107,23 +121,27 @@ function Footer({
   elsewhere,
   working,
   want,
+  waits,
 }: {
   thread: Thread;
-  screen: Extract<Screen, { at: "thread" | "review" }>;
+  screen: Extract<Screen, { at: "thread" }>;
   agent: AgentStatus | undefined;
   elsewhere: boolean;
   working: boolean;
   want: Want | null;
+  /** What its first or next message waits for. */
+  waits: string | null;
 }) {
   const stats = useStore((s) => s.app?.stats[t.id]);
-  const models = useStore((s) => s.app?.models.threads);
+  const models = useStore((s) => s.app?.settings.taskModel);
   const bytes = useStore((s) => s.app?.worktreeUsage?.perThread[t.id]);
   const go = useStore((s) => s.go);
   const [restoring, restore] = usePending(t.status);
+  const [starting, start] = usePending(t.queued);
   const notReady = agent && agent.state !== "ready" ? agent : null;
   const label = agentLabel(t.agent);
   // A merge can delete the branch, and then there is nothing left to bring back.
-  const restorable = !t.discarded && t.branch !== null;
+  const restorable = !t.discarded && (!hasCopy(t) || t.branch !== null || !t.merged);
   // The page with the changes says what stood in the way, and what to do about it.
   const failed = want === "Merge failed";
   // With a message in the box, sending it comes next.
@@ -159,7 +177,9 @@ function Footer({
           <span className="grow muted">
             {!restorable
               ? `${t.discarded ? "Discarded" : "Cleaned up"}. Only its history is left.`
-              : `Archived. Its ${t.worktreePath ? "copy" : "branch"} is kept.`}
+              : t.branch
+                ? `Archived. Its ${t.worktreePath ? "copy" : "branch"} is kept.`
+                : "Archived."}
           </span>
           {restorable && (
             <button
@@ -177,6 +197,22 @@ function Footer({
         </div>
       ) : (
         <>
+          {waits && (
+            <div className="row">
+              <span className="grow muted">Queued. {waits}.</span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={starting || !!notReady}
+                onClick={() => {
+                  start();
+                  send({ type: "startThread", id: t.id });
+                }}
+              >
+                Start now
+              </button>
+            </div>
+          )}
           {elsewhere && <Notice>Running in another VS Code window. Answer, stop or message it there.</Notice>}
           {notReady && !elsewhere && <AgentNotice agent={notReady} />}
           <Composer
@@ -188,16 +224,16 @@ function Footer({
             onStop={elsewhere || !hasTurnInProgress(t) ? undefined : () => send({ type: "interruptTurn", id: t.id })}
             blocked={!!notReady || elsewhere}
           >
-            <ContextRing usage={t.usage} who={label} fresh="A new thread starts fresh.">
+            <ContextRing usage={t.usage} fresh="A new task starts empty.">
               {agent?.account === "ChatGPT" && (
                 <>
-                  <dt>Paid by</dt>
-                  <dd>your ChatGPT plan</dd>
+                  <dt>Plan</dt>
+                  <dd>ChatGPT</dd>
                 </>
               )}
               {bytes !== undefined && (
                 <>
-                  <dt>Its copy on disk</dt>
+                  <dt>Disk</dt>
                   <dd>{formatBytes(bytes)}</dd>
                 </>
               )}
@@ -236,7 +272,7 @@ function RenameField({ thread, onDone }: { thread: Thread; onDone: () => void })
     <input
       ref={ref}
       className="rename"
-      aria-label="Thread name"
+      aria-label="Task name"
       value={value}
       maxLength={80}
       onChange={(e) => setValue(e.target.value)}

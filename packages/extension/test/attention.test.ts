@@ -14,7 +14,7 @@ describe("Telling the user a thread needs them", () => {
   let shown: string[];
   let opened: HostMessage[];
   let looking: boolean;
-  let thread: Pick<Thread, "name" | "status">;
+  let thread: Pick<Thread, "name" | "status" | "askedBy">;
   let attention: Attention;
 
   // The extension itself runs in this window: let what the tests before this one did settle.
@@ -24,7 +24,7 @@ describe("Telling the user a thread needs them", () => {
     shown = [];
     opened = [];
     looking = false;
-    thread = { name: "Add a parser", status: "idle" };
+    thread = { name: "Add a parser", status: "idle", askedBy: "user" };
     window.showInformationMessage = window.showWarningMessage = (text: string, button: string) => {
       shown.push(text);
       return Promise.resolve(button);
@@ -73,13 +73,28 @@ describe("Telling the user a thread needs them", () => {
     assert.deepEqual(shown, ["Add a parser is done.", "Add a parser stopped with an error."]);
   });
 
+  it("leaves work the coordinator gave out to the coordinator, unless it needs the user", async () => {
+    thread.askedBy = "coordinator";
+    attention.events("t", [done("completed")]);
+    await settled();
+    assert.deepEqual(shown, []);
+    thread.status = "awaiting-approval";
+    attention.events("t", [event("approval-request")]);
+    await settled();
+    assert.deepEqual(shown, ["Add a parser is waiting for your approval."]);
+  });
+
   it("says once that the coordinator answered, and opens the chat", async () => {
-    attention.answered(false);
+    attention.answered(false, false);
     await settled();
     looking = true;
-    attention.answered(false);
+    attention.answered(false, false);
     await settled();
-    assert.deepEqual(shown, ["The coordinator has answered."]);
+    looking = false;
+    attention.answered(false, true);
+    await settled();
+    assert.deepEqual(shown, ["The coordinator has answered.", "The coordinator has news for you."]);
+    opened.pop();
     assert.deepEqual(opened, [{ type: "navigate", view: "chat" }]);
   });
 

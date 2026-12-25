@@ -58,11 +58,43 @@ export type ThreadUsage = z.infer<typeof ThreadUsage>;
 export const MergeStrategy = z.enum(["squash", "merge"]);
 export type MergeStrategy = z.infer<typeof MergeStrategy>;
 
+/**
+ * Where a task works. `auto` and `worktree` are a copy of the repo of its own, whose changes the
+ * user reviews and merges; an `auto` copy goes away again when nothing was changed in it.
+ * `folder` edits the user's own files, and `read-only` looks at them but cannot write.
+ */
+export const Place = z.enum(["auto", "worktree", "folder", "read-only"]);
+export type Place = z.infer<typeof Place>;
+
+/** The task works in a copy of the repo, with a branch to review and merge. */
+export const hasCopy = (t: { place: Place }): boolean => t.place === "auto" || t.place === "worktree";
+
+export const Editor = z.enum(["user", "coordinator"]);
+export type Editor = z.infer<typeof Editor>;
+
+/** A message that waits: for a free slot, for the agent to finish what it is doing, or for `after`. */
+export const Queued = z.object({
+  text: z.string(),
+  by: Editor,
+  /** The task whose work this builds on: it starts once that one is merged, or done when it has nothing to merge. */
+  after: z.string().nullable(),
+});
+export type Queued = z.infer<typeof Queued>;
+
+/** What the user sees as a task: one piece of work for an agent, with its own conversation. */
 export const Thread = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   agent: AgentId,
   status: ThreadStatus,
+  /** Threads made before there was a choice all have a copy. */
+  place: Place.default("worktree"),
+  /** Its next message, for as long as that waits. A new thread that waits has no worktree yet. */
+  queued: Queued.nullable().default(null),
+  /** Who sent the last message. The coordinator hears how the ones it sent ended. */
+  askedBy: Editor.default("user"),
+  /** The start of the last thing its agent said. */
+  said: z.string().nullable().default(null),
   /** Absolute path of the thread's git worktree; null once it has been removed. */
   worktreePath: z.string().nullable(),
   /** Branch the worktree is on; null once a discard deleted it. */
@@ -186,7 +218,14 @@ export const ThreadEvent = z.discriminatedUnion("type", [
     type: z.literal("worktree-restored"),
     payload: z.object({ worktreePath: z.string() }),
   }),
-  z.object({ ...base, type: z.literal("user-message"), payload: z.object({ text: z.string() }) }),
+  /** The copy a queued thread works in, made when it starts. */
+  z.object({
+    ...base,
+    type: z.literal("worktree-created"),
+    payload: z.object({ worktreePath: z.string(), branch: z.string(), baseBranch: z.string() }),
+  }),
+  z.object({ ...base, type: z.literal("queued"), payload: Queued }),
+  z.object({ ...base, type: z.literal("user-message"), payload: z.object({ text: z.string(), by: Editor.default("user") }) }),
   z.object({
     ...base,
     type: z.literal("merged"),
@@ -212,9 +251,6 @@ export const ThreadEvent = z.discriminatedUnion("type", [
   agentEvent("error"),
 ]);
 export type ThreadEvent = z.infer<typeof ThreadEvent>;
-
-export const Editor = z.enum(["user", "coordinator"]);
-export type Editor = z.infer<typeof Editor>;
 
 export const SectionMeta = z.object({
   updatedBy: Editor,
