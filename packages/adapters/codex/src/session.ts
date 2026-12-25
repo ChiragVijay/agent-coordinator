@@ -117,7 +117,7 @@ export class CodexSession implements AgentSession {
   /** The turn's own error, kept for when the turn ends: that is where it is shown. */
   private turnError: string | null = null;
   private interrupting = false;
-  private disposing = false;
+  private disposing: Promise<void> | null = null;
   private exited = false;
   private nextApproval = 1;
 
@@ -289,9 +289,12 @@ export class CodexSession implements AgentSession {
     }
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposing) return;
-    this.disposing = true;
+  /** Ends the process. Resolves once it is gone, also for a second caller: on Windows its folder is in use until then. */
+  dispose(): Promise<void> {
+    return (this.disposing ??= this.end());
+  }
+
+  private async end(): Promise<void> {
     this.rpc.close(new Error("The session was closed."));
     if (this.exited) return;
     const exited = new Promise<void>((resolve) => this.child.once("exit", () => resolve()));

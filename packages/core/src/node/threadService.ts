@@ -96,8 +96,9 @@ export class ThreadService {
 
   /**
    * Marks interrupted every turn that no live window is running: not this one, and no other
-   * window holds its lease. Returns each thread it settled with the events that added. Run on
-   * load, and again whenever a turn another window was running may have lost its window.
+   * window holds its lease. Returns each thread it settled, or found finished after all, with
+   * the events that are new to this window. Run on load, and again whenever a turn another
+   * window was running may have lost its window.
    */
   async settleOrphans(
     reason = "The VS Code window running this turn closed.",
@@ -108,12 +109,13 @@ export class ThreadService {
       if (await this.leases.elsewhere(t.id)) continue;
       const done = await this.serial(t.id, async () => {
         // Look again inside the queue: the turn may have finished, or this window taken it, meanwhile.
-        await this.catchUp(t.id);
+        const missed = await this.catchUp(t.id);
         const now = this.threads.get(t.id);
-        if (!now || !hasTurnInProgress(now) || this.leases.holds(t.id)) return null;
-        return this.commitAll(t.id, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
+        if (!now || !hasTurnInProgress(now) || this.leases.holds(t.id)) return missed;
+        const end = await this.commitAll(t.id, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
+        return [...missed, ...end.events];
       });
-      if (done) settled.push({ id: t.id, events: done.events });
+      if (done.length) settled.push({ id: t.id, events: done });
     }
     return settled;
   }

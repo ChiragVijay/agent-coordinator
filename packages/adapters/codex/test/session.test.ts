@@ -218,6 +218,10 @@ describe("Codex session", () => {
     await rec.next("turn-complete");
     expect((await rec.next("tool-call")).payload).toMatchObject({ title: "sleep 60", status: "interrupted" });
     expect(rec.closed).toBe(true);
+    // It is on its way out already; whoever asks again waits until it is gone.
+    await session.dispose();
+    const { child } = session as unknown as { child: { exitCode: number | null; signalCode: string | null } };
+    expect(child.exitCode ?? child.signalCode).not.toBeNull();
   });
 
   it("asks about an edit outside the worktree", async () => {

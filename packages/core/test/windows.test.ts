@@ -72,6 +72,24 @@ describe("several VS Code windows on one repository", () => {
     expect(records.at(-1)).toMatchObject({ type: "turn-complete", payload: { status: "interrupted" } });
   });
 
+  it("hands on what another window wrote when its turn ends in the middle of a look", async () => {
+    const { a, open } = await twoWindows();
+    const t = await a.create({ name: "Just done", agent: "codex" });
+    await a.leases.acquire(t.id);
+    await a.record(t.id, [{ type: "turn-started", payload: { turnId: "turn-1" } }]);
+    const b = (await open("window-b")).threads!;
+
+    expect(await b.sync(t.id)).toEqual([]);
+    await a.record(t.id, [
+      { type: "agent-message", payload: { itemId: "m1", text: "All done" } },
+      { type: "turn-complete", payload: { turnId: "turn-1", status: "completed", error: null } },
+    ]);
+    await a.leases.release(t.id);
+    const settled = await b.settleOrphans();
+    expect(settled.map((s) => s.events.map((e) => e.type))).toEqual([["agent-message", "turn-complete"]]);
+    expect(b.get(t.id).status).toBe("idle");
+  });
+
   it("settles a turn later when its window closes after this one opened", async () => {
     const { a, open } = await twoWindows();
     const t = await a.create({ name: "Later", agent: "codex" });

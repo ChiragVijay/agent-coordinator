@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { hasTurnInProgress } from "@agent-coordinator/core";
 import type { ThreadService } from "@agent-coordinator/core/node";
 import type { Host } from "./host";
 
@@ -89,14 +90,17 @@ export class OtherWindows implements vscode.Disposable {
     for (const { id, events } of await threads.settleOrphans()) {
       touched.push(id);
       this.host.post({ type: "appendEvents", threadId: id, events });
+      await this.host.runner()?.forget(id);
     }
     const elsewhere = new Set(await runningElsewhere(threads));
     const changed = touched.length > 0 || !sameSet(elsewhere, this.elsewhere);
     this.elsewhere = elsewhere;
     // Watching files misses some changes (network drives, some editors); look every few seconds
-    // while another window is at work.
+    // until every turn that is not this window's has ended. The leases cannot tell: a window may
+    // have let go of one since its log was read above.
     clearTimeout(this.poll);
-    if (elsewhere.size) this.poll = setTimeout(() => this.schedule(0), ELSEWHERE_POLL_MS);
+    const open = threads.list().some((t) => hasTurnInProgress(t) && !threads.leases.holds(t.id));
+    if (open) this.poll = setTimeout(() => this.schedule(0), ELSEWHERE_POLL_MS);
     if (touched.length) this.touched(touched);
     if (changed) this.host.schedulePush();
   }
