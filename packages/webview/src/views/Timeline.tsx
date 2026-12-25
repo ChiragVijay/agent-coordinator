@@ -232,8 +232,7 @@ function ApprovalCard({
   }, []);
   const { kind, title, reason } = e.payload;
   const command = kind === "command";
-  // "Use github · create_issue with {...}": what goes with the request can be long, and reads as code.
-  const [ask, input] = command ? ["run this command", title] : split(title);
+  const [ask, input] = command ? ["run this command", title] : split(title, kind === "other");
   const answer = (decision: "allow" | "allow-always" | "deny") => {
     if (elsewhere || answering) return;
     start();
@@ -253,14 +252,14 @@ function ApprovalCard({
       }}
     >
       <div className="card-head">
-        <Ring mark="needs-you" />
+        <Ring mark={elsewhere ? "running" : "needs-you"} />
         <strong className="grow">
           {agent} wants to {ask}
         </strong>
       </div>
       {input && <code className="well">{input}</code>}
       {reason && <p>{kind === "other" ? reason : `${agent} says: ${reason}`}</p>}
-      {command && <p className="muted small">If you allow it, it can also reach the network and files outside this thread's copy.</p>}
+      {command && !elsewhere && <p className="muted small">If you allow it, it can also reach the network and files outside this thread's copy.</p>}
       {!elsewhere && (
         <>
           {command && (
@@ -283,9 +282,12 @@ function ApprovalCard({
   );
 }
 
-/** The host's description of a request, as the end of "Codex wants to ...", and what the request carries. */
-function split(title: string): [ask: string, input?: string] {
-  const at = title.indexOf(" with {");
+/**
+ * The host's description of a request, as the end of "Codex wants to ...". What a tool is given
+ * ("Use github · create_issue with {...}") can be long and reads as code, so it comes apart.
+ */
+function split(title: string, tool: boolean): [ask: string, input?: string] {
+  const at = tool ? title.indexOf(" with {") : -1;
   const ask = title.charAt(0).toLowerCase() + title.slice(1);
   return at < 0 ? [ask] : [ask.slice(0, at), title.slice(at + " with ".length)];
 }

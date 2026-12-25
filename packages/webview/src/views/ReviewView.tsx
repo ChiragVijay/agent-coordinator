@@ -96,7 +96,8 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
             {canMerge && (
               <button
                 type="button"
-                className="btn"
+                // After a conflict the way on is the fix, not the same merge again.
+                className={result?.ok === false && result.conflicts.length > 0 ? "btn btn-secondary" : "btn"}
                 ref={mergeButton}
                 onClick={() => {
                   startMerge(id);
