@@ -5,7 +5,7 @@
 ## What works today
 
 - **Home**, one conversation with a coordinator that knows your project. It reads your repository, the project memory and every task. Ask a question and it answers. Ask for work and it starts the tasks, shows each as a live card, and takes the next step when one is done. It cannot change your files itself, and nothing is merged without you.
-- **Tasks** that run Codex side by side, 5 at once unless you say otherwise. More wait in a queue. Start one yourself with **+**, or open any task to talk to it directly.
+- **Tasks** that run Codex side by side, 5 at once unless you say otherwise. More wait in a queue. Start one yourself with **+**, or open any task to talk to it directly. Right-click one to mark it as done or archive it.
 - **A worktree only when it is needed.** A task that changes code gets its own git worktree and branch (`ac/<name>`), so parallel work never collides. One that only looks reads your folder and cannot change it. For a quick edit, pick **My folder**.
 - **Memory that keeps itself up to date**, as plain Markdown: goals, decisions, conventions and open questions. Every task starts with it. Each change shows on Home with **Undo**, and the coordinator asks before it changes or removes something you wrote.
 - **Codex in a sandbox.** It runs commands and edits files inside the task's worktree on its own, and asks you before it goes outside, uses the network or force-deletes files. A badge and a notification tell you when a task needs you. Point `agentCoordinator.codex.path` at Codex if it isn't on your PATH.

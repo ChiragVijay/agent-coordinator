@@ -40,6 +40,7 @@ const thread = (id: string): Thread => ({
   pendingApprovals: [],
   note: null,
   model: null,
+  markedDone: false,
   merged: null,
   createdAt: ts(0),
   updatedAt: ts(0),

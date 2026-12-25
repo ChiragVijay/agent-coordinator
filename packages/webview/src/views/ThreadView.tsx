@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { agentLabel, type AgentStatus, count, hasCopy, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
+import { useEffect, useMemo, useState } from "react";
+import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
 import { Composer } from "../components/Composer";
 import { ContextRing } from "../components/ContextRing";
 import { ModelPicker } from "../components/ModelPicker";
@@ -7,16 +7,18 @@ import { UserMessage } from "../components/Clamp";
 import { Follow } from "../components/Follow";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
-import { Menu, type MenuItem } from "../components/Menu";
+import { Menu } from "../components/Menu";
 import { AgentNotice, Announce, Merging, Notice } from "../components/notices";
 import { PageHead } from "../components/PageHead";
+import { RenameField } from "../components/RenameField";
+import { taskMenu } from "../components/taskActions";
 import { DiffCount } from "../components/ThreadRow";
-import { markOf, placeOf, useNow, waiting, type Want, wants } from "../components/threads";
+import { markOf, placeOf, restorable, useNow, waiting, type Want, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, backLabel, type Screen } from "../screen";
 import { threadBox, useStore } from "../store";
-import { Streaming, Timeline } from "./Timeline";
+import { read, Streaming, Timeline } from "./Timeline";
 
 export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" }> }) {
   const { id } = screen;
@@ -36,6 +38,14 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
     loadEvents(id);
   }, [id, project, loadEvents]);
 
+  const events = log?.events;
+  const reading = useMemo(() => read(events ?? []), [events]);
+  const endRename = (byKey: boolean) => {
+    setRenaming(false);
+    // The field goes away, so the keyboard goes back to the menu it was opened from.
+    if (byKey) document.querySelector<HTMLElement>(".page-head [aria-haspopup]")?.focus();
+  };
+
   // Until it starts, the message is not in the log.
   const queued = working ? null : thread?.queued;
   const label = thread ? agentLabel(thread.agent) : "";
@@ -45,10 +55,10 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
         back={backLabel(screen)}
         onBack={() => go(back(screen))}
         mark={thread && markOf(now, thread)}
-        title={thread && renaming ? <RenameField thread={thread} onDone={() => setRenaming(false)} /> : (thread?.name ?? "")}
+        title={thread && renaming ? <RenameField thread={thread} onDone={endRename} /> : (thread?.name ?? "")}
         sub={thread && (thread.branch ?? placeOf(thread))}
       >
-        {thread && <Menu label="More actions" items={actions(thread, merging, () => setRenaming(true))} />}
+        {thread && <Menu label="More actions" items={taskMenu(now, thread, { rename: () => setRenaming(true) })} />}
       </PageHead>
       <Follow label="Task history" asked={log?.events.filter((e) => e.type === "user-message").length}>
         {!thread || !log?.loaded ? (
@@ -60,10 +70,10 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
             )}
             {/* A box of its own, so a streamed token does not lay out the whole history again. */}
             <div className="rows">
-              <Timeline thread={thread} events={log.events} elsewhere={elsewhere} />
+              <Timeline thread={thread} reading={reading} elsewhere={elsewhere} />
               {queued && <UserMessage text={queued.text} from={queued.by === "coordinator" ? "From the coordinator" : undefined} />}
             </div>
-            <Streaming id={id} status={thread.status} agent={label} />
+            <Streaming id={id} status={thread.status} turn={reading.turn} />
           </>
         )}
       </Follow>
@@ -95,24 +105,6 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
   );
 }
 
-/** Everything that is not needed on every visit. */
-function actions(t: Thread, merging: boolean, rename: () => void): MenuItem[] {
-  const items: MenuItem[] = [{ label: "Rename", icon: "edit", run: rename }];
-  if (t.worktreePath) {
-    items.push(
-      { label: "Open its copy in a new window", icon: "window", run: () => send({ type: "openWorktree", id: t.id, newWindow: true }) },
-      { label: "Open a terminal here", icon: "terminal", run: () => send({ type: "openWorktree", id: t.id, newWindow: false }) },
-    );
-  }
-  // What a merge does with the thread's copy is settled already.
-  if (merging) return items;
-  if (t.status !== "archived") items.push({ label: "Archive", icon: "archive", run: () => send({ type: "archiveThread", id: t.id }) });
-  if (!t.discarded && (t.worktreePath || t.branch)) {
-    items.push({ label: "Discard…", icon: "trash", danger: true, run: () => send({ type: "discardThread", id: t.id }) });
-  }
-  return items;
-}
-
 /** The changes so far with the one thing to do about them, then the message box. */
 function Footer({
   thread: t,
@@ -140,8 +132,6 @@ function Footer({
   const [starting, start] = usePending(t.queued);
   const notReady = agent && agent.state !== "ready" ? agent : null;
   const label = agentLabel(t.agent);
-  // A merge can delete the branch, and then there is nothing left to bring back.
-  const restorable = !t.discarded && (!hasCopy(t) || t.branch !== null || !t.merged);
   // The page with the changes says what stood in the way, and what to do about it.
   const failed = want === "Merge failed";
   // With a message in the box, sending it comes next.
@@ -175,13 +165,13 @@ function Footer({
       {t.status === "archived" ? (
         <div className="row">
           <span className="grow muted">
-            {!restorable
+            {!restorable(t)
               ? `${t.discarded ? "Discarded" : "Cleaned up"}. Only its history is left.`
               : t.branch
                 ? `Archived. Its ${t.worktreePath ? "copy" : "branch"} is kept.`
                 : "Archived."}
           </span>
-          {restorable && (
+          {restorable(t) && (
             <button
               type="button"
               className="btn btn-secondary"
@@ -248,42 +238,5 @@ function Footer({
         </>
       )}
     </footer>
-  );
-}
-
-function RenameField({ thread, onDone }: { thread: Thread; onDone: () => void }) {
-  const [value, setValue] = useState(thread.name);
-  const ref = useRef<HTMLInputElement>(null);
-  // Enter, Escape and blur can each end the edit, and removing the field can fire a blur of
-  // its own. Only the first one counts, so Escape never turns into a rename.
-  const finished = useRef(false);
-  useEffect(() => {
-    ref.current?.focus();
-    ref.current?.select();
-  }, []);
-  const finish = (save: boolean) => {
-    if (finished.current) return;
-    finished.current = true;
-    const name = value.trim();
-    if (save && name && name !== thread.name) send({ type: "renameThread", id: thread.id, name });
-    onDone();
-  };
-  return (
-    <input
-      ref={ref}
-      className="rename"
-      aria-label="Task name"
-      value={value}
-      maxLength={80}
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={() => finish(true)}
-      onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
-        const menu = ref.current?.closest("header")?.querySelector<HTMLElement>("[aria-haspopup]");
-        finish(e.key === "Enter");
-        // The field goes away, so the keyboard goes back to the menu it was opened from.
-        menu?.focus();
-      }}
-    />
   );
 }

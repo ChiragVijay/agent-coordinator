@@ -21,6 +21,7 @@ const thread: Thread = {
   pendingApprovals: [],
   note: null,
   model: null,
+  markedDone: false,
   merged: null,
   createdAt: "0",
   updatedAt: "0",
@@ -47,6 +48,21 @@ describe("agent events in the snapshot", () => {
     expect(replay(events)).toMatchObject({ status: "running", pendingApprovals: [], note: null });
     events.push(ask("rm -rf build"), ev({ type: "turn-complete", payload: { turnId: "u1", status: "interrupted", error: null } }));
     expect(replay(events)).toMatchObject({ status: "idle", pendingApprovals: [] });
+  });
+
+  it("stays done until something happens in it", () => {
+    const settled = [ev({ type: "thread-created", payload: thread }), ev({ type: "marked-done", payload: { done: true } })];
+    expect(replay(settled)?.markedDone).toBe(true);
+    expect(replay([...settled, ev({ type: "thread-renamed", payload: { name: "New" } }), ev({ type: "status-changed", payload: { status: "archived" } })])?.markedDone).toBe(true);
+    for (const e of [
+      ev({ type: "marked-done", payload: { done: false } }),
+      ev({ type: "user-message", payload: { text: "go on", by: "user" } }),
+      ev({ type: "queued", payload: { text: "go on", by: "user", after: null } }),
+      ev({ type: "turn-started", payload: { turnId: "u" } }),
+      ev({ type: "error", payload: { message: "Gone", detail: null } }),
+    ]) {
+      expect(replay([...settled, e])?.markedDone, e.type).toBe(false);
+    }
   });
 
   it("moves the thread through a turn with an approval", () => {

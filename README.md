@@ -11,6 +11,7 @@ A VS Code extension that gives any repository a project coordinator: one convers
 - **Home** is one conversation per project, for good. The coordinator answers questions itself. For work it starts tasks, or passes your message to the task already on it, and each shows there as a live card.
 - **When a task it gave out is done**, the coordinator is told, reads the result, and reports or takes the next step. After 3 follow-ups in a row it asks before it starts more.
 - **Tasks at once:** 5 by default (`agentCoordinator.tasks.atOnce`, 1 to 10). Only tasks that are working count. The rest are queued. A task that builds on another starts once that one is merged. Tasks you start yourself do not wait.
+- **Settling a task:** right-click it, or point at its row, to mark it as done or archive it. A task marked as done keeps its changes, and is no longer in "Needs you" until something happens in it. The coordinator leaves it alone.
 - **Where a task works:** in its own worktree when it changes code, in your folder without write access when it only looks, or in your folder with it when you ask for that (one at a time, nothing to merge).
 - **Memory** keeps itself up to date from the conversation and from finished tasks. Each change shows on Home with **Undo**.
 - **Theme:** the sidebar follows VS Code, or uses one of its own eight themes (`agentCoordinator.theme`, colors in `packages/webview/src/themes.css`). High contrast in VS Code always comes first.

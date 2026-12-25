@@ -1,3 +1,19 @@
+/** How long something took: 48s, 2m 14s, 1h 3m. */
+export function lasted(ms: number): string {
+  const s = Math.max(1, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`;
+  return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m / 60}h`;
+}
+
+/** The time of day, with the date when that was not today. */
+export function clock(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  const today = d.toDateString() === now.toDateString();
+  return d.toLocaleString(undefined, { ...(!today && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" });
+}
+
 /** Compact relative time: now, 2m, 18m, 2h, 1d, then a date after a month. */
 export function ago(iso: string | null, now = Date.now()): string {
   if (!iso) return "";
