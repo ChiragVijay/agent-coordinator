@@ -16,6 +16,8 @@ import { sectionBox, useStore } from "../store";
 export function MemoryPage({ show }: { show: string | undefined }) {
   const app = useStore((s) => s.app)!;
   const [adding, setAdding] = useState("");
+  /** The section the user asked for last. It opens ready to type in. */
+  const [added, setAdded] = useState<string | null>(null);
   const page = useRef<HTMLDivElement>(null);
   // Opened from the chat's line about a change: go to the section it is about.
   useEffect(() => {
@@ -43,14 +45,16 @@ export function MemoryPage({ show }: { show: string | undefined }) {
       ))}
 
       {memory.sections.map((s, i) => (
-        <Section key={`${i}:${s.heading}`} section={s} duplicated={duplicated.has(s.heading)} />
+        <Section key={`${i}:${s.heading}`} section={s} duplicated={duplicated.has(s.heading)} fresh={s.heading === added} />
       ))}
 
       <form
         className="row"
         onSubmit={(e) => {
           e.preventDefault();
-          if (adding.trim()) send({ type: "addSection", heading: adding.trim() });
+          const heading = adding.trim();
+          if (heading) send({ type: "addSection", heading });
+          setAdded(heading);
           setAdding("");
         }}
       >
@@ -72,8 +76,15 @@ export function MemoryPage({ show }: { show: string | undefined }) {
   );
 }
 
+/** Into a box where its text ends, which is where one goes on writing. */
+function toEndOf(box: HTMLTextAreaElement): void {
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+  box.scrollTop = box.scrollHeight;
+}
+
 /** A section whose heading another section shares is read-only here: a save could not say which one it meant. */
-function Section({ section: s, duplicated }: { section: MemorySectionView; duplicated: boolean }) {
+function Section({ section: s, duplicated, fresh }: { section: MemorySectionView; duplicated: boolean; fresh: boolean }) {
   const box = sectionBox(s.heading);
   const draft = useStore((st) => st.drafts[box]);
   const saving = useStore((st) => st.sending[box] !== undefined);
@@ -90,12 +101,20 @@ function Section({ section: s, duplicated }: { section: MemorySectionView; dupli
   useEffect(() => {
     if (useStore.getState().sending[box] !== undefined) clearBox(box);
   }, [s.body, box, clearBox]);
-  // The button that was pressed is gone; the keyboard follows into the box, and back out.
+  useEffect(() => {
+    if (fresh && !s.body && useStore.getState().drafts[box] === undefined) setDraft(box, "");
+  }, []);
+  // The button that was pressed is gone; the keyboard follows into the box, and back out. It also
+  // follows from the box that named a new section, unless that is in use for the next one.
   const wasEditing = useRef(editing);
   useEffect(() => {
-    if (wasEditing.current !== editing && document.activeElement === document.body) (editing ? input : edit).current?.focus();
+    const { activeElement: at, body } = document;
+    if (wasEditing.current !== editing && (at === body || (fresh && at instanceof HTMLInputElement && !at.value))) {
+      if (editing) toEndOf(input.current!);
+      else edit.current?.focus();
+    }
     wasEditing.current = editing;
-  }, [editing]);
+  }, [editing, fresh]);
   return (
     <section data-section={s.heading} tabIndex={-1} aria-label={s.heading}>
       <div className="mem-head">

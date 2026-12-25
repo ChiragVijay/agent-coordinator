@@ -14,11 +14,13 @@
  *   review=1                        with thread=: its changes instead of its conversation
  *   chat=empty|busy|elsewhere|failed|stopped|refused|long|many   (many: five suggestions; refused: every ask ends in an error)
  *   codex=missing|signed-out|broken|scanning     "Check again" fixes it
- *   repo=none|closed                a folder without git, or no folder
+ *   repo=none|closed                a folder without git, or no folder; the page's button fixes it
  *   threads=none|many|elsewhere|long
  *   create=refused                  Start thread ends in an error
  *   limit=1                         at the worktree limit
  *   merge=blocked|conflict|fails    checks that fail, or a merge that stops
+ *   merge=slow|running              a merge that takes 8 seconds, or one that memory-page-ui is in the middle of
+ *   usage=high                      conversations that are well filled
  *   cleanup=none                    nothing to clean up
  *   theme=light|hc|hc-light         VS Code's Light Modern or high contrast colors
  *   empty=1                         a new project: threads=none, chat=empty and empty memory
@@ -61,6 +63,8 @@ export function installDevHost(search = location.search): void {
   const logs = sampleThreads(is);
   const diffs = new Map<string, ThreadDiff>(DIFFS.map(([id, text]) => [id, { base: "4f1c2aa", files: parseUnifiedDiff(text) }]));
   const chat = sampleChat(is);
+  /** The chat before this one, once "New chat" has set it aside. */
+  let aside: ChatEvent[] = [];
   const state = sampleState(is, logs, diffs);
   /** Bumped to stop a turn that is being played. */
   const runs = new Map<string, number>();
@@ -114,21 +118,31 @@ export function installDevHost(search = location.search): void {
     return true;
   };
 
+  /** What an agent is doing right now. */
+  const active = (threadId: string, text: string | null) => post({ type: "activity", threadId, text });
+
   /** Plays a thread's turn up to its approval; `finish` plays the rest. */
   const work = async (id: string, text: string) => {
     const run = (runs.get(id) ?? 0) + 1;
     runs.set(id, run);
     const alive = () => runs.get(id) === run;
     const turnId = `turn-${run}`;
-    record(id, { type: "user-message", payload: { text } }, { type: "turn-started", payload: { turnId } });
-    post({ type: "activity", threadId: id, text: "Reading the code" });
+    record(id, { type: "user-message", payload: { text } });
+    if (!thread(id).agentSessionId) {
+      active(id, "Starting Codex");
+      await wait(600);
+      if (!alive()) return;
+      record(id, { type: "session-started", payload: { sessionId: `019a-${id}`, resumed: false } });
+    }
+    record(id, { type: "turn-started", payload: { turnId } });
+    active(id, "Reading the code");
     await wait(500);
     const itemId = `m${++items}`;
     const reply = "I'll make the change first, then run the tests.";
     if (!(await stream(reply, alive, (t) => post({ type: "delta", threadId: id, itemId, text: t })))) return;
     diffs.set(id, diffs.get(id) ?? { base: "4f1c2aa", files: parseUnifiedDiff(SMALL_DIFF) });
     countDiff(id);
-    post({ type: "activity", threadId: id, text: "Running pnpm test" });
+    active(id, "Running pnpm test");
     record(
       id,
       { type: "agent-message", payload: { itemId, text: reply } },
@@ -140,7 +154,7 @@ export function installDevHost(search = location.search): void {
     const run = runs.get(id) ?? 0;
     const alive = () => (runs.get(id) ?? 0) === run;
     if (decision !== "deny") {
-      post({ type: "activity", threadId: id, text: "Running pnpm test" });
+      active(id, "Running pnpm test");
       await wait(700);
       if (!alive()) return;
       record(id, { type: "tool-call", payload: { itemId: `c${++items}`, tool: "command", title: "pnpm test", status: "completed", exitCode: 0, output: "Tests  142 passed (142)", durationMs: 4200 } });
@@ -148,7 +162,7 @@ export function installDevHost(search = location.search): void {
     const itemId = `m${++items}`;
     const reply = decision === "deny" ? "Fine, I left the tests alone. The change is in place." : "All 142 tests pass. The change is ready for you to review.";
     if (!(await stream(reply, alive, (t) => post({ type: "delta", threadId: id, itemId, text: t })))) return;
-    post({ type: "activity", threadId: id, text: null });
+    active(id, null);
     record(
       id,
       { type: "agent-message", payload: { itemId, text: reply } },
@@ -162,6 +176,7 @@ export function installDevHost(search = location.search): void {
     logs.set(id, [created(id, name, 0)]);
     state.threads = [replay(logs.get(id)!)!, ...state.threads];
     if (state.worktreeUsage) state.worktreeUsage.count++;
+    active(id, "Starting Codex");
     push();
     return id;
   };
@@ -235,7 +250,7 @@ export function installDevHost(search = location.search): void {
         const screen = startScreen(params);
         if (screen) useStore.getState().go(screen);
         const working = state.threads.find((t) => t.id === "event-log-store");
-        if (working) post({ type: "activity", threadId: working.id, text: "Running pnpm test" });
+        if (working) active(working.id, "Running pnpm test");
         return;
       }
       case "refresh":
@@ -263,6 +278,7 @@ export function installDevHost(search = location.search): void {
         const t = thread(msg.id);
         if (t.status !== "idle" && t.status !== "archived") return fail(`${t.name} is working. Stop its turn before archiving it.`);
         const discarded = msg.type === "discardThread";
+        if (discarded && !t.worktreePath && !t.branch) return fail("There is nothing left to discard: this thread's worktree and branch are gone already.");
         if (discarded) diffs.delete(msg.id);
         countDiff(msg.id);
         return record(
@@ -282,15 +298,15 @@ export function installDevHost(search = location.search): void {
         return work(msg.id, msg.text);
       case "interruptTurn":
         runs.set(msg.id, (runs.get(msg.id) ?? 0) + 1);
-        post({ type: "activity", threadId: msg.id, text: null });
+        active(msg.id, null);
         return record(msg.id, { type: "turn-complete", payload: { turnId: "turn", status: "interrupted", error: null } });
       case "respondApproval":
         record(msg.id, { type: "approval-decision", payload: { requestId: msg.requestId, decision: msg.decision } });
         return finish(msg.id, msg.decision);
       case "restartSession":
-        post({ type: "activity", threadId: msg.id, text: "Restarting Codex" });
+        active(msg.id, "Restarting Codex");
         await wait(700);
-        post({ type: "activity", threadId: msg.id, text: null });
+        active(msg.id, null);
         return record(msg.id, { type: "session-started", payload: { sessionId: "019a-again", resumed: true } });
       case "loadDiff":
         await wait(150);
@@ -299,7 +315,12 @@ export function installDevHost(search = location.search): void {
         await wait(400);
         return post({ type: "mergePreflight", threadId: msg.id, checks: checks(is), message: thread(msg.id).name });
       case "mergeThread": {
-        await wait(700);
+        state.merging = [msg.id];
+        push();
+        await wait(is("merge", "slow") ? 8000 : 700);
+        state.merging = [];
+        // The host says that it is over after it has said how it went.
+        setTimeout(push);
         if (is("merge", "fails")) {
           const result = { ok: false as const, message: "Merge stopped: 1 conflict with main.", conflicts: ["packages/core/src/node/store.ts"] };
           return post({ type: "mergeResult", threadId: msg.id, result });
@@ -368,16 +389,25 @@ export function installDevHost(search = location.search): void {
       case "stopCoordinator":
         return end("interrupted");
       case "newChat":
-        chat.length = 0;
+        aside = chat.splice(0);
+        state.chat = { running: false, elsewhere: false, previous: true };
         doing(null);
-        return post({ type: "chat", events: [] });
+        post({ type: "chat", events: [] });
+        return push();
+      case "previousChat":
+        if (!aside.length || chat.length) return fail("There is no earlier chat to go back to.");
+        chat.push(...aside.splice(0));
+        state.chat = { running: false, elsewhere: false, previous: false };
+        post({ type: "chat", events: chat });
+        return push();
       case "takeSuggestion":
         return take(msg.id, true);
       case "dismissSuggestion":
         return take(msg.id, false);
-      case "previousChat":
       case "openFolder":
       case "initRepository":
+        Object.assign(state, sampleState((key, value) => key !== "repo" && is(key, value), logs, diffs));
+        return push();
       case "openWorktree":
       case "openDiffFile":
       case "openMemoryFile":
@@ -465,7 +495,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
     worktreeSettings: { cleanup: "onMerge", idleDays: 7, deleteMergedBranches: true },
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
     chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere"), previous: false },
-    merging: [],
+    merging: is("merge", "running") ? ["memory-page-ui"] : [],
     memory: {
       preamble: "# Project memory",
       sections: [
@@ -528,7 +558,7 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
     payload: { itemId: title, tool: "command", title, status: exitCode ? "failed" : "completed", exitCode, output, durationMs: 120 },
   });
   const edited = (path: string, added: number, removed: number): NewEvent => ({ type: "file-change", payload: { itemId: path, status: "completed", files: [{ path, kind: "update", added, removed }] } });
-  const used: NewEvent = { type: "usage", payload: { turnId: "t", usage: USAGE } };
+  const used: NewEvent = { type: "usage", payload: { turnId: "t", usage: is("usage", "high") ? { ...USAGE, contextTokens: 172_000 } : USAGE } };
   const turn = (m: number): [number, NewEvent][] => [
     [m, asked("Add a function that lists worktrees, with a test.")],
     [m, session()],

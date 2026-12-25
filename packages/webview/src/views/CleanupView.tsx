@@ -6,7 +6,7 @@ import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { useStore } from "../store";
 
-/** Worktree disk use, what is removed on its own, and the worktrees that can go now. */
+/** How much room the threads' copies of the repo take, which of them can go now, and which go on their own. */
 export function CleanupView() {
   const u = useStore((s) => s.app?.worktreeUsage);
   const settings = useStore((s) => s.app!.worktreeSettings);
@@ -36,27 +36,37 @@ export function CleanupView() {
         ) : candidates.length === 0 ? (
           <>
             <p>Nothing to clean up.</p>
-            <p className="muted">Merged, archived and long-idle threads show here while they still have a worktree.</p>
+            <p className="muted">Merged, archived and long-idle threads show here while they still have their own copy of the repo.</p>
           </>
         ) : (
           <>
-            <p>Removing a worktree frees its space and keeps the thread. It comes back if you use the thread again.</p>
+            <p>Removing a thread's copy of the repo frees its space and keeps the thread. The copy comes back if you use the thread again.</p>
             <ul className="cards">
               {candidates.map((c) => (
                 <li key={c.threadId} className="card">
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      disabled={!!c.keptBecause || removing}
-                      checked={!c.keptBecause && !unticked.has(c.threadId)}
-                      onChange={() => toggle(c.threadId)}
-                    />
-                    <span className="grow">
-                      {c.name}
-                      <span className="muted small block">{c.keptBecause ? `Kept: ${c.keptBecause}` : c.reason}</span>
-                    </span>
-                    <span className="muted count">{formatBytes(c.bytes)}</span>
-                  </label>
+                  {c.keptBecause ? (
+                    <div className="check">
+                      <span className="grow">
+                        {c.name}
+                        <span className="muted small block">
+                          Kept: {c.keptBecause}.{" "}
+                          <button type="button" className="link" onClick={() => go({ at: "thread", id: c.threadId })}>
+                            Open thread
+                          </button>
+                        </span>
+                      </span>
+                      <span className="muted count">{formatBytes(c.bytes)}</span>
+                    </div>
+                  ) : (
+                    <label className="check">
+                      <input type="checkbox" disabled={removing} checked={!unticked.has(c.threadId)} onChange={() => toggle(c.threadId)} />
+                      <span className="grow">
+                        {c.name}
+                        <span className="muted small block">{c.reason}</span>
+                      </span>
+                      <span className="muted count">{formatBytes(c.bytes)}</span>
+                    </label>
+                  )}
                 </li>
               ))}
             </ul>
@@ -78,10 +88,10 @@ export function CleanupView() {
           </div>
         )}
         <p className="muted small">
-          {u && `${u.count} of ${u.maxCount} worktrees in use, ${formatBytes(u.bytes)} of ${formatBytes(u.maxBytes)}. `}
+          {u && `${u.count} of ${u.maxCount} copies in use, ${formatBytes(u.bytes)} of ${formatBytes(u.maxBytes)}. `}
           {policy(settings)}{" "}
           <button type="button" className="link" onClick={() => send({ type: "openWorktreeSettings" })}>
-            Change
+            Change when they are removed
           </button>
         </p>
       </div>

@@ -88,7 +88,7 @@ export function NewThread() {
               </>
             }
           >
-            This project is at its limit of {u.maxCount} worktrees or {formatBytes(u.maxBytes)}. You can go on, or make room first.
+            This project is at its limit of {u.maxCount} copies or {formatBytes(u.maxBytes)}. You can go on, or make room first.
           </Notice>
         )}
         <details>

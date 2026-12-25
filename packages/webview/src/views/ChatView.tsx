@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { ACTIONS_FENCE, type AppState, type ChatEvent, type MemoryChange, splitReply, type Suggestion } from "@agent-coordinator/core";
+import { ACTIONS_FENCE, type ChatEvent, type MemoryChange, splitReply, type Suggestion } from "@agent-coordinator/core";
 import { Clamp, UserMessage } from "../components/Clamp";
 import { Composer, focusComposer } from "../components/Composer";
 import { Follow } from "../components/Follow";
@@ -8,7 +8,7 @@ import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
 import { Activity, AgentNotice, Announce, NoRepo, Problem } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
-import { needsYou } from "../components/threads";
+import { needsYou, type Now, useNow } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { CHAT_BOX, useStore } from "../store";
@@ -20,7 +20,8 @@ const ask = (text: string) => ({ type: "askCoordinator", text }) as const;
 
 /** The home screen: a conversation with the coordinator, which reads and suggests but changes nothing itself. */
 export function ChatView() {
-  const app = useStore((s) => s.app)!;
+  const now = useNow();
+  const { app } = now;
   const loaded = useStore((s) => s.chat.loaded);
   const events = useStore((s) => s.chat.events);
   const loadChat = useStore((s) => s.loadChat);
@@ -37,14 +38,14 @@ export function ChatView() {
 
   return (
     <div className="screen">
-      <NeedsYou app={app} />
+      <NeedsYou now={now} />
       <Follow label="Conversation with the coordinator">
         {!empty && (
           <div className="rows">
             <Conversation events={events} canAct={!notReady} busy={running || elsewhere} />
           </div>
         )}
-        {empty && loaded && !running && <Greeting app={app} blocked={!!notReady || elsewhere} />}
+        {empty && loaded && !running && <Greeting now={now} blocked={!!notReady || elsewhere} />}
         <Streaming running={running} elsewhere={elsewhere} />
       </Follow>
       <footer className="foot">
@@ -64,9 +65,9 @@ export function ChatView() {
 }
 
 /** Threads waiting for the user, so the home screen answers "is anything stuck on me?". */
-function NeedsYou({ app }: { app: AppState }) {
+function NeedsYou({ now }: { now: Now }) {
   const go = useStore((s) => s.go);
-  const all = needsYou(app);
+  const all = needsYou(now);
   if (!all.length) return null;
   const shown = all.length > 3 ? all.slice(0, 2) : all;
   return (
@@ -94,14 +95,16 @@ function askAgain(text: string): void {
   focusComposer();
 }
 
-function Greeting({ app, blocked }: { app: AppState; blocked: boolean }) {
+function Greeting({ now, blocked }: { now: Now; blocked: boolean }) {
+  const { app } = now;
   const sending = useStore((s) => s.sending[CHAT_BOX] !== undefined);
+  const [returning, goBack] = usePending();
   return (
     <div className="greeting">
       <h1 className="title">Ask about {app.project?.name ?? "this project"}, or say what you want done</h1>
       <p className="muted">The coordinator knows the code, the memory and every thread. It suggests work, and you decide what starts.</p>
       <ul className="cards">
-        {starters(app).map((text) => (
+        {starters(now).map((text) => (
           <li key={text}>
             <button type="button" className="starter" disabled={blocked || sending} onClick={() => askAgain(text)}>
               {text}
@@ -109,18 +112,34 @@ function Greeting({ app, blocked }: { app: AppState; blocked: boolean }) {
           </li>
         ))}
       </ul>
+      {app.chat.previous && (
+        <button
+          type="button"
+          className="line-btn"
+          disabled={returning || sending}
+          onClick={() => {
+            goBack();
+            send({ type: "previousChat" });
+            focusComposer();
+          }}
+        >
+          <Icon name="back" />
+          Back to the previous chat
+        </button>
+      )}
     </div>
   );
 }
 
 /** Things worth asking at this point in the project. */
-function starters(app: AppState): string[] {
+function starters(now: Now): string[] {
+  const { app } = now;
   const goals = app.memory.sections.find((s) => /^goals$/i.test(s.heading))?.body.trim();
   const goalsPrompt = goals ? "What is left to reach our goals?" : "Help me write down this project's goals";
   if (!app.threads.some((t) => t.status !== "archived")) {
     return ["What does this project do?", "Suggest three good first tasks", goalsPrompt];
   }
-  const ready = needsYou(app).find((n) => n.want === "Ready to review");
+  const ready = needsYou(now).find((n) => n.want === "Ready to review");
   return ["Where do things stand?", ready ? `Is “${ready.thread.name}” ready to merge?` : "What should I start next?", goalsPrompt];
 }
 
@@ -279,10 +298,18 @@ function whyNot(t: { status: string } | undefined): string | null {
   return t.status === "idle" ? null : "Wait until it stops working.";
 }
 
+/** What a screen reader hears at the end of an answer, or of the wait for one. */
+const ENDED = {
+  completed: "The coordinator has answered.",
+  interrupted: "The coordinator was stopped.",
+  failed: "The coordinator could not answer.",
+};
+
 /** The reply as it arrives, and what the coordinator is doing. The only part that follows every token. */
 function Streaming({ running, elsewhere }: { running: boolean; elsewhere: boolean }) {
   const text = useStore((s) => s.chat.text);
   const activity = useStore((s) => s.chat.activity);
+  const last = useStore((s) => s.chat.events.at(-1));
   const replies = Object.entries(text).map(([id, raw]) => ({ id, raw, shown: splitReply(raw).text }));
   // Once the action block starts, the text stands still while the rest is written.
   const suggesting = replies.some((r) => r.raw.includes(ACTIONS_FENCE));
@@ -291,7 +318,7 @@ function Streaming({ running, elsewhere }: { running: boolean; elsewhere: boolea
     <>
       {replies.map((r) => r.shown && <Reply key={r.id} text={r.shown} />)}
       {elsewhere ? <Activity text="Answering in another VS Code window. The reply will show here." /> : running && doing && <Activity text={doing} />}
-      <Announce working={running} now="The coordinator is answering." then="The coordinator has answered." />
+      <Announce working={running} now="The coordinator is answering." then={last?.type === "turn-complete" ? ENDED[last.payload.status] : ""} />
     </>
   );
 }

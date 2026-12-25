@@ -5,10 +5,10 @@ import { ErrorBar } from "../components/ErrorBar";
 import { FilePath } from "../components/FilePath";
 import { listed } from "../components/format";
 import { Icon } from "../components/Icon";
-import { Notice } from "../components/notices";
+import { Merging, Notice } from "../components/notices";
 import { PageHead } from "../components/PageHead";
 import { DiffCount } from "../components/ThreadRow";
-import { markOf } from "../components/threads";
+import { markOf, useNow } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, type Screen } from "../screen";
@@ -24,10 +24,10 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
   const entry = useStore((s) => s.diffs[id]);
   const result = useStore((s) => s.mergeResults[id]);
   const stats = useStore((s) => s.app?.stats[id]);
-  const mark = useStore((s) => (s.app && thread ? markOf(s.app, thread) : undefined));
+  const now = useNow();
   const go = useStore((s) => s.go);
   const startMerge = useStore((s) => s.startMerge);
-  const [merging, setMerging] = useState(false);
+  const [sheet, setSheet] = useState(false);
   const mergeButton = useRef<HTMLButtonElement>(null);
   // Read again whenever the thread's changes do, so the review is never of an older version.
   const version = stats && `${stats.files} ${stats.added} ${stats.removed}`;
@@ -39,6 +39,8 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
   const files = entry?.diff?.files ?? [];
   const total = diffStats(files);
   const canMerge = !thread.merged && thread.status !== "archived" && files.length > 0;
+  // Also when this page was built after the merge began, and there is no sheet to say so.
+  const merging = !result && !thread.merged && now.app.merging.includes(id);
   const toThread = () => go(back(screen));
   let lines = 0;
 
@@ -47,7 +49,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
       <PageHead
         back="Back to the thread"
         onBack={toThread}
-        mark={mark}
+        mark={markOf(now, thread)}
         title={thread.name}
         sub={
           files.length > 0 && (
@@ -90,7 +92,11 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
           )}
         </div>
       </section>
-      {files.length > 0 && thread.status !== "archived" && (
+      {merging ? (
+        <footer className="foot bar">
+          <Merging />
+        </footer>
+      ) : files.length > 0 && thread.status !== "archived" ? (
         <footer className="foot bar">
           <div className="row">
             {canMerge && (
@@ -101,7 +107,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
                 ref={mergeButton}
                 onClick={() => {
                   startMerge(id);
-                  setMerging(true);
+                  setSheet(true);
                 }}
               >
                 Merge…
@@ -112,12 +118,12 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
             </button>
           </div>
         </footer>
-      )}
-      {merging && canMerge && (
+      ) : null}
+      {sheet && canMerge && (
         <MergeSheet
           thread={thread}
           onClose={() => {
-            setMerging(false);
+            setSheet(false);
             mergeButton.current?.focus();
           }}
         />
@@ -185,7 +191,8 @@ function place(header: string): string {
 
 /**
  * The last step before a merge. A native modal dialog, so it takes the focus, keeps it, closes
- * on Escape and gives it back.
+ * on Escape and gives it back. Once the merge runs there is no way back, so there is no way out
+ * either: it stays, and says that it is merging, until the host says how it went.
  */
 function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => void }) {
   const pre = useStore((s) => s.preflight[t.id]);
@@ -196,11 +203,16 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
   const startMerge = useStore((s) => s.startMerge);
   const [separate, setSeparate] = useState(false);
   const [tidy, setTidy] = useState(settings?.cleanup !== "never");
-  const [merging, merge] = usePending(result);
+  const [asked, merge] = usePending(result);
+  const merging = useStore((s) => s.app?.merging.includes(t.id) ?? false) || asked;
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
+  // The button that was pressed goes away; the keyboard stays in here.
+  useEffect(() => {
+    if (merging) dialog.current?.focus();
+  }, [merging]);
   // The page behind says how it went.
   useEffect(() => {
     if (result) onClose();
@@ -228,7 +240,17 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
   };
 
   return (
-    <dialog ref={dialog} className="sheet" aria-labelledby="merge-title" onClose={onClose} onClick={(e) => e.target === dialog.current && onClose()}>
+    <dialog
+      ref={dialog}
+      className="sheet"
+      aria-labelledby="merge-title"
+      tabIndex={-1}
+      onClose={onClose}
+      onClick={(e) => e.target === dialog.current && !merging && onClose()}
+      // The browser lets a page refuse only the first of two Escapes, unless it stops the key itself.
+      onCancel={(e) => merging && e.preventDefault()}
+      onKeyDown={(e) => merging && e.key === "Escape" && e.preventDefault()}
+    >
       <form
         className="stack pad"
         onSubmit={(e) => {
@@ -238,78 +260,82 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
       >
         <div>
           <h2 id="merge-title">Merge into {t.baseBranch}</h2>
-          <p className="muted small" role="status">
-            {merging ? "Merging…" : !pre ? "Checking that it can merge…" : conflict ? `It conflicts with ${t.baseBranch}.` : failed.length ? "Something is in the way." : `Ready. ${uncertain ?? `No conflicts with ${t.baseBranch}.`}`}
-          </p>
+          <div className="muted small" role="status">
+            {merging ? <Merging /> : !pre ? "Checking that it can merge…" : conflict ? `It conflicts with ${t.baseBranch}.` : failed.length ? "Something is in the way." : `Ready. ${uncertain ?? `No conflicts with ${t.baseBranch}.`}`}
+          </div>
         </div>
-        {failed.length > 0 ? (
+        {!merging && (
           <>
-            <ul className="stack" aria-label="Before you can merge">
-              {failed.map((c) => (
-                <li key={c.label} className="card-head problem">
-                  <Icon name="alert" />
-                  <span className="grow wrap">{c.detail ?? c.label}</span>
-                </li>
-              ))}
-            </ul>
-            {conflict && <ConflictHelp thread={t} />}
-          </>
-        ) : (
-          <>
-            <label className="field">
-              <span className="label">Commit message</span>
-              <textarea
-                className="input"
-                rows={2}
-                maxLength={10_000}
-                value={message}
-                onChange={(e) => setDraft(mergeBox(t.id), e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
-                }}
-              />
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={tidy} onChange={(e) => setTidy(e.target.checked)} />
-              <span className="grow">
-                Clean up after merge
-                <span className="muted small block">
-                  {deletesBranch ? "Removes the worktree and branch, and archives the thread." : "Removes the worktree and archives the thread. The branch stays."}
-                </span>
-              </span>
-            </label>
-            <details>
-              <summary className="line-btn">
-                <Icon name="chevron" />
-                Options
-              </summary>
-              <label className="check">
-                <input type="checkbox" checked={separate} onChange={(e) => setSeparate(e.target.checked)} />
-                <span className="grow">
-                  Keep the thread's own commits
-                  <span className="muted small block">Adds a merge commit instead of one combined commit.</span>
-                </span>
-              </label>
-            </details>
+            {failed.length > 0 ? (
+              <>
+                <ul className="stack" aria-label="Before you can merge">
+                  {failed.map((c) => (
+                    <li key={c.label} className="card-head problem">
+                      <Icon name="alert" />
+                      <span className="grow wrap">{c.detail ?? c.label}</span>
+                    </li>
+                  ))}
+                </ul>
+                {conflict && <ConflictHelp thread={t} />}
+              </>
+            ) : (
+              <>
+                <label className="field">
+                  <span className="label">Commit message</span>
+                  <textarea
+                    className="input"
+                    rows={2}
+                    maxLength={10_000}
+                    value={message}
+                    onChange={(e) => setDraft(mergeBox(t.id), e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
+                    }}
+                  />
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={tidy} onChange={(e) => setTidy(e.target.checked)} />
+                  <span className="grow">
+                    Clean up after merge
+                    <span className="muted small block">
+                      {deletesBranch ? "Removes the thread's copy and branch, and archives the thread." : "Removes the thread's copy and archives the thread. The branch stays."}
+                    </span>
+                  </span>
+                </label>
+                <details>
+                  <summary className="line-btn">
+                    <Icon name="chevron" />
+                    Options
+                  </summary>
+                  <label className="check">
+                    <input type="checkbox" checked={separate} onChange={(e) => setSeparate(e.target.checked)} />
+                    <span className="grow">
+                      Keep the thread's own commits
+                      <span className="muted small block">Adds a merge commit instead of one combined commit.</span>
+                    </span>
+                  </label>
+                </details>
+              </>
+            )}
+            <div className="row">
+              {conflict ? (
+                <AskToFix thread={t} files={[]} />
+              ) : failed.length > 0 ? (
+                <button type="button" className="btn" onClick={() => startMerge(t.id)}>
+                  Check again
+                </button>
+              ) : (
+                // The sheet puts this where "Merge…" was: the second half of a double click is not a yes.
+                <button type="submit" className="btn" disabled={!ready} onClick={(e) => e.detail > 1 && e.preventDefault()}>
+                  {tidy ? "Merge and clean up" : "Merge"}
+                </button>
+              )}
+              <button type="button" className="btn btn-quiet" onClick={onClose}>
+                Cancel
+              </button>
+            </div>
           </>
         )}
-        <div className="row">
-          {conflict ? (
-            <AskToFix thread={t} files={[]} />
-          ) : failed.length > 0 ? (
-            <button type="button" className="btn" onClick={() => startMerge(t.id)}>
-              Check again
-            </button>
-          ) : (
-            // The sheet puts this where "Merge…" was: the second half of a double click is not a yes.
-            <button type="submit" className="btn" disabled={!ready} onClick={(e) => e.detail > 1 && e.preventDefault()}>
-              {tidy ? "Merge and clean up" : "Merge"}
-            </button>
-          )}
-          <button type="button" className="btn btn-quiet" onClick={onClose}>
-            Cancel
-          </button>
-        </div>
         <ErrorBar />
       </form>
     </dialog>
@@ -353,7 +379,7 @@ function Merged({ thread: t, children }: { thread: Thread; children: ReactNode }
   }, []);
   if (!t.merged) return null;
   const tidied = result?.ok
-    ? [result.worktreeRemoved && "removed the worktree", result.branchDeleted && "deleted the branch", result.archived && "archived the thread"].filter((x) => x !== false)
+    ? [result.worktreeRemoved && "removed its copy", result.branchDeleted && "deleted the branch", result.archived && "archived the thread"].filter((x) => x !== false)
     : [];
   return (
     <div className="pad">

@@ -33,6 +33,7 @@ interface Reading {
 export function read(events: readonly ThreadEvent[]): Reading {
   const out: Reading = { rows: [], decisions: new Map(), fresh: new Set(), stoppedAt: -1 };
   let sessions = 0;
+  let merged = false;
   events.forEach((e, at) => {
     switch (e.type) {
       case "tool-call":
@@ -56,6 +57,15 @@ export function read(events: readonly ThreadEvent[]): Reading {
         break;
       case "user-message":
         out.stoppedAt = -1;
+        merged = false;
+        break;
+      case "merged":
+        merged = true;
+        break;
+      case "status-changed":
+      case "worktree-removed":
+        // Being merged is what happened to it. That it was tidied up afterwards is what the foot of the page says.
+        if (merged && (e.type === "worktree-removed" || e.payload.status === "archived")) return;
         break;
       case "error":
         out.stoppedAt = at;
@@ -369,13 +379,13 @@ function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null 
     case "status-changed":
       return { idle: "Restored.", archived: "Archived.", running: null, "awaiting-approval": null }[e.payload.status];
     case "worktree-removed": {
-      if (e.payload.discarded) return `Discarded: its worktree${e.payload.branchDeleted ? " and branch were" : " was"} deleted.`;
-      return e.payload.branchDeleted ? "Its worktree and branch were removed." : "Its worktree was removed. The branch is kept.";
+      if (e.payload.discarded) return `Discarded: its copy${e.payload.branchDeleted ? " and branch were" : " was"} deleted.`;
+      return e.payload.branchDeleted ? "Its copy and branch were removed." : "Its copy was removed. The branch is kept.";
     }
     case "worktree-kept":
       return e.payload.reason;
     case "worktree-restored":
-      return "Its worktree was created again from the branch.";
+      return "Its copy was created again from the branch.";
     case "session-started":
       return fresh ? `${agent} started over here and does not remember the messages above.` : null;
     case "merged":

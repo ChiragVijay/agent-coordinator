@@ -3,14 +3,15 @@ import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
 import { NoRepo } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
-import { needsYou } from "../components/threads";
+import { markOf, needsYou, useNow } from "../components/threads";
 import { FILTER_BOX, useStore } from "../store";
 
 /** Below this many threads, a filter box is in the way more than it helps. */
 const FILTER_FROM = 8;
 
 export function ThreadList() {
-  const app = useStore((s) => s.app)!;
+  const now = useNow();
+  const { app } = now;
   const go = useStore((s) => s.go);
   const filter = useStore((s) => s.drafts[FILTER_BOX] ?? "");
   const setDraft = useStore((s) => s.setDraft);
@@ -19,11 +20,7 @@ export function ThreadList() {
 
   if (!app.repo.ok) return <NoRepo app={app} />;
 
-  const newThread = (
-    <button type="button" className="btn" onClick={() => go({ at: "new-thread" })}>
-      New thread
-    </button>
-  );
+  // Once there are threads, the "+" above the sidebar is enough.
   if (app.threads.length === 0) {
     return (
       <section className="pad stack">
@@ -32,7 +29,11 @@ export function ThreadList() {
           A thread is one task for Codex, done in its own copy of the repo (a git worktree). Several can run at once without
           getting in each other's way.
         </p>
-        <div className="row">{newThread}</div>
+        <div className="row">
+          <button type="button" className="btn" onClick={() => go({ at: "new-thread" })}>
+            New thread
+          </button>
+        </div>
       </section>
     );
   }
@@ -40,29 +41,29 @@ export function ThreadList() {
   const canFilter = app.threads.length >= FILTER_FROM;
   const q = canFilter ? filter.trim().toLowerCase() : "";
   const visible = app.threads.filter((t) => t.name.toLowerCase().includes(q) || (t.branch ?? "").includes(q));
-  const waiting = needsYou(app).flatMap(({ thread }) => (visible.includes(thread) ? [thread] : []));
+  const waiting = needsYou(now).flatMap(({ thread }) => (visible.includes(thread) ? [thread] : []));
   const rest = visible.filter((t) => !waiting.includes(t));
-  const archived = rest.filter((t) => t.status === "archived");
+  const marked = (mark: string) => rest.filter((t) => markOf(now, t) === mark);
+  const archived = marked("archived");
   const groups: [string, Thread[]][] = [
     ["Needs you", waiting],
-    ["Working", rest.filter((t) => t.status === "running" || t.status === "awaiting-approval")],
-    ["Idle", rest.filter((t) => t.status === "idle")],
+    ["Working", marked("running")],
+    ["Idle", marked("idle")],
   ];
 
   return (
     <div className="screen">
-      <div className="row pad toolbar">
-        {newThread}
-        {canFilter && (
+      {canFilter && (
+        <div className="pad toolbar">
           <input
-            className="input grow"
+            className="input"
             placeholder="Filter"
             aria-label="Filter threads"
             value={filter}
             onChange={(e) => setDraft(FILTER_BOX, e.target.value)}
           />
-        )}
-      </div>
+        </div>
+      )}
       <div className="scroll groups">
         {groups.map(
           ([label, threads]) =>
@@ -91,7 +92,7 @@ export function ThreadList() {
   );
 }
 
-/** How much room the worktrees take. It stands out once a limit is near, when new threads will soon have to wait. */
+/** How much room the threads' copies of the repo take. It stands out once a limit is near, when new threads will soon have to wait. */
 function DiskUse() {
   const u = useStore((s) => s.app?.worktreeUsage);
   const go = useStore((s) => s.go);
@@ -100,7 +101,7 @@ function DiskUse() {
   return (
     <footer className="disk-use bar small">
       <span className={near ? "grow warn" : "grow muted"}>
-        {near ? `${u.count} of ${u.maxCount}` : u.count} {u.count === 1 && !near ? "worktree" : "worktrees"}
+        {near ? `${u.count} of ${u.maxCount} copies` : `${u.count} ${u.count === 1 ? "copy" : "copies"} on disk`}
         {u.bytes !== null && `, ${formatBytes(u.bytes)}`}
         {near && ` of ${formatBytes(u.maxBytes)}`}
       </span>

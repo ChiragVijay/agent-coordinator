@@ -1,3 +1,5 @@
+import { Icon } from "./Icon";
+
 const ARCS = [
   "M17.899 6.304A8.2 8.2 0 0 1 17.899 17.696",
   "M13.984 19.956A8.2 8.2 0 0 1 4.118 14.260",
@@ -5,13 +7,21 @@ const ARCS = [
 ];
 
 /** What a thread's ring says. "needs-you" is the one sign, everywhere, that something waits for the user. */
-export type Mark = "running" | "needs-you" | "idle" | "archived";
+export type Mark = keyof typeof LOOKS | "stopped";
 
 /**
  * The ring from the logo: spinning blue while there is work in progress, amber when it needs
- * you, grey when idle, an empty core when archived.
+ * you, grey when idle, an empty core when archived. A thread that broke has no ring: it shows the
+ * sign that every problem has.
  */
 export function Ring({ mark, size = 16 }: { mark: Mark; size?: number }) {
+  if (mark === "stopped") {
+    return (
+      <span className="ring failed" role="img" aria-label="Stopped">
+        <Icon name="alert" />
+      </span>
+    );
+  }
   const look = LOOKS[mark];
   return (
     <svg className={`ring ring-${mark}`} width={size} height={size} viewBox="0 0 24 24" role="img" aria-label={look.label}>
@@ -24,9 +34,9 @@ export function Ring({ mark, size = 16 }: { mark: Mark; size?: number }) {
 }
 
 const QUIET = "color-mix(in srgb, var(--fg) 30%, transparent)";
-const LOOKS: Record<Mark, { label: string; arcs: [string, string, string]; core: string }> = {
+const LOOKS = {
   running: { label: "Working", arcs: ["var(--run)", "var(--run)", "var(--run)"], core: "var(--run)" },
   "needs-you": { label: "Needs you", arcs: ["var(--needs-you)", QUIET, QUIET], core: "var(--needs-you)" },
   idle: { label: "Idle", arcs: [QUIET, QUIET, QUIET], core: "var(--muted)" },
   archived: { label: "Archived", arcs: [QUIET, QUIET, QUIET], core: "none" },
-};
+} satisfies Record<string, { label: string; arcs: [string, string, string]; core: string }>;

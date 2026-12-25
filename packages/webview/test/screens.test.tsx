@@ -37,7 +37,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?view=threads", /Needs you.*Worktree manager.*Crash on start.*Memory page UI.*Working.*Event log store.*Idle.*Routing evals/],
   ["?view=threads", "MCP server spike", () => click("Archived (2)")],
   ["?view=threads&threads=none", "No threads yet"],
-  ["?view=threads&threads=many&limit=1", "8 of 8 worktrees"],
+  ["?view=threads&threads=many&limit=1", "8 of 8 copies"],
   ["?view=threads&threads=many", /Small task number 7/, () => type("Filter threads", "number 7")],
   ["?view=threads&threads=elsewhere", "Running in another window"],
   ["?view=threads&repo=none", "This folder needs git"],
@@ -54,7 +54,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui", "Done 18m ago"],
   ["?thread=memory-page-ui", "rg -n worktree", () => click(/^Ran 1 command/)],
   ["?thread=memory-page-ui", "Open a terminal here", () => click("More actions")],
-  ["?thread=memory-page-ui", "Used in total", () => click(/% full$/)],
+  ["?thread=memory-page-ui&usage=high", "Used in total", () => click(/% full$/)],
   ["?thread=memory-page-ui&codex=missing", "npm install -g @openai/codex"],
   ["?thread=routing-evals", "Started from main"],
   ["?thread=crash-on-start", "Restart Codex"],
@@ -65,6 +65,9 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui&review=1", /git\.ts.*Line 40.*listWorktrees/],
   ["?thread=routing-evals&review=1", "No changes yet"],
   ["?thread=memory-page-ui&review=1", "No conflicts with main", () => click("Merge…"), () => pass(500)],
+  ["?thread=memory-page-ui&review=1&merge=running", "Merging…If the project has commit hooks"],
+  ["?thread=memory-page-ui&merge=running", "Merging…If the project has commit hooks"],
+  ["?view=threads&merge=running", "Merging into main"],
   ["?thread=memory-page-ui&review=1&merge=blocked", "Commit or stash them first", () => click("Merge…"), () => pass(500)],
   ["?thread=memory-page-ui&review=1&merge=conflict", "Ask Codex to fix it", () => click("Merge…"), () => pass(500)],
   ["?thread=memory-page-ui&review=1&merge=fails", "Merge stopped", () => click("Merge…"), () => pass(500), () => click("Merge and clean up"), () => pass(900)],
@@ -114,7 +117,7 @@ describe("the whole way through", () => {
     await pass(500);
     await click("Merge and clean up");
     await pass(900);
-    expect(text()).toContain("Merged into main as 9c3f1d2. Also removed the worktree, deleted the branch and archived the thread.");
+    expect(text()).toContain("Merged into main as 9c3f1d2. Also removed its copy, deleted the branch and archived the thread.");
     check();
   });
 
@@ -152,8 +155,7 @@ describe("the whole way through", () => {
   });
 
   it("starts a thread in one step, renames, archives and restores it", async () => {
-    await open("?view=threads");
-    await click("New thread");
+    await open("?view=new-thread");
     await type("What should Codex do?", "Add a restart test");
     await press("What should Codex do?", "Enter");
     await pass(5000);
@@ -233,4 +235,250 @@ describe("the whole way through", () => {
     expect(text()).not.toContain("Routing evals");
     check();
   });
+});
+
+/** The names of everything that can be pressed or typed in. */
+const controls = () => [...document.querySelectorAll("button, input, textarea, summary")].map(nameOf);
+const marks = () => [...document.querySelectorAll('.ring')].map(nameOf);
+/** What the menu at the top of a thread offers. */
+async function menu(): Promise<(string | null)[]> {
+  await click("More actions");
+  const items = [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent);
+  await click("More actions");
+  return items;
+}
+
+describe("a merge that takes a while", () => {
+  const sheet = () => document.querySelector("dialog");
+  const start = async () => {
+    await open("?thread=memory-page-ui&review=1&merge=slow");
+    await click("Merge…");
+    await pass(500);
+    await click("Merge and clean up");
+    await pass(200);
+  };
+
+  it("keeps its sheet open, and offers no way out that would not be one", async () => {
+    await start();
+    expect(sheet()?.textContent).toMatch(/^Merge into mainMerging….*commit hooks/);
+    expect(sheet()?.querySelectorAll("button, input, textarea")).toHaveLength(0);
+    expect(document.activeElement).toBe(sheet());
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    const cancel = new Event("cancel", { cancelable: true });
+    sheet()!.dispatchEvent(escape);
+    sheet()!.dispatchEvent(cancel);
+    expect([escape.defaultPrevented, cancel.defaultPrevented]).toEqual([true, true]);
+    sheet()!.click();
+    await pass(100);
+    expect(sheet()?.open).toBe(true);
+    await pass(8000);
+    expect(sheet()).toBeNull();
+    expect(text()).toContain("Merged into main");
+    check();
+  });
+
+  it("still closes on Cancel, Escape and a click outside before it runs", async () => {
+    await open("?thread=memory-page-ui&review=1");
+    for (const leave of [
+      () => click("Cancel"),
+      async () => sheet()!.click(),
+      async () => {
+        const cancel = new Event("cancel", { cancelable: true });
+        sheet()!.dispatchEvent(cancel);
+        if (!cancel.defaultPrevented) sheet()!.close();
+      },
+    ]) {
+      await click("Merge…");
+      await pass(500);
+      expect(sheet()?.open).toBe(true);
+      await leave();
+      await pass(50);
+      expect(sheet()).toBeNull();
+    }
+    check();
+  });
+
+  it("says so on a page that is opened in the middle of it, and offers nothing that is settled", async () => {
+    await start();
+    await reopen();
+    expect(text()).toContain("Merging…");
+    expect(marks()).toEqual(["Working", "Working"]);
+    expect(controls().filter((name) => /^(Merge|Ask for changes)/.test(name))).toEqual([]);
+    await click("Back to the thread");
+    expect(text()).toContain("Merging…");
+    expect(controls()).not.toContain("Message Codex");
+    expect(await menu()).toEqual(["Rename", "Open its copy in a new window", "Open a terminal here"]);
+    await click("Back to threads");
+    expect(text()).toContain("Memory page UI18mMerging into main");
+    expect(text()).not.toContain("to review");
+    await pass(8000);
+    await click("Archived (3)");
+    expect(text()).toMatch(/Memory page UInowMerged into main/);
+    check();
+  });
+});
+
+describe("what is left of a thread", () => {
+  it("offers Discard only while there is something to discard", async () => {
+    await open("?thread=mcp-spike");
+    expect(await menu()).toEqual(["Rename"]);
+    await close();
+    await open("?thread=old-sketch");
+    expect(await menu()).toContain("Discard…");
+    await click("More actions");
+    await click("Discard…");
+    await pass(100);
+    expect(text()).toContain("Discarded. Only its history is left.");
+    expect(await menu()).toEqual(["Rename"]);
+    check();
+  });
+
+  it("calls a merged thread merged, also after the rest of it was discarded", async () => {
+    await open("?thread=memory-page-ui&review=1");
+    await click("Merge…");
+    await pass(500);
+    await click(/^Clean up after merge/);
+    await click("Merge");
+    await pass(900);
+    await click("Back to the thread");
+    await click("More actions");
+    await click("Discard…");
+    await pass(100);
+    expect(text()).toContain("Merged into main as 9c3f1d2");
+    expect(text()).not.toMatch(/Discarded|Archived/);
+    await click("Back to threads");
+    await click("Archived (3)");
+    expect(text()).toContain("Memory page UInowMerged into main");
+    check();
+  });
+
+  it("says once that a merged thread is finished", async () => {
+    await open("?thread=mcp-spike");
+    expect(text()).toContain("Merged into main as 1a2b3c4 (4 files).Cleaned up. Only its history is left.");
+    check();
+  });
+});
+
+it("goes back to the chat before a new one, until something is asked", async () => {
+  const link = "Back to the previous chat";
+  await open("?chat=empty");
+  expect(controls()).not.toContain(link);
+  await close();
+  await open("");
+  await click("New chat");
+  expect(text()).toContain("Ask about agent-coordinator");
+  await click(link);
+  expect(text()).toContain("Three threads are open");
+  expect(document.activeElement).toBe(control("Message the coordinator"));
+  await click("New chat");
+  await type("Message the coordinator", "What next?");
+  await click("Send");
+  expect(controls()).not.toContain(link);
+  check();
+});
+
+it("opens a memory section where its text ends, and a new one ready to type in", async () => {
+  await open("?view=memory");
+  await click("Edit Goals");
+  const goals = control("Goals text") as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(goals);
+  expect([goals.selectionStart, goals.selectionEnd]).toEqual([goals.value.length, goals.value.length]);
+  await type("New section heading", "Risks");
+  await click("Add");
+  await pass(50);
+  expect(document.activeElement).toBe(control("Risks text"));
+  await type("Risks text", "- One");
+  await click("Save");
+  expect(text()).toContain("One");
+  // A heading that is taken is refused, and the section that has it stays as it is.
+  await type("New section heading", "Decisions");
+  await click("Add");
+  await pass(50);
+  expect(text()).toContain("There is already a section called Decisions.");
+  expect(controls()).not.toContain("Decisions text");
+  check();
+});
+
+it.each([
+  ["?repo=closed", "Open Folder"],
+  ["?repo=none", "Initialize Repository"],
+  ["?repo=none&view=threads", "Initialize Repository"],
+])("%s offers one way on: %s", async (search, button) => {
+  await open(search);
+  expect(document.querySelectorAll("main button")).toHaveLength(1);
+  await click(button);
+  expect(controls()).not.toContain(button);
+  check();
+});
+
+it("shows a thread that broke as a problem, not as one to review", async () => {
+  await open("");
+  expect(text()).toContain("Crash on start when the log folder is missingStopped");
+  expect(marks().slice(0, 3)).toEqual(["Needs you", "Stopped", "Needs you"]);
+  await click("Threads");
+  expect(marks().slice(0, 3)).toEqual(["Needs you", "Stopped", "Needs you"]);
+  await click(/^Crash on start/);
+  expect(marks()[0]).toBe("Stopped");
+  check();
+});
+
+it("leads from what the clean-up keeps to its thread", async () => {
+  await open("?view=cleanup");
+  expect(text()).toContain("Kept: 2 uncommitted files.");
+  expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
+  expect(controls()).toContain("Change when they are removed");
+  await click("Open thread");
+  expect(text()).toContain("Archived. Its copy is kept.");
+  check();
+});
+
+it("shows a thread as working while its agent starts", async () => {
+  await open("?view=new-thread");
+  await type("What should Codex do?", "Add a restart test");
+  await click("Start thread");
+  await pass(900);
+  expect(text()).toContain("Starting Codex");
+  expect(marks()[0]).toBe("Working");
+  await type("Message Codex", "And one more thing");
+  expect((control("Send") as HTMLButtonElement).disabled).toBe(true);
+  await click("Back to threads");
+  expect(text()).toContain("WorkingAdd a restart testnowStarting Codex");
+  await pass(3000);
+  expect(text()).toContain("Add a restart testnowWants to run pnpm test");
+  check();
+});
+
+it("tells a screen reader how an answer ended", async () => {
+  const heard = () => document.querySelector('.follow [role="status"]')?.textContent;
+  await open("?chat=empty");
+  const ask = async (question: string) => {
+    await type("Message the coordinator", question);
+    await click("Send");
+    expect(heard()).toBe("The coordinator is answering.");
+  };
+  await ask("What next?");
+  await click("Stop");
+  expect(heard()).toBe("The coordinator was stopped.");
+  await ask("What next?");
+  await pass(9000);
+  expect(heard()).toBe("The coordinator has answered.");
+  await ask("Please fail");
+  await pass(2000);
+  expect(heard()).toBe("The coordinator could not answer.");
+});
+
+it("leaves out what does not matter yet", async () => {
+  await open("?thread=memory-page-ui");
+  expect(text()).not.toContain("full");
+  await close();
+  await open("?thread=memory-page-ui&usage=high");
+  expect(text()).toContain("Conversation 67% full");
+  await close();
+  // VS Code has a "+" above the sidebar. An empty page still says how to start.
+  await open("?view=threads");
+  expect(controls()).not.toContain("New thread");
+  await close();
+  await open("?view=threads&threads=none");
+  expect(controls()).toContain("New thread");
+  check();
 });

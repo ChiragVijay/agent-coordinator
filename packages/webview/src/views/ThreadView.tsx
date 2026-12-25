@@ -4,10 +4,10 @@ import { Composer } from "../components/Composer";
 import { Follow } from "../components/Follow";
 import { formatBytes, formatTokens } from "../components/format";
 import { Menu, type MenuItem, useDismiss } from "../components/Menu";
-import { AgentNotice, Announce, Notice } from "../components/notices";
+import { AgentNotice, Announce, Merging, Notice } from "../components/notices";
 import { PageHead } from "../components/PageHead";
 import { DiffCount } from "../components/ThreadRow";
-import { markOf, wants } from "../components/threads";
+import { markOf, useNow, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, type Screen } from "../screen";
@@ -17,11 +17,14 @@ import { Streaming, Timeline } from "./Timeline";
 export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" | "review" }> }) {
   const { id } = screen;
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
-  const mark = useStore((s) => (s.app && thread ? markOf(s.app, thread) : undefined));
+  const now = useNow();
   const project = useStore((s) => s.app?.project?.root);
   const log = useStore((s) => s.events[id]);
   const agent = useStore((s) => s.app?.agents.find((a) => a.agent === thread?.agent));
-  const elsewhere = useStore((s) => s.app?.elsewhere.includes(id) ?? false);
+  const elsewhere = now.app.elsewhere.includes(id);
+  const merging = now.app.merging.includes(id);
+  // An agent that is still starting is at work too: a message has to wait.
+  const working = !!thread && (hasTurnInProgress(thread) || now.starting.includes(id));
   const loadEvents = useStore((s) => s.loadEvents);
   const go = useStore((s) => s.go);
   const [renaming, setRenaming] = useState(false);
@@ -35,11 +38,11 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
       <PageHead
         back={screen.from === "chat" ? "Back to the chat" : "Back to threads"}
         onBack={() => go(back(screen))}
-        mark={mark}
+        mark={thread && markOf(now, thread)}
         title={thread && renaming ? <RenameField thread={thread} onDone={() => setRenaming(false)} /> : (thread?.name ?? "")}
         sub={thread?.branch}
       >
-        {thread && <Menu label="More actions" items={actions(thread, () => setRenaming(true))} />}
+        {thread && <Menu label="More actions" items={actions(thread, merging, () => setRenaming(true))} />}
       </PageHead>
       <Follow label="Thread history">
         {!thread || !log?.loaded ? (
@@ -59,27 +62,35 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
       </Follow>
       {thread && (
         <Announce
-          working={hasTurnInProgress(thread)}
-          now={thread.status === "running" ? `${label} is working.` : `${label} needs your approval.`}
+          working={working}
+          now={thread.status === "awaiting-approval" ? `${label} needs your approval.` : `${label} is working.`}
           then={`${label} has stopped.`}
         />
       )}
-      {thread && <Footer thread={thread} screen={screen} agent={agent} elsewhere={elsewhere} />}
+      {merging ? (
+        <footer className="foot">
+          <Merging />
+        </footer>
+      ) : (
+        thread && <Footer thread={thread} screen={screen} agent={agent} elsewhere={elsewhere} working={working} reviewable={wants(now, thread) === "Ready to review"} />
+      )}
     </div>
   );
 }
 
 /** Everything that is not needed on every visit. */
-function actions(t: Thread, rename: () => void): MenuItem[] {
+function actions(t: Thread, merging: boolean, rename: () => void): MenuItem[] {
   const items: MenuItem[] = [{ label: "Rename", icon: "edit", run: rename }];
   if (t.worktreePath) {
     items.push(
-      { label: "Open folder in a new window", icon: "window", run: () => send({ type: "openWorktree", id: t.id, newWindow: true }) },
+      { label: "Open its copy in a new window", icon: "window", run: () => send({ type: "openWorktree", id: t.id, newWindow: true }) },
       { label: "Open a terminal here", icon: "terminal", run: () => send({ type: "openWorktree", id: t.id, newWindow: false }) },
     );
   }
+  // What a merge does with the thread's copy is settled already.
+  if (merging) return items;
   if (t.status !== "archived") items.push({ label: "Archive", icon: "archive", run: () => send({ type: "archiveThread", id: t.id }) });
-  if (!t.discarded) {
+  if (!t.discarded && (t.worktreePath || t.branch)) {
     items.push({ label: "Discard…", icon: "trash", danger: true, run: () => send({ type: "discardThread", id: t.id }) });
   }
   return items;
@@ -91,17 +102,20 @@ function Footer({
   screen,
   agent,
   elsewhere,
+  working,
+  reviewable,
 }: {
   thread: Thread;
   screen: Extract<Screen, { at: "thread" | "review" }>;
   agent: AgentStatus | undefined;
   elsewhere: boolean;
+  working: boolean;
+  /** Reviewing is the one thing to do next. */
+  reviewable: boolean;
 }) {
   const stats = useStore((s) => s.app?.stats[t.id]);
-  const reviewable = useStore((s) => !!s.app && wants(s.app, t) === "Ready to review");
   const go = useStore((s) => s.go);
   const [restoring, restore] = usePending(t.status);
-  const working = hasTurnInProgress(t);
   const notReady = agent && agent.state !== "ready" ? agent : null;
   const label = agentLabel(t.agent);
   // A merge can delete the branch, and then there is nothing left to bring back.
@@ -128,7 +142,7 @@ function Footer({
           <span className="grow muted">
             {!restorable
               ? `${t.discarded ? "Discarded" : "Cleaned up"}. Only its history is left.`
-              : `Archived. Its ${t.worktreePath ? "worktree" : "branch"} is kept.`}
+              : `Archived. Its ${t.worktreePath ? "copy" : "branch"} is kept.`}
           </span>
           {restorable && (
             <button
@@ -154,7 +168,7 @@ function Footer({
             placeholder={`Message ${label}`}
             message={(text) => ({ type: "sendMessage", id: t.id, text })}
             working={working}
-            onStop={elsewhere ? undefined : () => send({ type: "interruptTurn", id: t.id })}
+            onStop={elsewhere || !hasTurnInProgress(t) ? undefined : () => send({ type: "interruptTurn", id: t.id })}
             blocked={!!notReady || elsewhere}
           >
             {t.usage && <Usage thread={t} account={agent?.account ?? null} />}
@@ -165,7 +179,10 @@ function Footer({
   );
 }
 
-/** How full the conversation is, in words, with the numbers behind it on request. */
+/** From here on it is worth knowing how full a conversation is. */
+const WELL_FILLED = 60;
+
+/** How full the conversation is once that matters, in words, with the numbers behind it on request. */
 function Usage({ thread: t, account }: { thread: Thread; account: string | null }) {
   const bytes = useStore((s) => s.app?.worktreeUsage?.perThread[t.id]);
   const [open, setOpen] = useState(false);
@@ -176,27 +193,25 @@ function Usage({ thread: t, account }: { thread: Thread; account: string | null 
     if (refocus) button.current?.focus();
   });
   const u = t.usage;
-  if (!u) return null;
+  if (!u?.contextWindow) return null;
   const label = agentLabel(t.agent);
-  const percent = u.contextWindow ? Math.min(100, Math.round((u.contextTokens / u.contextWindow) * 100)) : null;
+  const percent = Math.min(100, Math.round((u.contextTokens / u.contextWindow) * 100));
+  if (percent < WELL_FILLED) return null;
   return (
     <span className="menu-root" ref={root}>
-      <button type="button" ref={button} className={(percent ?? 0) >= 80 ? "line-btn warn" : "line-btn"} aria-expanded={open} onClick={() => setOpen(!open)}>
-        {percent === null ? "Usage" : `Conversation ${percent}% full`}
+      <button type="button" ref={button} className={percent >= 80 ? "line-btn warn" : "line-btn"} aria-expanded={open} onClick={() => setOpen(!open)}>
+        Conversation {percent}% full
       </button>
       {open && (
         <div className="popover" role="region" aria-label="Usage">
-          {percent !== null && (
-            <p>
-              This conversation fills {percent}% of what {label} can keep in mind. When it is full, {label} shortens the older
-              parts to go on and can lose detail. A new thread starts fresh.
-            </p>
-          )}
+          <p>
+            This conversation fills {percent}% of what {label} can keep in mind. When it is full, {label} shortens the older parts to
+            go on and can lose detail. A new thread starts fresh.
+          </p>
           <dl>
             <dt>In mind now</dt>
             <dd>
-              {formatTokens(u.contextTokens)}
-              {u.contextWindow ? ` of ${formatTokens(u.contextWindow)}` : ""} tokens
+              {formatTokens(u.contextTokens)} of {formatTokens(u.contextWindow)} tokens
             </dd>
             <dt>Used in total</dt>
             <dd>{formatTokens(u.total.total)} tokens</dd>
@@ -208,7 +223,7 @@ function Usage({ thread: t, account }: { thread: Thread; account: string | null 
             )}
             {bytes !== undefined && (
               <>
-                <dt>Folder on disk</dt>
+                <dt>Its copy on disk</dt>
                 <dd>{formatBytes(bytes)}</dd>
               </>
             )}

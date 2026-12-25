@@ -3,7 +3,7 @@ import type { Screen } from "../screen";
 import { useStore } from "../store";
 import { Ago } from "./Ago";
 import { Ring } from "./Ring";
-import { markOf, standing, type Want, wants } from "./threads";
+import { markOf, standing, useNow, type Want, wants } from "./threads";
 
 /**
  * A thread as a link: its ring, its name and where it stands, kept live. The thread list, the
@@ -22,12 +22,12 @@ export function ThreadRow({
   want?: Want;
 }) {
   const go = useStore((s) => s.go);
-  const app = useStore((s) => s.app)!;
+  const now = useNow();
   const activity = useStore((s) => s.live[t.id]?.activity ?? null);
-  const stats = app.stats[t.id];
+  const stats = now.app.stats[t.id];
   return (
     <button type="button" className="thread-row" title={name} onClick={() => go(to)}>
-      <Ring mark={markOf(app, t)} />
+      <Ring mark={markOf(now, t)} />
       <span className="grow">
         <span className="sub">
           <span className="cut grow">{name}</span>
@@ -35,8 +35,8 @@ export function ThreadRow({
         </span>
         {!want && (
           <span className="sub muted small">
-            <span className="cut grow">{standing(t, stats, app.elsewhere.includes(t.id), activity)}</span>
-            {stats && wants(app, t) === "Ready to review" && <DiffCount {...stats} />}
+            <span className="cut grow">{standing(now, t, activity)}</span>
+            {stats && wants(now, t) === "Ready to review" && <DiffCount {...stats} />}
           </span>
         )}
       </span>

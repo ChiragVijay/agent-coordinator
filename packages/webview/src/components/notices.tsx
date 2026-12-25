@@ -63,12 +63,25 @@ export function AgentNotice({ agent }: { agent: AgentStatus }) {
   );
 }
 
-/** Shown instead of a page that needs git, with the host's reason. */
+const FIXES = {
+  "open-folder": { label: "Open Folder", type: "openFolder" },
+  "init-repository": { label: "Initialize Repository", type: "initRepository" },
+} as const;
+
+/** Shown instead of a page that needs git: the host's reason, and the way out. */
 export function NoRepo({ app }: { app: AppState }) {
+  const fix = !app.repo.ok && app.repo.fix && FIXES[app.repo.fix];
   return (
     <section className="pad stack">
       <h1 className="title">{app.project ? "Git is needed here" : "Open a project to start"}</h1>
       <p className="muted">{app.repo.ok ? "No project is open." : app.repo.reason}</p>
+      {fix && (
+        <div className="row">
+          <button type="button" className="btn" onClick={() => send({ type: fix.type })}>
+            {fix.label}
+          </button>
+        </div>
+      )}
     </section>
   );
 }
@@ -81,6 +94,16 @@ export function Announce({ working, now, then }: { working: boolean; now: string
     <p className="sr-only" role="status">
       {working ? now : worked.current ? then : ""}
     </p>
+  );
+}
+
+/** Stands in for everything a thread offers while it is being merged, because a merge cannot be called back. */
+export function Merging() {
+  return (
+    <div>
+      <Activity text="Merging…" />
+      <p className="muted small">If the project has commit hooks, this can take a while.</p>
+    </div>
   );
 }
 
