@@ -88,3 +88,4 @@ One dated line per decision or surprise.
   - Its styles fade line colours twice and reserve a scrollbar, which only showed in real VS Code; `Diff.tsx` overrides both.
   - A click on a line opens `vscode.diff` there (a removed line opens where it was), and "Open all changes" uses `vscode.changes`. The chevron alone folds a file now.
 - 2026-12-25: The first CI runs of the pull request found two real races. A window kept showing another window's turn as running when that turn ended in the middle of a look: the 5 s check now goes on until every turn that is not this window's has ended, whatever the leases say. Its last reply could also be read without reaching an open page. And closing a Codex session a second time now waits for the process, since Windows cannot delete a folder a process still runs in.
+- 2026-12-25: CI runs only by hand for now (Chirag: not needed on every push). Publish still runs it first. `ci.yml` says what to add back.

@@ -1,9 +1,11 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  # Only by hand for now, from the Actions tab. To check every change again, add back:
+  #   push:
+  #     branches: [main]
+  #   pull_request:
+  workflow_dispatch:
   # publish.yml runs these same checks before it publishes.
   workflow_call:
 
