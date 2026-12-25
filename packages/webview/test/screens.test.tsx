@@ -582,6 +582,52 @@ it.each([
   check();
 });
 
+describe("a repository without a commit", () => {
+  const why = "Threads start from a commit, and this repository has none yet.";
+  const off = (name: string) => (control(name) as HTMLButtonElement).disabled;
+
+  it("says so before a task is written, and starts none until there is a commit", async () => {
+    await open("?view=new-thread&repo=empty");
+    expect(text()).toMatch(new RegExp(`${why}Open Source Control.*What should Codex do\\?`));
+    await type("What should Codex do?", "Set it up");
+    await press("What should Codex do?", "Enter");
+    expect(off("Start thread")).toBe(true);
+    expect(text()).toContain("What should Codex do?");
+    // The host sees the first commit by itself.
+    await click("Open Source Control");
+    expect(text()).not.toContain(why);
+    expect((control("What should Codex do?") as HTMLTextAreaElement).value).toBe("Set it up");
+    expect(off("Start thread")).toBe(false);
+    check();
+  });
+
+  it("offers the commit instead of a new thread", async () => {
+    await open("?view=threads&repo=empty");
+    expect(text()).toContain(why);
+    expect(controls()).not.toContain("New thread");
+    await click("Open Source Control");
+    expect(controls()).toContain("New thread");
+    check();
+  });
+
+  it("holds back what a suggestion would start, and nothing else in the chat", async () => {
+    await open("?repo=empty&chat=empty");
+    expect(text()).not.toContain(why);
+    await type("Message the coordinator", "What next?");
+    await click("Send");
+    await pass(6000);
+    expect(text()).toContain(why);
+    expect(off("Start thread")).toBe(true);
+    expect(off("Dismiss")).toBe(false);
+    await type("Message the coordinator", "And then?");
+    expect(off("Send")).toBe(false);
+    await click("Open Source Control");
+    expect(text()).not.toContain(why);
+    expect(off("Start thread")).toBe(false);
+    check();
+  });
+});
+
 it("shows a thread that broke as a problem, not as one to review", async () => {
   await open("");
   expect(text()).toContain("Crash on start when the log folder is missingStopped");

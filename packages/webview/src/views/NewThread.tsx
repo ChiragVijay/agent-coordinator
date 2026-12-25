@@ -2,7 +2,7 @@ import { nameFromTask, slugify } from "@agent-coordinator/core";
 import { MAX_MESSAGE } from "../components/Composer";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
-import { AgentNotice, NoRepo, Notice } from "../components/notices";
+import { AgentNotice, CommitFirst, noCommit, NoRepo, Notice } from "../components/notices";
 import { PageHead } from "../components/PageHead";
 import { send } from "../host";
 import { NAME_BOX, TASK_BOX, useStore } from "../store";
@@ -24,7 +24,8 @@ export function NewThread() {
   const notReady = codex && codex.state !== "ready" ? codex : null;
   const u = app.worktreeUsage;
   const full = !!u && (u.count >= u.maxCount || (u.bytes !== null && u.bytes >= u.maxBytes));
-  const ready = task.trim().length > 0 && !notReady && !creating;
+  const empty = noCommit(app);
+  const ready = task.trim().length > 0 && !notReady && !empty && !creating;
   const slug = slugify(name.trim() || nameFromTask(task) || "new-thread");
   const sep = folder.path.includes("\\") ? "\\" : "/";
 
@@ -49,6 +50,7 @@ export function NewThread() {
     >
       <PageHead back="Back to threads" onBack={() => go({ at: "threads" })} title="New thread" />
       <div className="scroll pad stack">
+        {empty && <CommitFirst />}
         <label className="field">
           <strong>What should Codex do?</strong>
           <textarea

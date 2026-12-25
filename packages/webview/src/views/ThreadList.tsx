@@ -1,7 +1,7 @@
 import type { Thread } from "@agent-coordinator/core";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
-import { NoRepo } from "../components/notices";
+import { CommitFirst, noCommit, NoRepo } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
 import { markOf, needsYou, useNow } from "../components/threads";
 import { FILTER_BOX, useStore } from "../store";
@@ -29,11 +29,15 @@ export function ThreadList() {
           A thread is one task for Codex, done in its own copy of the repo (a git worktree). Several can run at once without
           getting in each other's way.
         </p>
-        <div className="row">
-          <button type="button" className="btn" onClick={() => go({ at: "new-thread" })}>
-            New thread
-          </button>
-        </div>
+        {noCommit(app) ? (
+          <CommitFirst />
+        ) : (
+          <div className="row">
+            <button type="button" className="btn" onClick={() => go({ at: "new-thread" })}>
+              New thread
+            </button>
+          </div>
+        )}
       </section>
     );
   }

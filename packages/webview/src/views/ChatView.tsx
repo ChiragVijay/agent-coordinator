@@ -6,7 +6,7 @@ import { Follow } from "../components/Follow";
 import { listed } from "../components/format";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
-import { Activity, AgentNotice, Announce, NoRepo, Problem } from "../components/notices";
+import { Activity, AgentNotice, Announce, CommitFirst, noCommit, NoRepo, Problem } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
 import { needsYou, type Now, useNow } from "../components/threads";
 import { usePending } from "../components/usePending";
@@ -35,6 +35,7 @@ export function ChatView() {
   const notReady = codex && codex.state !== "ready" ? codex : null;
   const { running, elsewhere } = app.chat;
   const empty = !events.some((e) => e.type === "user-message" || e.type === "agent-message");
+  const canStart = !noCommit(app);
 
   return (
     <div className="screen">
@@ -42,7 +43,7 @@ export function ChatView() {
       <Follow label="Conversation with the coordinator">
         {!empty && (
           <div className="rows">
-            <Conversation events={events} canAct={!notReady} busy={running || elsewhere} />
+            <Conversation events={events} canAct={!notReady} canStart={canStart} busy={running || elsewhere} />
           </div>
         )}
         {empty && loaded && !running && <Greeting now={now} blocked={!!notReady || elsewhere} />}
@@ -50,6 +51,7 @@ export function ChatView() {
       </Follow>
       <footer className="foot">
         {notReady && <AgentNotice agent={notReady} />}
+        {!canStart && offersThread(events) && <CommitFirst />}
         <Composer
           box={CHAT_BOX}
           who="the coordinator"
@@ -143,10 +145,30 @@ function starters(now: Now): string[] {
   return ["Where do things stand?", ready ? `Is “${ready.thread.name}” ready to merge?` : "What should I start next?", goalsPrompt];
 }
 
+/** What became of the suggestions that were answered, by suggestion. */
+function answers(events: readonly ChatEvent[]): Map<string, Done> {
+  return new Map(events.flatMap((e) => (e.type === "suggestion-done" ? [[e.payload.suggestionId, e.payload]] : [])));
+}
+
+/** There is a thread to start among the suggestions that wait for an answer. */
+function offersThread(events: readonly ChatEvent[]): boolean {
+  const done = answers(events);
+  return events.some((e) => e.type === "agent-message" && e.payload.suggestions.some((s) => s.type === "start-thread" && !done.has(s.id)));
+}
+
 /** Everything stored so far. Streamed text is separate, so a token never re-renders this. */
-const Conversation = memo(function Conversation({ events, canAct, busy }: { events: readonly ChatEvent[]; canAct: boolean; busy: boolean }) {
-  const done = new Map<string, Done>();
-  for (const e of events) if (e.type === "suggestion-done") done.set(e.payload.suggestionId, e.payload);
+const Conversation = memo(function Conversation({
+  events,
+  canAct,
+  canStart,
+  busy,
+}: {
+  events: readonly ChatEvent[];
+  canAct: boolean;
+  canStart: boolean;
+  busy: boolean;
+}) {
+  const done = answers(events);
   return events.map((e, i) => {
     switch (e.type) {
       case "user-message":
@@ -158,7 +180,7 @@ const Conversation = memo(function Conversation({ events, canAct, busy }: { even
             <MemoryLine changes={e.payload.memory} />
             <ul className="cards">
               {e.payload.suggestions.map((s) => (
-                <SuggestionCard key={s.id} suggestion={s} done={done.get(s.id)} canAct={canAct} />
+                <SuggestionCard key={s.id} suggestion={s} done={done.get(s.id)} canAct={canAct && (canStart || s.type !== "start-thread")} />
               ))}
               {e.payload.memory.map((c) => !c.applied && <MemorySuggestion key={c.heading} heading={c.heading} />)}
             </ul>

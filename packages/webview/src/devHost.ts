@@ -14,7 +14,7 @@
  *   review=1                        with thread=: its changes instead of its conversation
  *   chat=empty|busy|elsewhere|failed|stopped|refused|long|many   (many: five suggestions; refused: every ask ends in an error)
  *   codex=missing|signed-out|broken|scanning     "Check again" fixes it
- *   repo=none|closed                a folder without git, or no folder; the page's button fixes it
+ *   repo=none|closed|empty          a folder without git, no folder, or no commit yet; the page's button fixes it
  *   threads=none|many|elsewhere|long
  *   create=refused                  Start thread ends in an error
  *   limit=1                         at the worktree limit
@@ -500,7 +500,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
           worktrees: repo ? { path: WORKTREES, label: "../agent-coordinator.worktrees" } : null,
         },
     repo: repo
-      ? { ok: true, root: "/home/dev/agent-coordinator", branch: "main", empty: false }
+      ? { ok: true, root: "/home/dev/agent-coordinator", branch: "main", empty: is("repo", "empty") }
       : {
           ok: false,
           ...(is("repo", "closed")
@@ -568,7 +568,7 @@ function created(id: string, name: string, ago: number): ThreadEvent {
 
 function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
   const logs = new Map<string, ThreadEvent[]>();
-  if (is("threads", "none") || is("repo", "none") || is("repo", "closed")) return logs;
+  if (is("threads", "none") || is("repo", "none") || is("repo", "closed") || is("repo", "empty")) return logs;
   const add = (id: string, name: string, ago: number, ...events: [number, NewEvent][]) =>
     logs.set(id, [created(id, name, ago), ...events.map(([m, e]) => ({ v: 1, ts: min(m), threadId: id, ...e }) as ThreadEvent)]);
   const session = (resumed = false): NewEvent => ({ type: "session-started", payload: { sessionId: "019a", resumed } });
