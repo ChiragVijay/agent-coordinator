@@ -15,7 +15,7 @@ import {
 } from "../src/node/index";
 import { tempDir, tempRepo } from "./helpers";
 
-const READY: AgentStatus = { agent: "codex", state: "ready", path: "/codex", version: "1", account: null, fix: null, message: null };
+const READY: AgentStatus = { agent: "codex", state: "ready", path: "/codex", version: "1", account: null, fix: null, message: null, models: null };
 const block = (value: unknown) => `\n\n\`\`\`coordinator\n${JSON.stringify(value)}\n\`\`\``;
 
 /** A session the test plays the agent in. */
@@ -145,6 +145,21 @@ describe("asking the coordinator", () => {
     expect(readFileSync(w.file, "utf8")).not.toContain("<project>");
     expect(w.agent.last.sent[0]).toMatch(/^<project>[\s\S]*<\/project>\n\nWhat is everyone working on\?$/);
     expect(w.seen.failed).toEqual([]);
+  });
+
+  it("keeps how full the conversation is", async () => {
+    const w = await open();
+    const tokens = { input: 90, cachedInput: 0, output: 10, reasoningOutput: 0, total: 100 };
+    const usage = { lastTurn: tokens, total: tokens, contextTokens: 100, contextWindow: 200 };
+    w.agent.onSend = (s) => {
+      s.say("Hello.");
+      s.emit("usage", { turnId: "t", usage });
+      s.end();
+    };
+    await w.chat.ask("Hi");
+    await w.idle();
+    expect(w.types()).toEqual(["user-message", "session-started", "agent-message", "usage", "turn-complete"]);
+    expect(lastOf(w.heard, "usage").payload).toEqual({ usage });
   });
 
   it("runs an agent that may only read, in the repository, and knows the memory as it is now", async () => {

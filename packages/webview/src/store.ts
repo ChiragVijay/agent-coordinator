@@ -7,6 +7,7 @@ import {
   type HostMessage,
   type MergeCheck,
   type MergeResult,
+  type ModelChoice,
   type ThreadDiff,
   type ThreadEvent,
   type WebviewMessage,
@@ -49,6 +50,8 @@ interface UiStore {
   sending: Record<string, string>;
   /** The task a thread was just created with, until it is delivered as that thread's first message. */
   firstTask: { id: string; text: string } | null;
+  /** The model picked on the New thread page, for that one thread. */
+  newModel: ModelChoice | null;
   events: Record<string, Log<ThreadEvent> & { skipped: number }>;
   /** When this page opens in the middle of a message, the host starts that message over. */
   live: Record<string, Live>;
@@ -94,6 +97,7 @@ export const useStore = create<UiStore>((set, get) => ({
   ...readSaved(loadUiState()),
   sending: {},
   firstTask: null,
+  newModel: null,
   ...emptyProject(),
   busy: null,
   error: null,
@@ -234,6 +238,7 @@ export const useStore = create<UiStore>((set, get) => ({
         if (text !== undefined) {
           set({
             firstTask: { id: msg.id, text },
+            newModel: null,
             sending: without(s.sending, TASK_BOX),
             drafts: without(without(s.drafts, TASK_BOX), NAME_BOX),
           });

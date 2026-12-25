@@ -4,6 +4,7 @@
  * are validated on the way in instead of trusted.
  */
 import { z } from "zod";
+import { ModelChoice } from "./models";
 
 export const SCHEMA_VERSION = 1;
 
@@ -71,6 +72,8 @@ export const Thread = z.object({
   /** Why the worktree was kept when the thread was archived (e.g. uncommitted changes). */
   keptReason: z.string().nullable(),
   discarded: z.boolean(),
+  /** The model picked for this thread; null follows the settings. */
+  model: ModelChoice.nullable().default(null),
   /** Tokens used, once the agent has reported any. */
   usage: ThreadUsage.nullable().default(null),
   /** One line on where the thread stands, for the thread list ("Wants to run pnpm test"). */
@@ -158,6 +161,11 @@ const agentEvent = <K extends AgentEventType>(type: K) =>
 export const ThreadEvent = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("thread-created"), payload: Thread }),
   z.object({ ...base, type: z.literal("thread-renamed"), payload: z.object({ name: z.string().min(1) }) }),
+  z.object({
+    ...base,
+    type: z.literal("model-changed"),
+    payload: z.object({ model: ModelChoice.nullable() }),
+  }),
   z.object({
     ...base,
     type: z.literal("status-changed"),

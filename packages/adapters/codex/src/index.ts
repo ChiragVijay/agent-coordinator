@@ -7,6 +7,8 @@ import { CodexSession } from "./session";
 export interface CodexAdapterOptions {
   /** The `agentCoordinator.codex.path` setting, read each time so changes apply without a reload. */
   override(): string | null;
+  /** The open folder, whose Codex settings count when the models are listed. */
+  cwd?(): string | undefined;
   clientVersion: string;
   log?: (line: string) => void;
   host?: Platform;
@@ -19,7 +21,7 @@ export class CodexAdapter implements AgentAdapter {
   constructor(private readonly opts: CodexAdapterOptions) {}
 
   detect(): Promise<AgentStatus> {
-    return detectCodex({ override: this.opts.override(), ...(this.opts.host ? { host: this.opts.host } : {}) });
+    return detectCodex({ override: this.opts.override(), cwd: this.opts.cwd?.(), ...(this.opts.host ? { host: this.opts.host } : {}) });
   }
 
   async start(options: StartOptions): Promise<AgentSession> {

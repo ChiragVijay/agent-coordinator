@@ -3,6 +3,7 @@ import { MAX_MESSAGE } from "../components/Composer";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
 import { AgentNotice, CommitFirst, noCommit, NoRepo, Notice } from "../components/notices";
+import { ModelPicker } from "../components/ModelPicker";
 import { PageHead } from "../components/PageHead";
 import { send } from "../host";
 import { NAME_BOX, TASK_BOX, useStore } from "../store";
@@ -13,6 +14,7 @@ export function NewThread() {
   const task = useStore((s) => s.drafts[TASK_BOX] ?? "");
   const name = useStore((s) => s.drafts[NAME_BOX] ?? "");
   const creating = useStore((s) => s.sending[TASK_BOX] !== undefined);
+  const model = useStore((s) => s.newModel);
   const setDraft = useStore((s) => s.setDraft);
   const submit = useStore((s) => s.submit);
   const go = useStore((s) => s.go);
@@ -37,6 +39,7 @@ export function NewThread() {
       agent: "codex",
       task: task.trim(),
       ...(name.trim() && { name: name.trim() }),
+      ...((model?.model || model?.effort) && { model }),
     });
   };
 
@@ -51,29 +54,40 @@ export function NewThread() {
       <PageHead back="Back to threads" onBack={() => go({ at: "threads" })} title="New thread" />
       <div className="scroll pad stack">
         {empty && <CommitFirst />}
-        <label className="field">
-          <strong>What should Codex do?</strong>
-          <textarea
-            className="input task"
-            data-autofocus=""
-            rows={3}
-            maxLength={MAX_MESSAGE}
-            placeholder="Say what to build, fix or find out"
-            value={task}
-            onChange={(e) => setDraft(TASK_BOX, e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-              e.preventDefault();
-              create();
-            }}
-          />
-        </label>
-        {notReady && <AgentNotice agent={notReady} />}
-        <div className="row">
-          <button type="submit" className="btn" disabled={!ready}>
-            {creating ? "Starting…" : "Start thread"}
-          </button>
+        <div className="field">
+          <label htmlFor="task">
+            <strong>What should Codex do?</strong>
+          </label>
+          <div className="composer down">
+            <textarea
+              id="task"
+              className="task"
+              data-autofocus=""
+              rows={3}
+              maxLength={MAX_MESSAGE}
+              placeholder="Say what to build, fix or find out"
+              value={task}
+              onChange={(e) => setDraft(TASK_BOX, e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                create();
+              }}
+            />
+            <div className="composer-bar">
+              <ModelPicker
+                catalog={codex?.models}
+                under={app.models.threads}
+                value={model}
+                onChange={(newModel) => useStore.setState({ newModel })}
+              />
+              <button type="submit" className="btn" disabled={!ready}>
+                {creating ? "Starting…" : "Start thread"}
+              </button>
+            </div>
+          </div>
         </div>
+        {notReady && <AgentNotice agent={notReady} />}
         <p className="muted small">
           Codex works freely in its own copy of {app.repo.branch}, asks before going outside it, and never merges by itself.
         </p>
@@ -120,6 +134,11 @@ export function NewThread() {
                 Change where worktrees go
               </button>
             </div>
+            {codex?.models && (
+              <button type="button" className="link small" onClick={() => send({ type: "openModelSettings" })}>
+                Change the default model for threads
+              </button>
+            )}
           </div>
         </details>
       </div>

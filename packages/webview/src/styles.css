@@ -464,7 +464,7 @@ textarea.input {
 }
 
 /* Room for a few lines says that a few lines are welcome. */
-.input.task {
+.composer .task {
   min-height: 74px;
 }
 
@@ -786,9 +786,11 @@ summary {
 }
 
 .composer {
+  position: relative;
+  width: 100%;
   padding: 0 8px 8px;
   border: 1px solid var(--vscode-input-border, var(--line));
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground, var(--fg));
 }
@@ -805,17 +807,22 @@ summary {
   resize: none;
 }
 
+.composer-hint {
+  padding: 0 4px 4px;
+}
+
 .composer-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 24px;
-  padding-left: 4px;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 28px;
 }
 
 .composer-bar .btn {
-  min-height: 24px;
-  padding: 0 8px;
+  flex-shrink: 0;
+  margin-left: 4px;
+  border-radius: 14px;
 }
 
 .composer-bar .btn-send {
@@ -824,9 +831,48 @@ summary {
 }
 
 .btn-send:disabled {
-  background: none;
-  border-color: transparent;
+  background: var(--fill);
+  border-color: var(--contrast);
   color: var(--fg);
+}
+
+/* The quiet buttons next to it: how full the conversation is, and the model */
+.tool-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tool-btn:is(:hover, [aria-expanded="true"]) {
+  background: var(--fill);
+}
+
+.context {
+  flex-shrink: 0;
+  justify-content: center;
+  padding: 0;
+  color: var(--muted);
+}
+
+.context.warn {
+  color: var(--warn);
+}
+
+.model {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* What an agent did in a thread */
@@ -990,11 +1036,65 @@ summary {
   color: var(--vscode-menu-selectionForeground, var(--fg));
 }
 
+/* Opens over its message box, along the box's right edge, so it fits a narrow sidebar */
+.composer .menu-root {
+  position: static;
+  min-width: 0;
+}
+
 .popover {
-  bottom: calc(100% + 8px);
-  left: 0;
-  width: min(260px, calc(100vw - 40px));
+  right: -1px;
+  bottom: calc(100% + 6px);
+  width: min(260px, calc(100% + 2px));
+  text-align: left;
+}
+
+.down .popover {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
+.pad-pop {
   padding: 12px;
+}
+
+.choices {
+  max-height: min(440px, calc(100vh - 140px));
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.choices .label {
+  display: block;
+  padding: 4px 8px;
+}
+
+.choices [role="group"] + [role="group"] {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+/* Half a row shows at the bottom when there is more to scroll to. */
+.choice-models {
+  max-height: 194px;
+  overflow-y: auto;
+}
+
+.choices .menu-item {
+  width: 100%;
+  min-height: 26px;
+  padding-right: 8px;
+}
+
+.usual {
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.tick {
+  display: flex;
+  width: 16px;
 }
 
 .popover dl {

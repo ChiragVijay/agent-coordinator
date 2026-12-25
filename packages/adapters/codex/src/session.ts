@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import type { AgentEvent, ApprovalDecision } from "@agent-coordinator/core";
+import { type AgentEvent, type ApprovalDecision, type ModelChoice, NO_CHOICE, resolveModel } from "@agent-coordinator/core";
 import type { AgentSession, StartOptions } from "@agent-coordinator/core/node";
 import { type CommandSpec, killTree, spawnCommand } from "./command";
 import {
@@ -15,6 +15,7 @@ import {
   script,
   usage,
 } from "./map";
+import { readModels } from "./models";
 import { JsonRpcConnection, RpcError, type RpcId } from "./rpc";
 
 /** Sent as `clientInfo.name`, so Codex can tell which client a session came from. */
@@ -114,6 +115,8 @@ export class CodexSession implements AgentSession {
   private policy: string = APPROVAL_POLICY;
   /** The instructions the agent was last given. Null after a resume: it may have older ones by then. */
   private told: string | null = null;
+  /** A model was named in this conversation. Codex stays with it, so going back to the default has to name that one. */
+  private named = false;
   /** The turn's own error, kept for when the turn ends: that is where it is shown. */
   private turnError: string | null = null;
   private interrupting = false;
@@ -189,14 +192,25 @@ export class CodexSession implements AgentSession {
     // Codex takes these only when a session starts, and in place of the user's own.
     const parts = [this.opts.readOnly ? null : GIT_NOTE, instructions].filter((p) => p !== null);
     const developerInstructions = parts.length ? [await this.ownInstructions(), ...parts].filter(Boolean).join("\n\n") : undefined;
+    const { model } = await this.model();
     this.opened(
       await this.rpc.request<OpenedThread>(
         "thread/start",
-        { ...settings, ...(developerInstructions ? { developerInstructions } : {}) },
+        { ...settings, ...(model ? { model } : {}), ...(developerInstructions ? { developerInstructions } : {}) },
         START_TIMEOUT,
       ),
     );
     this.told = instructions;
+  }
+
+  /** What to tell Codex about the model: nothing, as long as nobody has chosen one. */
+  private async model(): Promise<{ model?: string; effort?: string }> {
+    const choice: ModelChoice = this.opts.model?.() ?? NO_CHOICE;
+    if (!choice.model && !choice.effort && !this.named && !this.resumed) return {};
+    const catalog = await readModels(this.rpc, this.opts.cwd);
+    const { model, effort } = catalog ? resolveModel(catalog, choice) : choice;
+    this.named = true;
+    return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
   }
 
   /** The `developer_instructions` in the user's Codex config, which the ones sent at the start would replace. */
@@ -260,6 +274,7 @@ export class CodexSession implements AgentSession {
         cwd: this.opts.cwd,
         approvalPolicy: this.policy,
         approvalsReviewer: REVIEWER,
+        ...(await this.model()),
       },
       START_TIMEOUT,
     );

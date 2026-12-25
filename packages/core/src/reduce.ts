@@ -12,6 +12,8 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
   switch (event.type) {
     case "thread-renamed":
       return { ...t, name: event.payload.name };
+    case "model-changed":
+      return { ...t, model: event.payload.model };
     case "status-changed":
       return {
         ...t,

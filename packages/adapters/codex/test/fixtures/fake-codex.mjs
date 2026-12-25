@@ -50,6 +50,17 @@ if (args[0] !== "app-server") {
   process.exit(2);
 }
 
+const model = (name, isDefault, efforts) => ({
+  id: name.toLowerCase(),
+  model: name.toLowerCase(),
+  displayName: name,
+  description: `${name}, for the tests`,
+  isDefault,
+  supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort, description: "" })),
+  defaultReasoningEffort: "medium",
+});
+const MODELS = [model("Fake-Large", true, ["low", "medium", "high"]), model("Fake-Small", false, ["low", "medium"])];
+
 const cwd = process.cwd();
 let clientName = "";
 let started = null;
@@ -239,7 +250,9 @@ rl.on("line", (line) => {
     case "initialized":
       return;
     case "config/read":
-      return send({ id: msg.id, result: { config: { developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null }, origins: {}, layers: null } });
+      return send({ id: msg.id, result: { config: { developer_instructions: process.env.FAKE_CODEX_INSTRUCTIONS ?? null, model: null, model_reasoning_effort: null }, origins: {}, layers: null } });
+    case "model/list":
+      return send({ id: msg.id, result: { data: MODELS, nextCursor: null } });
     case "account/read":
       return send({ id: msg.id, result: { account: null, requiresOpenaiAuth: process.env.FAKE_CODEX_PROVIDER !== "own" } });
     case "thread/start":

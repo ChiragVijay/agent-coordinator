@@ -4,6 +4,7 @@
  * comes back as suggestions the user clicks. Browser-safe.
  */
 import { z } from "zod";
+import { ThreadUsage } from "./schema";
 
 /** Work the coordinator suggests. Nothing happens until the user takes it. */
 export const Suggestion = z.discriminatedUnion("type", [
@@ -43,6 +44,8 @@ export const ChatEvent = z.discriminatedUnion("type", [
       threadId: z.string().nullable(),
     }),
   }),
+  /** How full the conversation is, as of this answer. */
+  z.object({ ...base, type: z.literal("usage"), payload: z.object({ usage: ThreadUsage }) }),
   z.object({
     ...base,
     type: z.literal("turn-complete"),

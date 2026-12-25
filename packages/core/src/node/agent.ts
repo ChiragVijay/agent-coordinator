@@ -1,3 +1,4 @@
+import type { ModelChoice } from "../models";
 import type { AgentStatus } from "../protocol";
 import type { AgentEvent, AgentId, ApprovalDecision } from "../schema";
 
@@ -26,6 +27,8 @@ export interface StartOptions {
   /** The agent's own session id from an earlier run, to carry on where it left off. */
   resumeSessionId: string | null;
   instructions: Instructions | null;
+  /** The model to use, asked for again before every turn. Left out, the agent uses its own default. */
+  model?: () => ModelChoice;
   /** The agent may look but not touch: no edits, no commands that write, and no asking to. */
   readOnly?: boolean;
   listener: SessionListener;

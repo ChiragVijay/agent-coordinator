@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { count, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
+import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
 import type { AgentId, MergeStrategy, Thread, ThreadEvent } from "../schema";
 import { exists, isAmongFolders, KeyedQueue } from "./fsutil";
@@ -180,7 +181,7 @@ export class ThreadService {
     return t;
   }
 
-  async create(input: { name: string; agent: AgentId }): Promise<Thread> {
+  async create(input: { name: string; agent: AgentId; model?: ModelChoice | null | undefined }): Promise<Thread> {
     const name = input.name.trim();
     if (!name) throw new ThreadError("Give the thread a name.");
     return this.lock.run(CREATE_LOCK, async () => {
@@ -211,6 +212,7 @@ export class ThreadService {
         agentSessionId: null,
         keptReason: null,
         discarded: false,
+        model: input.model ?? null,
         usage: null,
         pendingApprovals: [],
         note: null,
@@ -230,6 +232,11 @@ export class ThreadService {
       if (this.get(id).name === clean) return this.get(id);
       return this.commit(id, [{ type: "thread-renamed", payload: { name: clean } }]);
     });
+  }
+
+  /** Picks the thread's model, from its next message on. */
+  setModel(id: string, model: ModelChoice | null): Promise<Thread> {
+    return this.serial(id, () => this.commit(id, [{ type: "model-changed", payload: { model } }]));
   }
 
   /**
