@@ -79,6 +79,32 @@ describe("merge", () => {
     expect(threads.get(t.id).merged?.into).toBe("main");
   });
 
+  it("keeps saying that merged work was merged, whatever is thrown away afterwards", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "feature.txt"), "feature\n");
+    await threads.merge(t.id, opts);
+    await expect(threads.discard(t.id)).rejects.toThrow(/nothing left to discard/);
+    expect(threads.get(t.id)).toMatchObject({ discarded: false, merged: { into: "main" } });
+
+    // Merged, with its worktree kept: that can go, and the merge still stands.
+    const kept = await threads.create({ name: "Kept", agent: "codex" });
+    writeFileSync(path.join(kept.worktreePath!, "kept.txt"), "kept\n");
+    await threads.merge(kept.id, { ...opts, removeWorktree: false, deleteBranch: false, archive: false });
+    expect(await threads.discard(kept.id)).toMatchObject({ discarded: false, worktreePath: null, branch: null, merged: { into: "main" } });
+    expect(existsSync(path.join(repo, "kept.txt"))).toBe(true);
+  });
+
+  it("merges once when Merge is pressed twice", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "feature.txt"), "feature\n");
+    const keep = { ...opts, removeWorktree: false, deleteBranch: false, archive: false };
+    const [first, second] = await Promise.all([threads.merge(t.id, keep), threads.merge(t.id, keep)]);
+    expect(first.result.ok).toBe(true);
+    expect(second.result).toMatchObject({ ok: false, message: expect.stringMatching(/no changes that main does not already have/) });
+    expect(git(repo, "rev-list", "--count", "HEAD").trim()).toBe("2");
+    expect(git(repo, "status", "--short")).toBe("");
+  });
+
   it("makes a merge commit and keeps the worktree when asked", async () => {
     const { repo, threads, t, wt } = await setup();
     writeFileSync(path.join(wt, "f.txt"), "f\n");

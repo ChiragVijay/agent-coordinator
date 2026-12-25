@@ -4,7 +4,7 @@ import { type ChatHooks, ChatService, type AgentAdapter, type Workspace } from "
 
 type ChatMessage = Extract<
   WebviewMessage,
-  { type: "loadChat" | "askCoordinator" | "stopCoordinator" | "newChat" | "takeSuggestion" | "dismissSuggestion" }
+  { type: "loadChat" | "askCoordinator" | "stopCoordinator" | "newChat" | "previousChat" | "takeSuggestion" | "dismissSuggestion" }
 >;
 
 /** What the coordinator needs from the rest of the extension. */
@@ -93,7 +93,7 @@ export class Coordinator implements vscode.Disposable {
   }
 
   state(): ChatState {
-    return this.chat?.state() ?? { running: false, elsewhere: false };
+    return this.chat?.state() ?? { running: false, elsewhere: false, previous: false };
   }
 
   /** Sends the first words at once, and what follows in beats for as long as there is more. */
@@ -125,6 +125,8 @@ export class Coordinator implements vscode.Disposable {
         return this.chat.stop();
       case "newChat":
         return this.chat.newChat();
+      case "previousChat":
+        return this.chat.previousChat();
       case "takeSuggestion":
         return this.chat.take(msg.id);
       case "dismissSuggestion":

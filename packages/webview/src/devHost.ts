@@ -170,7 +170,7 @@ export function installDevHost(search = location.search): void {
   const answer = async (text: string) => {
     const run = ++answers;
     const alive = () => run === answers;
-    state.chat = { running: true, elsewhere: false };
+    state.chat = { running: true, elsewhere: false, previous: false };
     say({ type: "user-message", payload: { text } });
     push();
     doing("Reading the project memory");
@@ -192,7 +192,7 @@ export function installDevHost(search = location.search): void {
   const end = (status: "completed" | "interrupted" | "failed", error: string | null = null) => {
     answers++;
     now.text = "";
-    state.chat = { running: false, elsewhere: false };
+    state.chat = { running: false, elsewhere: false, previous: false };
     doing(null);
     say({ type: "turn-complete", payload: { status, error } });
     push();
@@ -352,7 +352,7 @@ export function installDevHost(search = location.search): void {
       case "loadChat":
         post({ type: "chat", events: chat });
         if (is("chat", "busy") && !chat.length) {
-          state.chat = { running: true, elsewhere: false };
+          state.chat = { running: true, elsewhere: false, previous: false };
           say({ type: "user-message", payload: { text: "What should I pick up next?" } });
           reply("a0", ANSWER.slice(0, 180));
           doing("Reading packages/core/src/node/store.ts");
@@ -375,6 +375,9 @@ export function installDevHost(search = location.search): void {
         return take(msg.id, true);
       case "dismissSuggestion":
         return take(msg.id, false);
+      case "previousChat":
+      case "openFolder":
+      case "initRepository":
       case "openWorktree":
       case "openDiffFile":
       case "openMemoryFile":
@@ -448,9 +451,9 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
       ? { ok: true, root: "/home/dev/agent-coordinator", branch: "main" }
       : {
           ok: false,
-          reason: is("repo", "closed")
-            ? "Open a local folder to use Agent Coordinator."
-            : "This folder is not a git repository. Memory works; threads need git for their worktrees.",
+          ...(is("repo", "closed")
+            ? { reason: "Agent Coordinator works in a folder on this computer.", fix: "open-folder" as const }
+            : { reason: "This folder needs git before you can chat or start threads.", fix: "init-repository" as const }),
         },
     threads,
     agents: agents(is),
@@ -461,7 +464,8 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
       : null,
     worktreeSettings: { cleanup: "onMerge", idleDays: 7, deleteMergedBranches: true },
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
-    chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere") },
+    chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere"), previous: false },
+    merging: [],
     memory: {
       preamble: "# Project memory",
       sections: [

@@ -178,7 +178,7 @@ describe("asking the coordinator", () => {
     w.agent.status = { ...READY, state: "signed-out", fix: "codex login", message: "Codex isn't signed in." };
     await expect(w.chat.ask("hello?")).rejects.toThrow('Codex isn\'t signed in. Run "codex login" in a terminal, then send your message again.');
     expect(existsSync(w.file)).toBe(false);
-    expect(w.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
     w.agent.status = READY;
     await w.chat.ask("hello?");
     await w.idle();
@@ -284,7 +284,7 @@ describe("stopping", () => {
     await asked;
     expect(w.agent.last.sent).toEqual([]);
     expect(lastOf(w.heard, "turn-complete").payload.status).toBe("interrupted");
-    expect(w.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
   });
 
   it("works on an agent that does not listen, by closing it", async () => {
@@ -401,8 +401,34 @@ describe("the chat after a restart", () => {
     expect(w.agent.last.sent[0]).not.toContain("<earlier-in-this-chat>");
     await w.chat.newChat();
     expect(w.heard).toEqual([]);
-    expect(w.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false, previous: true });
     expect(readdirSync(path.dirname(w.file)).filter((f) => f.startsWith("chat-"))).toHaveLength(2);
+  });
+
+  it("goes back to the chat that New chat set aside, until something is asked in the new one", async () => {
+    const w = await open();
+    await expect(w.chat.previousChat()).rejects.toThrow(/no earlier chat/);
+    await w.chat.ask("one");
+    await w.idle();
+    const before = [...w.heard];
+    const session = w.agent.last.sessionId;
+    expect(w.chat.state().previous).toBe(false);
+    await w.chat.newChat();
+    expect(w.chat.state().previous).toBe(true);
+    await w.chat.previousChat();
+    expect(w.heard).toEqual(before);
+    expect(w.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
+    // It carries on, with the agent's own record of it.
+    await w.chat.ask("two");
+    await w.idle();
+    expect(w.agent.last.options.resumeSessionId).toBe(session);
+    // With something in the new chat, there is no going back over it.
+    await w.chat.newChat();
+    await w.chat.ask("three");
+    await w.idle();
+    expect(w.chat.state().previous).toBe(false);
+    await expect(w.chat.previousChat()).rejects.toThrow(/no earlier chat/);
+    expect(readFileSync(w.file, "utf8")).toContain('"text":"three"');
   });
 
   it("ends the answer with a reason when the project closes, and goes on when it is only opened again", async () => {
@@ -447,18 +473,18 @@ describe("two windows on one project", () => {
     one.agent.onSend = () => undefined;
     await one.chat.ask("from one");
     await two.chat.sync();
-    expect(two.chat.state()).toEqual({ running: true, elsewhere: true });
+    expect(two.chat.state()).toEqual({ running: true, elsewhere: true, previous: false });
     expect(two.types()).toEqual(["user-message", "session-started"]);
     await expect(two.chat.ask("from two")).rejects.toThrow(/another VS Code window/);
     await expect(two.chat.stop()).rejects.toThrow(/another VS Code window/);
     await expect(two.chat.newChat()).rejects.toThrow(/another VS Code window/);
-    expect(one.chat.state()).toEqual({ running: true, elsewhere: false });
+    expect(one.chat.state()).toEqual({ running: true, elsewhere: false, previous: false });
     one.agent.last.say("Hello, one.");
     one.agent.last.end();
     await one.idle();
 
     await two.chat.sync();
-    expect(two.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(two.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
     expect(two.heard).toEqual(one.heard);
     // Each window's agent process only knows what was asked through it, so the next one starts afresh.
     await two.chat.ask("from two");
@@ -481,10 +507,10 @@ describe("two windows on one project", () => {
     const lease = path.join(root, "live", "chat", "turn.json");
     const gone = spawnSync(process.execPath, ["-e", ""]).pid;
     writeFileSync(lease, JSON.stringify({ ...JSON.parse(readFileSync(lease, "utf8")), pid: gone }));
-    expect(two.chat.state()).toEqual({ running: true, elsewhere: true });
+    expect(two.chat.state()).toEqual({ running: true, elsewhere: true, previous: false });
     await two.chat.stop();
     expect(lastOf(two.heard, "turn-complete").payload).toMatchObject({ status: "interrupted", error: expect.stringContaining("closed before the answer") });
-    expect(two.chat.state()).toEqual({ running: false, elsewhere: false });
+    expect(two.chat.state()).toEqual({ running: false, elsewhere: false, previous: false });
   });
 
   it("follows a new chat started in the other window", async () => {
@@ -518,7 +544,7 @@ describe("two windows on one project", () => {
       expect(await other.elsewhere(t.id)).toMatchObject({ window: "one" });
       await w.ws.threads!.leases.release(t.id);
     }
-    expect(w.chat.state()).toEqual({ running: true, elsewhere: false });
+    expect(w.chat.state()).toEqual({ running: true, elsewhere: false, previous: false });
   });
 });
 

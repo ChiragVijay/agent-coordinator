@@ -12,6 +12,8 @@ export type NewChatEvent = Payload<ChatEvent>;
  */
 export class ChatLog {
   events: readonly ChatEvent[] = [];
+  /** This chat is empty, and there is an earlier one to go back to. */
+  previous = false;
   private readonly queue = new KeyedQueue();
 
   constructor(
@@ -56,6 +58,18 @@ export class ChatLog {
     });
   }
 
+  /** Goes back to the chat that was set aside last. False when this one is not empty, or there is none. */
+  comeBack(): Promise<boolean> {
+    return this.queue.run("log", async () => {
+      await this.read();
+      if (this.events.length || !(await this.store.bringChatBack())) return false;
+      this.events = await this.store.readChat();
+      this.previous = false;
+      this.tell.replaced(this.events);
+      return true;
+    });
+  }
+
   /** The last question has no end yet: it is being answered, or was when its window went away. */
   get open(): boolean {
     return this.last("user-message", "turn-complete")?.type === "user-message";
@@ -89,6 +103,7 @@ export class ChatLog {
   private async read(then?: () => unknown): Promise<void> {
     const before = this.events;
     const now = (this.events = await this.store.readChat());
+    this.previous = !now.length && (await this.store.hasChatAside());
     await then?.();
     const grew = now.length >= before.length && (!before[0] || JSON.stringify(now[0]) === JSON.stringify(before[0]));
     if (!grew) this.tell.replaced(now);

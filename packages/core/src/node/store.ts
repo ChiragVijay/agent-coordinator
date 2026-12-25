@@ -70,6 +70,10 @@ export interface Store {
   appendChat(event: ChatEvent): Promise<void>;
   /** Moves the chat's log aside, so the next line starts a new one. */
   setChatAside(at: Date): Promise<void>;
+  /** Whether an earlier chat was set aside. */
+  hasChatAside(): Promise<boolean>;
+  /** Makes the chat that was set aside last the current one again. False when there is none, or the current one is not empty. */
+  bringChatBack(): Promise<boolean>;
 }
 
 /** Thrown when files on disk were written by a newer build than this one. */
@@ -235,6 +239,27 @@ export class FileStore implements Store {
     return this.queue.run(file, () =>
       readJsonLinesFrom(file, from, validEvent),
     );
+  }
+
+  /** The chat that was set aside last, or null. */
+  private async lastChatAside(): Promise<string | null> {
+    const names = (await listDir(this.root)).flatMap((f) => /^(chat-\d{8}T\d{6}(?:-\d+)?)\.jsonl$/.exec(f)?.[1] ?? []);
+    const last = names.sort().at(-1);
+    return last ? this.p(`${last}.jsonl`) : null;
+  }
+
+  async hasChatAside(): Promise<boolean> {
+    return (await this.lastChatAside()) !== null;
+  }
+
+  bringChatBack(): Promise<boolean> {
+    const file = this.p("chat.jsonl");
+    return this.queue.run(file, async () => {
+      const from = await this.lastChatAside();
+      if (!from || ((await readTextOrNull(file)) ?? "").trim()) return false;
+      await renameWithRetry(from, file);
+      return true;
+    });
   }
 
   async readChat(): Promise<ChatEvent[]> {

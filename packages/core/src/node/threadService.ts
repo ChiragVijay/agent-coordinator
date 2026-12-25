@@ -300,6 +300,7 @@ export class ThreadService {
       const t = this.get(id);
       if (t.discarded) return t;
       if (hasTurnInProgress(t)) throw new ThreadError("Stop the thread's turn before discarding it.");
+      if (!t.worktreePath && !t.branch) throw new ThreadError("There is nothing left to discard: this thread's worktree and branch are gone already.");
       if (t.worktreePath && (await exists(t.worktreePath))) {
         await this.git.removeWorktree(this.repoRoot, t.worktreePath, true);
       }

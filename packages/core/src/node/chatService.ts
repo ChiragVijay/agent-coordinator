@@ -95,8 +95,8 @@ export class ChatService {
    * log: `sync` writes that end for a window that died.
    */
   state(): ChatState {
-    if (this.turn) return { running: true, elsewhere: false };
-    return { running: this.log.open, elsewhere: this.log.open };
+    const { open, previous } = this.log;
+    return this.turn ? { running: true, elsewhere: false, previous: false } : { running: open, elsewhere: open, previous };
   }
 
   /** Sends the whole conversation, and the reply so far when one is streaming, to a view that just opened. */
@@ -155,12 +155,24 @@ export class ChatService {
   /** Starts the conversation over. Memory, threads and the old log stay. */
   async newChat(): Promise<void> {
     if (this.turn) await this.abandon(this.turn, null);
-    // Counts as a turn, so nothing is asked while the logs change places.
+    await this.changeLogs("Start a new chat", () => this.log.startOver());
+  }
+
+  /** Undoes `newChat`: the chat before this one carries on, as long as nothing was asked in this one. */
+  async previousChat(): Promise<void> {
+    if (this.turn) throw new ChatError("The coordinator is still answering. Wait for it, or stop it first.");
+    await this.changeLogs("Go back", async () => {
+      if (!(await this.log.comeBack())) throw new ChatError("There is no earlier chat to go back to.");
+    });
+  }
+
+  /** Counts as a turn, so nothing is asked while the logs change places. */
+  private async changeLogs(what: string, change: () => Promise<void>): Promise<void> {
     const turn = this.begin();
     try {
-      if (await this.leases.acquire(LEASE)) throw new ChatError(`${ELSEWHERE} Start a new chat once it finishes.`);
+      if (await this.leases.acquire(LEASE)) throw new ChatError(`${ELSEWHERE} ${what} once it finishes.`);
       await this.closeAgent();
-      await this.log.startOver();
+      await change();
     } finally {
       await this.free(turn);
     }

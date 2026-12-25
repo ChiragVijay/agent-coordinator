@@ -51,8 +51,11 @@ export const ChatEvent = z.discriminatedUnion("type", [
 ]);
 export type ChatEvent = z.infer<typeof ChatEvent>;
 
-/** Whether the coordinator is answering now, and whether another VS Code window asked it. */
-export const ChatState = z.object({ running: z.boolean(), elsewhere: z.boolean() });
+/**
+ * Whether the coordinator is answering now, and whether another VS Code window asked it. While
+ * the chat is empty, `previous` says that there is an earlier one to go back to.
+ */
+export const ChatState = z.object({ running: z.boolean(), elsewhere: z.boolean(), previous: z.boolean().default(false) });
 export type ChatState = z.infer<typeof ChatState>;
 
 /** Opens the block at the end of a reply that carries the coordinator's suggestions as JSON. */

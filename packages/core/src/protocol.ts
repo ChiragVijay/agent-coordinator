@@ -9,7 +9,8 @@ import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, StorageMode, Thre
 
 export const RepoState = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), root: z.string(), branch: z.string() }),
-  z.object({ ok: z.literal(false), reason: z.string() }),
+  /** `fix` is what the page offers to do about it: the `openFolder` or `initRepository` message. */
+  z.object({ ok: z.literal(false), reason: z.string(), fix: z.enum(["open-folder", "init-repository"]).nullable().default(null) }),
 ]);
 export type RepoState = z.infer<typeof RepoState>;
 
@@ -105,7 +106,9 @@ export const AppState = z.object({
   worktreeSettings: WorktreeSettings,
   /** Threads whose turn another VS Code window on the same repository is running now. */
   elsewhere: z.array(z.string()).default([]),
-  chat: ChatState.default({ running: false, elsewhere: false }),
+  chat: ChatState.default({ running: false, elsewhere: false, previous: false }),
+  /** Threads being merged right now. A merge cannot be called back once it has started. */
+  merging: z.array(z.string()).default([]),
 });
 export type AppState = z.infer<typeof AppState>;
 
@@ -183,11 +186,16 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("listCleanup") }),
   z.object({ type: z.literal("cleanUp"), ids: z.array(id).min(1) }),
+  z.object({ type: z.literal("openFolder") }),
+  /** Makes the open folder a git repository. */
+  z.object({ type: z.literal("initRepository") }),
   z.object({ type: z.literal("loadChat") }),
   z.object({ type: z.literal("askCoordinator"), text: message }),
   z.object({ type: z.literal("stopCoordinator") }),
   /** Starts the conversation over; memory and threads stay. */
   z.object({ type: z.literal("newChat") }),
+  /** Brings back the chat that the last `newChat` set aside, while the new one is still empty. */
+  z.object({ type: z.literal("previousChat") }),
   z.object({ type: z.literal("takeSuggestion"), id }),
   z.object({ type: z.literal("dismissSuggestion"), id }),
 ]);

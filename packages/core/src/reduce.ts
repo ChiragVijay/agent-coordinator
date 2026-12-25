@@ -24,7 +24,8 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
         worktreePath: null,
         keptReason: null,
         branch: event.payload.branchDeleted ? null : t.branch,
-        discarded: t.discarded || event.payload.discarded,
+        // What was merged stays merged, whatever happens to the thread's own copy afterwards.
+        discarded: t.discarded || (event.payload.discarded && !t.merged),
       };
     case "worktree-kept":
       return { ...t, keptReason: event.payload.reason };

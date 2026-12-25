@@ -24,6 +24,7 @@ import {
   displayPath,
   exists,
   Git,
+  GitError,
   openWorkspace,
   projectFolderName,
   threadDiff,
@@ -43,6 +44,8 @@ import { OtherWindows, runningElsewhere } from "./otherWindows";
 import { WorktreeCare } from "./worktreeCare";
 
 const EMPTY_MEMORY: MemoryView = { preamble: "", sections: [], proposals: [] };
+/** What a new thread shows until its agent is there, so it never looks idle in between. */
+const STARTING = "Starting Codex";
 /** The note on a turn whose agent was stopped because the project was opened again. */
 const RELOAD_REASON = "The agent was stopped when the project was reloaded.";
 
@@ -70,7 +73,7 @@ export class Controller implements vscode.Disposable {
   private ws: Workspace | null = null;
   /** What the open project was opened from, to tell a refresh from a different project. */
   private wsKey: string | null = null;
-  private repo: RepoState = { ok: false, reason: "Open a folder to start." };
+  private repo: RepoState = { ok: false, reason: "Open a folder to start.", fix: "open-folder" };
   /** The sidebar, once VS Code has shown it. */
   private view: vscode.WebviewView | null = null;
   /** Its page is loaded and listening. VS Code drops the page while the sidebar is hidden. */
@@ -106,6 +109,7 @@ export class Controller implements vscode.Disposable {
   /** This window's id in turn leases. Every window on a repository shares its project. */
   private readonly windowId = randomUUID();
   private readonly coordinator: Coordinator;
+  private readonly merging = new Set<string>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -220,11 +224,11 @@ export class Controller implements vscode.Disposable {
   ): Promise<void> {
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder || folder.uri.scheme !== "file") {
-      this.repo = { ok: false, reason: "Open a local folder to use Agent Coordinator." };
+      this.repo = { ok: false, reason: "Agent Coordinator works in a folder on this computer.", fix: "open-folder" };
       return;
     }
     const dir = folder.uri.fsPath;
-    const git = (this.git ??= new Git(await gitPath()));
+    const git = (this.git ??= await this.openGit());
     // One project per repository, whichever folder of it this window opened: a subfolder or a
     // linked worktree opens the main checkout's project, so every window sees the same threads.
     const top = await git.repoRoot(dir);
@@ -232,13 +236,13 @@ export class Controller implements vscode.Disposable {
     this.repo =
       top && repoRoot
         ? { ok: true, root: repoRoot, branch: await git.currentBranch(top).catch(() => "(no commits)") }
-        : { ok: false, reason: "This folder is not a git repository. Memory works; threads need git for their worktrees." };
+        : { ok: false, reason: "This folder needs git before you can chat or start threads.", fix: "init-repository" };
 
     const config = settings(folder);
     const mode: StorageMode = config.get<string>("storage") === "repo" ? "repo" : "extension";
     const root = await this.storageRoot(mode, repoRoot ?? dir, repoRoot !== null);
     if (!root) {
-      this.repo = { ok: false, reason: "VS Code gave this workspace no storage folder." };
+      this.repo = { ok: false, reason: "VS Code gave this workspace no storage folder.", fix: null };
       return;
     }
     await this.adoptWorkspaceStore(mode, root, dir);
@@ -292,6 +296,22 @@ export class Controller implements vscode.Disposable {
       this.others.schedule(0);
     }
     if (!this.agentsScannedAt && !this.scanning) void this.rescanAgents();
+  }
+
+  /**
+   * The git that VS Code itself uses. It honours the `git.path` setting and finds git where it is
+   * not on PATH (common on Windows with GitHub Desktop or a portable install). Falls back to
+   * `git` on PATH when the Git extension is disabled.
+   */
+  private async openGit(): Promise<Git> {
+    const api = await gitApi();
+    // The folder became a repository in the Source Control view or a terminal.
+    const opened = api?.onDidOpenRepository(async () => {
+      await this.loading;
+      if (!this.repo.ok) await this.reload();
+    });
+    if (opened) this.disposables.push(opened);
+    return new Git(api?.git.path || "git");
   }
 
   gitClient(): Git | null {
@@ -513,7 +533,8 @@ export class Controller implements vscode.Disposable {
         stats: {},
         worktreeUsage: null,
         elsewhere: [],
-        chat: { running: false, elsewhere: false },
+        chat: { running: false, elsewhere: false, previous: false },
+        merging: [],
         ...agentState,
       };
     }
@@ -538,6 +559,7 @@ export class Controller implements vscode.Disposable {
       worktreeUsage: ws.threads ? await this.worktrees.usage(ws.threads) : null,
       elsewhere: ws.threads ? await runningElsewhere(ws.threads) : [],
       chat: this.coordinator.state(),
+      merging: [...this.merging],
       ...agentState,
     });
   }
@@ -574,6 +596,10 @@ export class Controller implements vscode.Disposable {
         return this.log.show(true);
       case "rescanAgents":
         return this.rescanAgents();
+      case "openFolder":
+        return void (await vscode.commands.executeCommand("workbench.action.files.openFolder"));
+      case "initRepository":
+        return this.initRepository();
     }
 
     const ws = await this.workspace();
@@ -624,6 +650,7 @@ export class Controller implements vscode.Disposable {
       case "askCoordinator":
       case "stopCoordinator":
       case "newChat":
+      case "previousChat":
       case "takeSuggestion":
       case "dismissSuggestion":
         return this.coordinator.handle(msg);
@@ -673,9 +700,25 @@ export class Controller implements vscode.Disposable {
     this.post({ type: "mergePreflight", threadId: id, checks: pre.checks, message: threads.get(id).name });
   }
 
+  private async initRepository(): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder || !this.git || this.repo.ok) return this.reload();
+    try {
+      await this.git.run(folder.uri.fsPath, ["init"]);
+    } catch (err) {
+      if (err instanceof GitError && err.code === null) throw new Error("Git was not found. Install it from https://git-scm.com, then try again.");
+      throw err;
+    }
+    await this.reload();
+  }
+
   private async merge(threads: ThreadService, msg: Extract<WebviewMessage, { type: "mergeThread" }>): Promise<void> {
+    if (this.merging.has(msg.id)) throw new Error("This thread is being merged already.");
+    this.merging.add(msg.id);
     this.post({ type: "busy", busy: true, label: "Merging…" });
     try {
+      // A page that opens meanwhile has to know that this cannot be called back.
+      await this.pushState();
       // The agent's process runs inside the worktree; it has to go before the worktree can,
       // and an archived thread has no use for it. A turn under way stops the merge instead.
       if (msg.removeWorktree || msg.archive) {
@@ -691,6 +734,7 @@ export class Controller implements vscode.Disposable {
         this.worktrees.scheduleMeasure([]);
       }
     } finally {
+      this.merging.delete(msg.id);
       await this.pushState();
     }
   }
@@ -721,6 +765,7 @@ export class Controller implements vscode.Disposable {
     try {
       const thread = await applyThreadAction(threads, msg);
       threadId = thread.id;
+      if (msg.type === "createThread" && msg.task) this.live.activity(threadId, STARTING);
       if (msg.type === "createThread") this.post({ type: "openThread", id: thread.id });
     } finally {
       if (msg.type !== "renameThread") this.worktrees.scheduleMeasure([]);
@@ -730,7 +775,7 @@ export class Controller implements vscode.Disposable {
     if (msg.type === "createThread" && msg.task && threadId) {
       // The thread is open by now; its agent takes a moment to start, and shows that there.
       this.post({ type: "busy", busy: false });
-      await this.agentRunner().send(threadId, msg.task);
+      await this.sendFirst(threadId, msg.task);
     }
   }
 
@@ -740,7 +785,9 @@ export class Controller implements vscode.Disposable {
     void this.worktrees.warnAtLimit(threads);
     this.post({ type: "busy", busy: true, label: busyLabel("createThread") });
     try {
-      return (await threads.create({ name, agent: "codex" })).id;
+      const { id } = await threads.create({ name, agent: "codex" });
+      this.live.activity(id, STARTING);
+      return id;
     } finally {
       this.worktrees.scheduleMeasure([]);
       await this.pushState();
@@ -748,10 +795,20 @@ export class Controller implements vscode.Disposable {
     }
   }
 
+  /** Sends a message to a thread that may have been shown as starting up already. */
+  private async sendFirst(id: string, text: string): Promise<void> {
+    try {
+      await this.agentRunner().send(id, text);
+    } catch (err) {
+      this.live.activity(id, null);
+      throw err;
+    }
+  }
+
   /** Sends a suggested message. Fails when the agent did not take it; the thread's log says so too. */
   private async sendSuggested(id: string, text: string): Promise<void> {
     const threads = requireThreads(await this.workspace());
-    await this.agentRunner().send(id, text);
+    await this.sendFirst(id, text);
     const { name, note } = threads.get(id);
     if (note && !this.agentRunner().isBusy(id)) throw new Error(`${name} could not take the message. ${note}`);
   }
@@ -856,22 +913,17 @@ function settings(folder: vscode.WorkspaceFolder): vscode.WorkspaceConfiguration
 }
 
 /** The part of VS Code's built-in Git extension API used here. */
-interface GitExtension {
-  getAPI(version: 1): { git: { path: string } };
+interface GitApi {
+  git: { path: string };
+  onDidOpenRepository: vscode.Event<unknown>;
 }
 
-/**
- * The git executable VS Code itself uses. It honours the `git.path` setting and finds git where
- * it is not on PATH (common on Windows with GitHub Desktop or a portable install). Falls back
- * to `git` on PATH when the Git extension is disabled.
- */
-async function gitPath(): Promise<string> {
+async function gitApi(): Promise<GitApi | null> {
   try {
-    const ext = vscode.extensions.getExtension<GitExtension>("vscode.git");
-    const api = (ext?.isActive ? ext.exports : await ext?.activate())?.getAPI(1);
-    return api?.git.path || "git";
+    const ext = vscode.extensions.getExtension<{ getAPI(version: 1): GitApi }>("vscode.git");
+    return (ext?.isActive ? ext.exports : await ext?.activate())?.getAPI(1) ?? null;
   } catch {
-    return "git";
+    return null;
   }
 }
 

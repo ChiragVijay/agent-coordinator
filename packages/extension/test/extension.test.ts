@@ -123,6 +123,26 @@ describe("Agent Coordinator in VS Code", () => {
     assert.equal(names.at(-1), "Newer", `the states arrived as ${names.join(", ")}`);
   });
 
+  it("tells every page that a merge is under way, and does not start it twice", async () => {
+    const ac = await api();
+    await ac.receive({ type: "createThread", name: "Merged once", agent: "codex" });
+    const t = (await ac.snapshot()).threads.find((x) => x.name === "Merged once")!;
+    writeFileSync(path.join(t.worktreePath!, "once.txt"), "once\n");
+    const posted: HostMessage[] = [];
+    const sub = ac.onDidPost((m) => posted.push(m));
+    const merge = { type: "mergeThread", id: t.id, strategy: "squash", message: "Merge once", removeWorktree: true, deleteBranch: true, archive: true };
+    try {
+      await Promise.all([ac.receive(merge), ac.receive(merge)]);
+    } finally {
+      sub.dispose();
+    }
+    const merging = posted.flatMap((m) => (m.type === "state" ? [m.state.merging.includes(t.id)] : []));
+    assert.ok(merging.includes(true), "no state said that it was merging");
+    assert.equal((await ac.snapshot()).merging.length, 0);
+    assert.equal(posted.filter((m) => m.type === "mergeResult" && m.result.ok).length, 1);
+    assert.ok(posted.some((m) => m.type === "error" && /being merged already/.test(m.message)));
+  });
+
   it("saves a memory edit to memory.md and marks it as the user's", async () => {
     const ac = await api();
     await ac.receive({ type: "saveSection", heading: "Goals", body: "- Ship the parser" });
