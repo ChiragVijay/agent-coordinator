@@ -56,7 +56,7 @@ export function NewThread() {
             data-autofocus=""
             rows={4}
             maxLength={MAX_MESSAGE}
-            placeholder="Add a test that restarts the event log halfway through a write"
+            placeholder="Say what to build, fix or find out"
             value={task}
             onChange={(e) => setDraft(TASK_BOX, e.target.value)}
             onKeyDown={(e) => {

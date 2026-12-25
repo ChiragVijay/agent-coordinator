@@ -31,31 +31,36 @@ export function CleanupView() {
     <div className="screen">
       <PageHead back="Back to threads" onBack={() => go({ at: "threads" })} title="Clean up" />
       <div className="scroll pad stack">
-        <p>Removing a worktree frees its space and keeps the thread. It comes back if you use the thread again.</p>
         {candidates === null ? (
           <p className="muted">Looking…</p>
         ) : candidates.length === 0 ? (
-          <p className="muted">Nothing to clean up. Merged, archived and long-idle threads show here while they still have a worktree.</p>
+          <>
+            <p>Nothing to clean up.</p>
+            <p className="muted">Merged, archived and long-idle threads show here while they still have a worktree.</p>
+          </>
         ) : (
-          <ul className="cards">
-            {candidates.map((c) => (
-              <li key={c.threadId} className="card">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    disabled={!!c.keptBecause || removing}
-                    checked={!c.keptBecause && !unticked.has(c.threadId)}
-                    onChange={() => toggle(c.threadId)}
-                  />
-                  <span className="grow">
-                    {c.name}
-                    <span className="muted small block">{c.keptBecause ? `Kept: ${c.keptBecause}` : c.reason}</span>
-                  </span>
-                  <span className="muted count">{formatBytes(c.bytes)}</span>
-                </label>
-              </li>
-            ))}
-          </ul>
+          <>
+            <p>Removing a worktree frees its space and keeps the thread. It comes back if you use the thread again.</p>
+            <ul className="cards">
+              {candidates.map((c) => (
+                <li key={c.threadId} className="card">
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      disabled={!!c.keptBecause || removing}
+                      checked={!c.keptBecause && !unticked.has(c.threadId)}
+                      onChange={() => toggle(c.threadId)}
+                    />
+                    <span className="grow">
+                      {c.name}
+                      <span className="muted small block">{c.keptBecause ? `Kept: ${c.keptBecause}` : c.reason}</span>
+                    </span>
+                    <span className="muted count">{formatBytes(c.bytes)}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
         {removable.length > 0 && (
           <div className="row">
