@@ -109,7 +109,7 @@ function DiskUse() {
   return (
     <footer className="disk-use bar small">
       <span className="grow muted">
-        {u.count} {u.count === 1 ? "copy" : "copies"} on disk{u.bytes !== null && `, ${formatBytes(u.bytes)}`}
+        {u.count} {u.count === 1 ? "copy" : "copies"} on disk{!!u.bytes && `, ${formatBytes(u.bytes)}`}
       </span>
       <button type="button" className="btn btn-quiet" onClick={() => go({ at: "cleanup" })}>
         Clean up…

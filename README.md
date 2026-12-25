@@ -1,21 +1,35 @@
 # Agent Coordinator
 
-A VS Code extension that gives any repository a project coordinator: a chat that knows the project and everything going on in it, a memory every agent starts with, and threads that each run your own coding agent in its own git worktree.
+A VS Code extension that gives any repository a project coordinator: one conversation that knows the project and everything going on in it, a memory every agent starts with, and tasks that each run your own coding agent, in a git worktree when they change code.
 
-> **Status:** milestone M3 (unreleased; `0.1.0` is M1): the coordinator chat works, and Codex runs inside threads with review and merge. GitHub Copilot arrives in M4.
+> **Status:** milestone M3 (unreleased; `0.1.0` is M1): the coordinator starts tasks and follows up on them, and Codex runs in them with review and merge. GitHub Copilot arrives in M4.
+
+![Home, Tasks, New task, the model menu and Settings, with sample data](docs/sidebar.png)
+
+## How it works
+
+- **Home** is one conversation per project, for good. The coordinator answers questions itself. For work it starts tasks, or passes your message to the task already on it, and each shows there as a live card.
+- **When a task it gave out is done**, the coordinator is told, reads the result, and reports or takes the next step. After 3 follow-ups in a row it asks before it starts more.
+- **Tasks at once:** 5 by default (`agentCoordinator.tasks.atOnce`, 1 to 10). Only tasks that are working count. The rest are queued. A task that builds on another starts once that one is merged. Tasks you start yourself do not wait.
+- **Where a task works:** in its own worktree when it changes code, in your folder without write access when it only looks, or in your folder with it when you ask for that (one at a time, nothing to merge).
+- **Memory** keeps itself up to date from the conversation and from finished tasks. Each change shows on Home with **Undo**.
+
+All of this can be changed on the **Settings** page, in the sidebar's three-dot menu. It is saved in VS Code's own settings.
+
+In the code and on disk a task is called a *thread*, its name in earlier versions, and Home is the *chat*.
 
 ## How state is stored
 
-Everything is plain text, behind one `Store` interface (`packages/core/src/node/store.ts`). The setting `agentCoordinator.storage` picks the root: a folder for the repository in VS Code's extension storage (default, private), or `.coordinator/` in the repo (memory travels with the code; event logs are git-ignored). Either way the project belongs to the repository's main checkout, so every VS Code window on the repository, including one opened on a subfolder or a worktree, sees the same threads. A window running a thread's turn holds a lease in `live/`; the others show that thread as running in another window and leave it alone. New threads start from the branch the window has checked out, and merge back into the folder that has that branch checked out (the main folder, or the linked worktree they started from).
+Everything is plain text, behind one `Store` interface (`packages/core/src/node/store.ts`). The setting `agentCoordinator.storage` picks the root: a folder for the repository in VS Code's extension storage (default, private), or `.coordinator/` in the repo (memory travels with the code; event logs are git-ignored). Either way the project belongs to the repository's main checkout, so every VS Code window on the repository, including one opened on a subfolder or a worktree, sees the same tasks. A window running a task's turn holds a lease in `live/`; the others show that task as running in another window and leave it alone. New tasks start from the branch the window has checked out, and merge back into the folder that has that branch checked out (the main folder, or the linked worktree they started from).
 
 ```
 project.json             id, name, storage mode, schema version
 memory.md                the memory page, plain Markdown, editable anywhere
 memory.meta.json         who last edited each section (you or the coordinator)
 memory.proposals.json    coordinator changes waiting for you to accept or dismiss
-threads/<id>.jsonl       append-only event log, the source of truth for a thread
+threads/<id>.jsonl       append-only event log, the source of truth for a task
 threads/<id>.json        snapshot rebuilt from the log
-chat.jsonl               the coordinator chat (git-ignored); New chat moves the old one aside
+chat.jsonl               the conversation on Home (git-ignored)
 live/                    which window is running a turn now (git-ignored)
 ```
 
@@ -23,20 +37,21 @@ Worktrees live outside the store and outside the repository, in a folder next to
 
 ```
 ~/code/my-app/                  the repository
-~/code/my-app.worktrees/<id>/   each thread's worktree, on branch ac/<id>
+~/code/my-app.worktrees/<id>/   a task's worktree, on branch ac/<id>
 ```
 
-The setting `agentCoordinator.worktreesFolder` picks another folder (relative paths start from the repository, `~` is your home folder). Existing threads keep their worktrees where they are.
+The setting `agentCoordinator.worktreesFolder` picks another folder (relative paths start from the repository, `~` is your home folder). Existing worktrees stay where they are. When a task was free to choose and changed nothing, its copy is removed after an hour, and comes back if the task goes on.
 
-The menu in each message box picks the model and how hard it thinks, from what Codex offers on your account. The coordinator's choice is saved in your settings (`agentCoordinator.coordinator.model` and `.reasoning`); a thread's stays with that thread. `agentCoordinator.threads.model` and `.reasoning` are the default for threads. Left empty, both follow your Codex config.
+The menu in each message box picks the model and how hard it thinks, from what Codex offers on your account. The coordinator's choice is saved in your settings (`agentCoordinator.coordinator.model` and `.reasoning`); a task's stays with that task. `agentCoordinator.tasks.model` and `.reasoning` are the default for tasks. Left empty, both follow your Codex config.
 
 ## What the agents may do
 
-- **The coordinator only reads.** It is one Codex session per project in a read-only sandbox that never asks to leave it, and it does not start if Codex does not confirm that sandbox. What it wants done comes back as suggestions you click. It writes to the project memory, by the rule below.
-- **A thread's agent works freely inside its own worktree**, in Codex's `workspace-write` sandbox with approval policy `on-request`: no writes elsewhere (except the temp folder) and no network. Going outside, forced deletes and edits to `.git`, `.codex` or `.agents` ask you first. If Codex does not confirm that sandbox, every command asks.
+- **The coordinator only reads.** It is one Codex session per project in a read-only sandbox that never asks to leave it, and it does not start if Codex does not confirm that sandbox. What it wants done comes back as a list of tasks and messages, which the extension carries out, or shows as suggestions to click when `agentCoordinator.coordinator.startTasks` is off. It writes to the project memory, by the rule below.
+- **A read-only task** runs in the same read-only sandbox, in your folder.
+- **A task that changes code works freely inside its own worktree**, or in your folder when you chose that, in Codex's `workspace-write` sandbox with approval policy `on-request`: no writes elsewhere (except the temp folder) and no network. Going outside, forced deletes and edits to `.git`, `.codex` or `.agents` ask you first. If Codex does not confirm that sandbox, every command asks.
 - **Every agent starts with the project memory.** When it changes, open sessions get the new text with their next message.
 
-Rules the code enforces: the coordinator never overwrites a section you last edited (it files a proposal instead, including for edits you made to `memory.md` by hand); worktrees are only removed with `git worktree remove`, never forced, except when you confirm Discard; nothing merges until you press Merge, and a merge that would conflict stops before the base branch is touched.
+Rules the code enforces: the coordinator may add to a section you wrote, but changing or removing your words is a proposal you accept or dismiss, including for edits you made to `memory.md` by hand; worktrees are only removed with `git worktree remove`, never forced, except when you confirm Discard; nothing merges until you press Merge, and a merge that would conflict stops before the base branch is touched.
 
 ## Layout
 

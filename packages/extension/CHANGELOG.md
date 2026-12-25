@@ -2,28 +2,33 @@
 
 ## Unreleased
 
-- Chat with a project coordinator. It reads your repository, knows the project memory and every thread, and suggests threads to start. It cannot change files, and nothing starts until you click.
-- The coordinator keeps the project memory current, and asks before changing a section you wrote. Every thread starts with that memory.
-- Start a thread in one step: say what Codex should do. The thread takes its name from that.
-- Codex runs in threads, in a sandbox: it works inside the thread's worktree without a question, and asks before it goes outside, uses the network or force-deletes files.
-- A badge and a notification when a thread needs you, and a notification when a turn or the coordinator is done while you are not looking.
+- **Home** is one conversation per project with a coordinator that runs the work. It reads your repository and knows the memory and every task. It answers questions, starts the tasks a request needs, shows them as live cards, and follows up when one is done. It cannot change files, and you review and merge everything. Turn off **Start tasks by itself** to have it ask first.
+- Threads are called **tasks** now. The ones you have carry over.
+- Up to 5 tasks work at once, or 1 to 10 as you set it. More wait in a queue, and a task that builds on another starts once that one is merged.
+- A task gets a worktree only when it changes code. It can also read your folder without changing it, or edit your folder directly.
+- The memory keeps itself up to date from the conversation and from finished tasks. Each change can be undone, and changing or removing your own words is always asked first.
+- A **Settings** page in the three-dot menu.
+- Pick the model and how hard it thinks for the coordinator, for all tasks, or for one.
+- Settings that are gone: `agentCoordinator.threads.model` and `.reasoning` are now `agentCoordinator.tasks.model` and `.reasoning`, and only `removeAfterMerge` is left of the `agentCoordinator.worktrees` settings. Set these again if you had changed them.
+- Start a task in one step: say what Codex should do. The task takes its name from that.
+- Codex runs in tasks, in a sandbox: it works inside the task's worktree without a question, and asks before it goes outside, uses the network or force-deletes files.
+- A badge and a notification when a task needs you, and a notification when a turn or the coordinator is done while you are not looking.
 - Text you typed stays when the sidebar is hidden or a message is refused.
 - A calmer, simpler sidebar with one visual system in dark, light and high contrast themes. Long code lines wrap in reviews, and an approval says what Codex wants and why.
-- **New chat** can be undone: the empty chat offers the previous one until you ask something.
 - A folder without git, or a window without a folder, offers the button that fixes it.
 - A merge that has started says so everywhere and cannot look cancelled, and merged work always reads as merged.
-- A merge that fails says why and shows what git or the commit hook printed, stays marked on the thread, and can be handed to Codex with one click.
-- A repository without a commit says that threads need one before you write a task.
+- A merge that fails says why and shows what git or the commit hook printed, stays marked on the task, and can be handed to Codex with one click.
+- A repository without a commit says that tasks need one before you write a task.
 - Pause and Resume are gone; they only disabled the message box.
-- Review a thread's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
-- Reviews highlight code and the words that changed (drawn with [@pierre/diffs](https://diffs.com)). Click a file or a line to open it there in VS Code's diff editor, or open all changes in one editor. Files a thread edited open from its log too.
-- Each thread shows how full its conversation is.
-- Worktree usage in the thread list, a Clean Up Worktrees page, a warning past a number or size of worktrees, and an optional automatic cleanup after merge or idle days.
+- Review a task's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
+- Reviews highlight code and the words that changed (drawn with [@pierre/diffs](https://diffs.com)). Click a file or a line to open it there in VS Code's diff editor, or open all changes in one editor. Files a task edited open from its log too.
+- Each task shows how full its conversation is.
+- Worktree usage in the task list and a Clean Up Worktrees page. A copy without changes is removed by itself.
 - An "Agent Coordinator" output channel (**Agent Coordinator: Show Logs**).
-- Every VS Code window on one repository, including one on a subfolder or a worktree, shares one project. A thread working in one window shows as running in the others, which leave it alone. The project moves from per-workspace storage to a folder per repository; it is copied over the first time.
+- Every VS Code window on one repository, including one on a subfolder or a worktree, shares one project. A task working in one window shows as running in the others, which leave it alone. The project moves from per-workspace storage to a folder per repository; it is copied over the first time.
 - Merge checks uncommitted work for conflicts before committing any of it, and names untracked files in the main folder that would block the merge.
-- A window opened on a linked worktree starts new threads from that worktree's branch, and Merge brings them back into that worktree. A window on a thread's own worktree starts threads from the main folder.
-- Switching storage warns that other windows on the repository keep the old location until switched too, and waits while a thread works in another window.
+- A window opened on a linked worktree starts new tasks from that worktree's branch, and Merge brings them back into that worktree. A window on a task's own worktree starts tasks from the main folder.
+- Switching storage warns that other windows on the repository keep the old location until switched too, and waits while a task works in another window.
 - A WSL window and a Windows window on one repository no longer mistake each other's running turns for stopped ones.
 
 ## 0.1.0
