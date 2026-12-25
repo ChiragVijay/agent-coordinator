@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { cleanupCandidates, folderSize, whyRemovable } from "../src/node/cleanup";
@@ -222,7 +221,10 @@ describe("merge", () => {
     // Git makes no email up from the machine's name, and takes none from this machine's own settings.
     git(repo, "config", "user.useConfigOnly", "true");
     for (const name of ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL", "EMAIL"]) vi.stubEnv(name, undefined);
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    // An empty file: git on Windows cannot read Node's name for the null device.
+    const none = path.join(tempDir(), "gitconfig");
+    writeFileSync(none, "");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", none);
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     const { result } = await threads.merge(t.id, opts).finally(() => vi.unstubAllEnvs());
     expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/^Git needs your name and email/), output: null });
