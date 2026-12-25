@@ -209,9 +209,17 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
-  // The button that was pressed goes away; the keyboard stays in here.
+  // The button that was pressed goes away, so the keyboard goes to the sheet. Escape is stopped
+  // before the browser hears of it: a page may refuse only the first of two attempts to close.
   useEffect(() => {
-    if (merging) dialog.current?.focus();
+    if (!merging) return;
+    // It is in sight already. Scrolling to it would move the frames VS Code puts around this page.
+    dialog.current?.focus({ preventScroll: true });
+    const stay = (e: KeyboardEvent) => {
+      if (e.key === "Escape") e.preventDefault();
+    };
+    window.addEventListener("keydown", stay);
+    return () => window.removeEventListener("keydown", stay);
   }, [merging]);
   // The page behind says how it went.
   useEffect(() => {
@@ -247,9 +255,6 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
       tabIndex={-1}
       onClose={onClose}
       onClick={(e) => e.target === dialog.current && !merging && onClose()}
-      // The browser lets a page refuse only the first of two Escapes, unless it stops the key itself.
-      onCancel={(e) => merging && e.preventDefault()}
-      onKeyDown={(e) => merging && e.key === "Escape" && e.preventDefault()}
     >
       <form
         className="stack pad"

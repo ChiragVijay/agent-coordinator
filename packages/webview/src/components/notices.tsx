@@ -102,7 +102,7 @@ export function Merging() {
   return (
     <div>
       <Activity text="Merging…" />
-      <p className="muted small">If the project has commit hooks, this can take a while.</p>
+      <p className="muted small">Commit hooks can make this take a while.</p>
     </div>
   );
 }

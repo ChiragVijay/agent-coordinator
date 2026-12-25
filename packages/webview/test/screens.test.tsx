@@ -65,8 +65,8 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui&review=1", /git\.ts.*Line 40.*listWorktrees/],
   ["?thread=routing-evals&review=1", "No changes yet"],
   ["?thread=memory-page-ui&review=1", "No conflicts with main", () => click("Merge…"), () => pass(500)],
-  ["?thread=memory-page-ui&review=1&merge=running", "Merging…If the project has commit hooks"],
-  ["?thread=memory-page-ui&merge=running", "Merging…If the project has commit hooks"],
+  ["?thread=memory-page-ui&review=1&merge=running", "Merging…Commit hooks can make this take a while"],
+  ["?thread=memory-page-ui&merge=running", "Merging…Commit hooks can make this take a while"],
   ["?view=threads&merge=running", "Merging into main"],
   ["?thread=memory-page-ui&review=1&merge=blocked", "Commit or stash them first", () => click("Merge…"), () => pass(500)],
   ["?thread=memory-page-ui&review=1&merge=conflict", "Ask Codex to fix it", () => click("Merge…"), () => pass(500)],
@@ -260,14 +260,13 @@ describe("a merge that takes a while", () => {
 
   it("keeps its sheet open, and offers no way out that would not be one", async () => {
     await start();
-    expect(sheet()?.textContent).toMatch(/^Merge into mainMerging….*commit hooks/);
+    expect(sheet()?.textContent).toMatch(/^Merge into mainMerging…Commit hooks can/);
     expect(sheet()?.querySelectorAll("button, input, textarea")).toHaveLength(0);
     expect(document.activeElement).toBe(sheet());
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-    const cancel = new Event("cancel", { cancelable: true });
-    sheet()!.dispatchEvent(escape);
-    sheet()!.dispatchEvent(cancel);
-    expect([escape.defaultPrevented, cancel.defaultPrevented]).toEqual([true, true]);
+    // Also when the keyboard has left the sheet, which has nothing in it to go to.
+    document.body.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
     sheet()!.click();
     await pass(100);
     expect(sheet()?.open).toBe(true);
@@ -283,9 +282,10 @@ describe("a merge that takes a while", () => {
       () => click("Cancel"),
       async () => sheet()!.click(),
       async () => {
-        const cancel = new Event("cancel", { cancelable: true });
-        sheet()!.dispatchEvent(cancel);
-        if (!cancel.defaultPrevented) sheet()!.close();
+        const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        sheet()!.dispatchEvent(escape);
+        // What a browser does with an Escape nobody stopped.
+        if (!escape.defaultPrevented) sheet()!.close();
       },
     ]) {
       await click("Merge…");

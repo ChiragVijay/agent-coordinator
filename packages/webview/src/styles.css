@@ -488,6 +488,11 @@ textarea.input {
   gap: 8px;
 }
 
+/* What cannot be ticked still lines up with what can. */
+.cards:has(input) .check > .grow:first-child {
+  margin-left: 24px;
+}
+
 .check input {
   appearance: none;
   display: grid;

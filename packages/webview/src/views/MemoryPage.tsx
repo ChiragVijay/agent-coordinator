@@ -76,11 +76,14 @@ export function MemoryPage({ show }: { show: string | undefined }) {
   );
 }
 
-/** Into a box where its text ends, which is where one goes on writing. */
+/** Into a box where its text ends, which is where one goes on writing, with the buttons under it in sight. */
 function toEndOf(box: HTMLTextAreaElement): void {
-  box.focus();
+  // Scrolled by hand below: the browser would also move the frames VS Code puts around this page.
+  box.focus({ preventScroll: true });
   box.setSelectionRange(box.value.length, box.value.length);
   box.scrollTop = box.scrollHeight;
+  const page = box.closest(".memory")!;
+  page.scrollTop += Math.max(0, box.form!.getBoundingClientRect().bottom + 12 - page.getBoundingClientRect().bottom);
 }
 
 /** A section whose heading another section shares is read-only here: a save could not say which one it meant. */
