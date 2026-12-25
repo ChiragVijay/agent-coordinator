@@ -1,11 +1,11 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { effortLabel, layered, type ModelCatalog, type ModelChoice, NO_CHOICE, resolveModel } from "@agent-coordinator/core";
-import { Icon } from "./Icon";
+import { Options } from "./Pick";
 import { Popover } from "./Popover";
 
 interface PickerProps {
   catalog: ModelCatalog;
-  /** What the settings say, for a thread that can differ from them. */
+  /** What the settings say, for a task that can differ from them. */
   under?: ModelChoice | undefined;
   value: ModelChoice | null;
   onChange: (choice: ModelChoice) => void;
@@ -31,13 +31,13 @@ export function ModelPicker({ catalog, ...props }: Omit<PickerProps, "catalog"> 
         </>
       }
     >
-      {(root) => <Choices catalog={catalog} {...props} root={root} />}
+      {() => <Choices catalog={catalog} {...props} />}
     </Popover>
   );
 }
 
-/** Both lists in one menu. It stays open, so the model and its reasoning can be set in one go. */
-function Choices({ catalog, under = NO_CHOICE, value, onChange, root }: PickerProps & { root: RefObject<HTMLElement | null> }) {
+/** Both in one menu. It stays open, so the model and its reasoning can be set in one go. */
+function Choices({ catalog, under = NO_CHOICE, value, onChange }: PickerProps) {
   const { model, effort } = value ?? NO_CHOICE;
   const now = resolveModel(catalog, layered(under, value));
   const usual = resolveModel(catalog, under);
@@ -46,69 +46,79 @@ function Choices({ catalog, under = NO_CHOICE, value, onChange, root }: PickerPr
   const efforts = effortsOf(now.model);
   // The model in use may be the user's own, which Codex does not list.
   const listed = catalog.models.some((m) => m.id === usual.model);
-  const models = listed ? catalog.models : [{ id: usual.model, name: nameOf(catalog, usual.model), description: "" }, ...catalog.models];
-
-  const list = useRef<HTMLDivElement>(null);
-  const items = () => [...(list.current?.querySelectorAll<HTMLElement>("button") ?? [])];
-  useEffect(() => {
-    items().find((b) => b.getAttribute("aria-checked") === "true")?.focus();
-  }, []);
-  const move = (e: React.KeyboardEvent) => {
-    const all = items();
-    const at = all.indexOf(document.activeElement as HTMLElement);
-    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[e.key];
-    if (to !== undefined) {
-      e.preventDefault();
-      all.at(to % all.length)?.focus();
-    } else if (e.key === "Tab") {
-      e.preventDefault();
-      root.current?.querySelector("button")?.click();
-      root.current?.querySelector("button")?.focus();
-    }
-  };
+  const models = listed ? catalog.models : [{ id: usual.model ?? "", name: nameOf(catalog, usual.model), description: "" }, ...catalog.models];
 
   return (
-    <div className="popover choices" role="menu" aria-label="Model and reasoning" ref={list} onKeyDown={move}>
-      <div role="group" aria-label="Model" className="choice-models">
-        <span className="label">Model</span>
-        {models.map((m) => (
-          <Choice
-            key={m.id}
-            name={m.name}
-            title={m.description}
-            picked={m.id === now.model}
-            usual={m.id === usual.model}
-            onPick={() => {
-              const id = m.id === usual.model ? null : m.id;
-              onChange({ model: id, effort: effort && effortsOf(m.id).includes(effort) ? effort : null });
-            }}
-          />
-        ))}
-      </div>
+    <div className="popover choices" role="group" aria-label="Model and reasoning">
       {efforts.length > 1 && (
-        <div role="group" aria-label="Reasoning">
-          <span className="label">Reasoning</span>
-          {efforts.map((e) => (
-            <Choice
-              key={e}
-              name={effortLabel(e)}
-              picked={e === now.effort}
-              usual={e === usualEffort}
-              onPick={() => onChange({ model, effort: e === usualEffort ? null : e })}
-            />
-          ))}
-        </div>
+        <Reasoning
+          key={now.model}
+          efforts={efforts}
+          value={now.effort}
+          usual={usualEffort}
+          onChange={(e) => onChange({ model, effort: e === usualEffort ? null : e })}
+        />
       )}
+      <span className="label" aria-hidden="true">
+        Model
+      </span>
+      <Options
+        label="Model"
+        options={models.map((m) => ({ value: m.id, label: m.name, title: m.description, usual: m.id === (usual.model ?? "") }))}
+        value={now.model ?? ""}
+        onPick={(picked) => {
+          const id = picked === (usual.model ?? "") ? null : picked;
+          onChange({ model: id, effort: effort && effortsOf(picked).includes(effort) ? effort : null });
+        }}
+      />
     </div>
   );
 }
 
-function Choice({ name, title, picked, usual, onPick }: { name: string; title?: string; picked: boolean; usual: boolean; onPick: () => void }) {
+/** One slider from the least thinking to the most, with a stop for each level the model has. */
+function Reasoning({ efforts, value, usual, onChange }: { efforts: readonly string[]; value: string | null; usual: string | null; onChange: (effort: string) => void }) {
+  const saved = Math.max(0, efforts.indexOf(value ?? ""));
+  const [at, setAt] = useState(saved);
+  useEffect(() => setAt(saved), [saved]);
+  const slider = useRef<HTMLInputElement>(null);
+  // Saved when the slider is let go of: React's own onChange fires at every stop on the way.
+  const save = useRef(onChange);
+  save.current = onChange;
+  useEffect(() => {
+    const el = slider.current!;
+    const done = () => save.current(efforts[Number(el.value)]!);
+    el.addEventListener("change", done);
+    return () => el.removeEventListener("change", done);
+  }, [efforts]);
+  const last = efforts.length - 1;
+  const label = effortLabel(efforts[at] ?? efforts[last]!);
   return (
-    <button type="button" role="menuitemradio" aria-checked={picked} tabIndex={-1} className="menu-item" title={title} onClick={onPick}>
-      <span className="grow">{name}</span>
-      {usual && <span className="usual"> Default</span>}
-      <span className="tick">{picked && <Icon name="check" />}</span>
-    </button>
+    <div className="reasoning">
+      <div className="row">
+        <span className="label grow">Reasoning</span>
+        {efforts[at] === usual && <span className="usual">Default</span>}
+        <strong>{label}</strong>
+      </div>
+      <div className="track" style={{ "--at": at / last } as CSSProperties}>
+        {efforts.map((e, i) => (
+          <i key={e} className={i <= at ? "on" : undefined} style={{ left: `${(i / last) * 100}%` }} />
+        ))}
+        <input
+          ref={slider}
+          type="range"
+          aria-label="Reasoning"
+          aria-valuetext={label}
+          min={0}
+          max={last}
+          step={1}
+          value={at}
+          onChange={(e) => setAt(Number(e.target.value))}
+        />
+      </div>
+      <div className="row small muted" aria-hidden="true">
+        <span className="grow">Faster</span>
+        <span>Smarter</span>
+      </div>
+    </div>
   );
 }

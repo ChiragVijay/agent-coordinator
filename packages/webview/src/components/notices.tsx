@@ -89,7 +89,7 @@ export function NoRepo({ app }: { app: AppState }) {
 /** The repository has no commit yet. The host sees the first one by itself, wherever it is made. */
 export const noCommit = (app: AppState): boolean => app.repo.ok && app.repo.empty;
 
-/** Shown wherever a thread could be started, for as long as there is nothing to start from. */
+/** Shown wherever a task could be started, for as long as there is nothing to start from. */
 export function CommitFirst() {
   return (
     <Notice
@@ -99,7 +99,7 @@ export function CommitFirst() {
         </button>
       }
     >
-      Threads start from a commit, and this repository has none yet.
+      Tasks start from a commit, and this repository has none yet.
     </Notice>
   );
 }

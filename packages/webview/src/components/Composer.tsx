@@ -13,7 +13,7 @@ export function focusComposer(): void {
 }
 
 /**
- * The message box of the chat and of every thread. Its text is kept in the store until the
+ * The message box of Home and of every task. Its text is kept in the store until the
  * message shows up in the log, so a refused send, another tab or a hidden sidebar loses nothing.
  */
 export function Composer({
@@ -24,6 +24,7 @@ export function Composer({
   working,
   onStop,
   blocked = false,
+  waits = false,
   children,
 }: {
   box: string;
@@ -35,6 +36,8 @@ export function Composer({
   /** Missing when the turn can only be stopped elsewhere. */
   onStop?: (() => void) | undefined;
   blocked?: boolean;
+  /** Takes a message in the middle of a turn, and passes it on after that. */
+  waits?: boolean;
   /** Small extras next to the send button. */
   children?: ReactNode;
 }) {
@@ -42,7 +45,7 @@ export function Composer({
   const sending = useStore((s) => s.sending[box] !== undefined);
   const setDraft = useStore((s) => s.setDraft);
   const submit = useStore((s) => s.submit);
-  const ready = !blocked && !working && !sending && text.trim().length > 0;
+  const ready = !blocked && (!working || waits) && !sending && text.trim().length > 0;
   const post = () => {
     if (!ready) return;
     submit(box, text.trim(), message(text.trim()));
@@ -64,10 +67,12 @@ export function Composer({
           post();
         }}
       />
-      {working && text.trim() && <p className="composer-hint muted small">You can send this once {who} is done.</p>}
+      {working && text.trim() && (sending || !waits) && (
+        <p className="composer-hint muted small">{sending ? `Sent. It is next for ${who}.` : `You can send this once ${who} is done.`}</p>
+      )}
       <div className="composer-bar">
         {children}
-        {working && onStop ? (
+        {working && onStop && !ready ? (
           <button
             type="button"
             className="btn btn-send"

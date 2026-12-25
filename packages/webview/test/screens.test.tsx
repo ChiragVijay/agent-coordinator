@@ -18,7 +18,7 @@ function check() {
 }
 
 const states: [search: string, shows: string | RegExp, ...act: (() => Promise<void>)[]][] = [
-  ["", "Three threads need you"],
+  ["", "Three tasks need you"],
   ["?empty=1", "Suggest three good first tasks"],
   ["?chat=empty", "Where do things stand?"],
   ["?chat=busy", "Reading packages/core"],
@@ -28,26 +28,27 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?chat=refused", "The coordinator was stopped while it was starting.", () => type("Message the coordinator", "Hello"), () => click("Send")],
   ["?chat=long", "Question 30"],
   ["?chat=many", /Restart test.*Lease between two windows.*Docs for the store.*Show all/],
-  ["?theme=hc-light", "Three threads need you"],
+  ["?theme=hc-light", "Three tasks need you"],
   ["?codex=missing", "npm install -g @openai/codex"],
   ["?codex=signed-out", "codex login"],
   ["?codex=broken", "Codex didn't start"],
-  ["?codex=scanning", "Three threads need you"],
+  ["?codex=scanning", "Three tasks need you"],
   ["?repo=none", "This folder needs git"],
   ["?repo=closed", "works in a folder on this computer"],
-  ["?theme=hc", "Three threads need you"],
-  ["?view=threads", /Needs you.*Worktree manager.*Crash on start.*Memory page UI.*Working.*Event log store.*Idle.*Routing evals/],
+  ["?theme=hc", "Three tasks need you"],
+  ["?chat=news", /Docs for the storeQueuedStarts when you merge Memory page UI.*Find other unsafe writes finished.*Added to Decisions: Every write to disk is atomicUndo.*Memory page UI finished.*Ready to review4 files/],
+  ["?view=threads", /Needs you.*Worktree manager.*Crash on start.*Memory page UI.*Working · 2 of 5.*Event log store.*Compare diff libraries.*Queued.*Docs for the store.*Done.*Routing evals.*Two more places write the same way: lease\.ts/],
   ["?view=threads", "MCP server spike", () => click("Archived (2)")],
-  ["?view=threads&threads=none", "No threads yet"],
-  ["?view=threads&threads=many&limit=1", "8 of 8 copies"],
-  ["?view=threads&threads=many", /Small task number 7/, () => type("Filter threads", "number 7")],
+  ["?view=threads&threads=none", "No tasks yet"],
+  ["?view=threads&threads=many", "copies on disk, "],
+  ["?view=threads&threads=many", /Small task number 7/, () => type("Filter tasks", "number 7")],
   ["?view=threads&threads=elsewhere", "Running in another window"],
   ["?view=threads&repo=none", "This folder needs git"],
   ["?view=new-thread", "What should Codex do?"],
-  ["?view=new-thread&limit=1", "You can go on, or make room first"],
+  ["?view=new-thread", "It cannot change anything", () => click("Where it works: Automatic"), () => click(/^Read-only/)],
   ["?view=new-thread&codex=signed-out", "codex login"],
-  ["?view=new-thread&create=refused", "This repository has no commits yet", () => type("What should Codex do?", "Fix it"), () => click("Start thread"), () => pass(900)],
-  ["?thread=worktree-manager", /wants to run this commandpnpm test.*Codex says: The tests write.*reach the network and files outside this thread's copy.*this exact command until Codex restarts/],
+  ["?view=new-thread&create=refused", "This repository has no commits yet", () => type("What should Codex do?", "Fix it"), () => click("Start"), () => pass(900)],
+  ["?thread=worktree-manager", /wants to run this commandpnpm test.*Codex says: The tests write.*reach the network and files outside the task's folder.*this exact command until Codex restarts/],
   ["?thread=worktree-manager&approval=edit", "Codex wants to edit .git/config, which Codex protectsAllow"],
   ["?thread=worktree-manager&approval=network", "Codex wants to connect to registry.npmjs.orgTo install"],
   ["?thread=worktree-manager&approval=tool", 'Codex wants to use github · create_issue{"title":"Torn last line"'],
@@ -59,6 +60,8 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui&usage=high", "Used in total", () => click("Conversation 67% full")],
   ["?thread=memory-page-ui&codex=missing", "npm install -g @openai/codex"],
   ["?thread=routing-evals", "Started from main"],
+  ["?thread=store-docs", /From the coordinatorWrite docs for the store.*Queued\. Starts when you merge Memory page UI\.Start now/],
+  ["?thread=unsafe-writes", /Read-only.*Reads your folder, and cannot change it\..*From the coordinator/],
   ["?thread=crash-on-start", "Restart Codex"],
   ["?thread=mcp-spike", "Only its history is left"],
   ["?thread=old-sketch", "Restore"],
@@ -77,12 +80,15 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?view=threads&merge=failed", /Needs you.*Worktree manager.*Memory page UI18mMerge failedCrash on start.*Working/],
   ["?thread=memory-page-ui&merge=failed", "Merge failedSee why"],
   ["?thread=memory-page-ui&review=1&merge=failed", "could not be committed.Nothing was merged. main is as it was."],
+  ["?view=settings", /Start tasks by itself.*Tasks at once.*5.*Update by itself.*On this computer.*agent-coordinator\.worktrees.*Restart the coordinator/],
+  ["?view=settings&codex=missing", "Start tasks by itself"],
+  ["?view=settings&repo=closed", "Start tasks by itself"],
   ["?view=cleanup", "Remove 1 and free"],
   ["?view=cleanup&cleanup=none", "Nothing to clean up"],
   ["?view=memory", "suggests a change to"],
   ["?view=memory", "Cancel", () => click("Edit Goals")],
   ["?view=memory&empty=1", "Nothing here yet"],
-  ["?view=memory&repo=none", "Every chat and thread starts with this"],
+  ["?view=memory&repo=none", "The coordinator and every task start with this"],
 ];
 
 describe("every screen and state", () => {
@@ -97,18 +103,18 @@ describe("every screen and state", () => {
 
 describe("the whole way through", () => {
   it("asks, takes a suggestion, answers an approval, reviews and merges", async () => {
-    await open("?chat=empty");
+    await open("?chat=empty&start=ask");
     await type("Message the coordinator", "What next?");
     await press("Message the coordinator", "Enter");
     expect(text()).toContain("Reading the project memory");
     await pass(6000);
     // The action block is for the program, not for the reader.
-    expect(text()).not.toContain('"suggestions"');
-    await click("Start thread");
+    expect(text()).not.toContain('"start-task"');
+    await click("Start task");
     await pass(4000);
-    // The strip on top says what it wants; the suggestion that was taken says where it stands.
+    // The strip on top says what it wants, and so does the task's card.
     expect(text()).toContain("Restart testNeeds approval");
-    expect(text()).toContain("Restart testnowWants to run pnpm test");
+    expect(text()).toContain("Restart testNeeds approvalWants to run pnpm test");
     await click(/^Restart test/);
     // Codex announces the command before it asks. It is not running yet.
     expect(text()).toContain("Codex wants to run this command");
@@ -123,7 +129,7 @@ describe("the whole way through", () => {
     await pass(500);
     await click("Merge and clean up");
     await pass(900);
-    expect(text()).toContain("Merged into main as 9c3f1d2. Also removed its copy, deleted the branch and archived the thread.");
+    expect(text()).toContain("Merged into main as 9c3f1d2. Also removed its copy, deleted the branch and archived the task.");
     check();
   });
 
@@ -132,22 +138,63 @@ describe("the whole way through", () => {
     await type("Message the coordinator", "What next?");
     await click("Send");
     await pass(1700);
-    expect(text()).toContain("Three threads need you");
+    expect(text()).toContain("Three tasks need you");
     await reopen();
-    expect(text()).toMatch(/What next\?Three threads need you/);
-    expect(text().match(/Three threads need you/g)).toHaveLength(1);
-    await click("Threads");
-    await click("Chat");
+    expect(text()).toMatch(/What next\?Three tasks need you/);
+    expect(text().match(/Three tasks need you/g)).toHaveLength(1);
+    await click("Tasks");
+    await click("Home");
     await pass(200);
-    expect(text().match(/Three threads need you/g)).toHaveLength(1);
+    expect(text().match(/Three tasks need you/g)).toHaveLength(1);
     await pass(6000);
-    expect(text().match(/Three threads need you/g)).toHaveLength(1);
+    expect(text().match(/Three tasks need you/g)).toHaveLength(1);
     expect(text()).toContain("nothing covers a torn last line yet.");
-    expect(text()).toContain("Start thread");
+    expect(document.querySelectorAll(".taken")).toHaveLength(1);
     check();
   });
 
-  it("stops a reply, starts a new chat and dismisses a suggestion", async () => {
+  it("starts the work itself, hears that it is done, and takes back what it remembered", async () => {
+    await open("?chat=empty&threads=none");
+    await type("Message the coordinator", "Add a restart test");
+    await click("Send");
+    await pass(9000);
+    expect(controls()).not.toContain("Start task");
+    expect(text()).toContain("Restart testNeeds approvalWants to run pnpm test");
+    await click(/^Restart test/);
+    await click("Allow");
+    await click("Back to Home");
+    await pass(7000);
+    expect(text()).toMatch(/Restart test finished.*ready for you to review.*Restart testReady to review1 file.*Review and merge.*Added to Decisions: Every write to disk is atomic/);
+    // The task has two cards by now. Only the last one asks for something.
+    expect(document.querySelectorAll(".taken")).toHaveLength(2);
+    expect(controls().filter((name) => name === "Review and merge")).toHaveLength(1);
+    await click("Undo the change to Decisions");
+    await pass(50);
+    expect(text()).toContain("Took back the change to Decisions");
+    expect(controls()).not.toContain("Undo the change to Decisions");
+    await click("Review and merge");
+    await click("Back to the task");
+    await click("Back to Home");
+    check();
+  });
+
+  it("takes a message in the middle of an answer, and passes it on after that", async () => {
+    await open("?chat=empty&start=ask");
+    await type("Message the coordinator", "What next?");
+    await click("Send");
+    expect(controls()).toContain("Stop");
+    await type("Message the coordinator", "Also check the docs");
+    await click("Send");
+    expect(text()).toContain("Sent. It is next for the coordinator.");
+    // Nothing more to send, so the button is Stop again.
+    expect(controls()).toContain("Stop");
+    await pass(7000);
+    expect((control("Message the coordinator") as HTMLTextAreaElement).value).toBe("");
+    expect(document.querySelectorAll(".msg")).toHaveLength(2);
+    check();
+  });
+
+  it("stops a reply and dismisses a suggestion", async () => {
     await open("");
     await click("Dismiss");
     expect(text()).not.toContain("Routing evals");
@@ -155,12 +202,43 @@ describe("the whole way through", () => {
     await click("Send");
     await click("Stop");
     expect(text()).toContain("Stopped.");
-    await click("New chat");
-    expect(text()).toContain("Ask about agent-coordinator");
     check();
   });
 
-  it("starts a thread in one step, renames, archives and restores it", async () => {
+  it("starts a queued task now when the user does not want to wait", async () => {
+    await open("?thread=store-docs");
+    await click("Start now");
+    expect(text()).not.toContain("Queued.");
+    expect(marks()[0]).toBe("Working");
+    await pass(4000);
+    expect(text().match(/Write docs for the store/g)).toHaveLength(1);
+    check();
+  });
+
+  it("changes every setting where it is, and starts the coordinator afresh", async () => {
+    await open("?view=settings");
+    const settings = () => useStore.getState().app!.settings;
+    await click("Start tasks by itself");
+    await click("Update by itself");
+    await click("Remove after merging");
+    await click("More tasks at once");
+    expect(settings()).toMatchObject({ startTasks: false, autoMemory: false, removeAfterMerge: false, tasksAtOnce: 6 });
+    for (let i = 0; i < 12; i++) await click("More tasks at once");
+    expect(settings().tasksAtOnce).toBe(10);
+    for (let i = 0; i < 12; i++) await click("Fewer tasks at once");
+    expect(settings().tasksAtOnce).toBe(1);
+    await click("Keep the memory: On this computer");
+    await click(/^In the repo/);
+    expect(controls()).toContain("Keep the memory: In the repo");
+    await click("Restart");
+    await pass(400);
+    expect(controls()).toContain("Restarted");
+    await click("Back");
+    expect(text()).toContain("The coordinator was restarted");
+    check();
+  });
+
+  it("starts a task in one step, renames, archives and restores it", async () => {
     await open("?view=new-thread");
     await type("What should Codex do?", "Add a restart test");
     await press("What should Codex do?", "Enter");
@@ -170,8 +248,8 @@ describe("the whole way through", () => {
     await pass(4000);
     await click("More actions");
     await click("Rename");
-    await type("Thread name", "Torn lines");
-    await press("Thread name", "Enter");
+    await type("Task name", "Torn lines");
+    await press("Task name", "Enter");
     expect(text()).toContain("Renamed to “Torn lines”.");
     await click("More actions");
     await click("Archive");
@@ -228,23 +306,14 @@ describe("the whole way through", () => {
     check();
   });
 
-  it("starts a thread at the worktree limit too, and only says so", async () => {
-    await open("?view=new-thread&limit=1");
-    await type("What should Codex do?", "Add a restart test");
-    await click("Start thread");
-    await pass(1500);
-    expect(text()).toContain("ac/add-a-restart-test");
-    check();
-  });
-
   it("keeps a memory change among the suggestions until it is answered", async () => {
     await open("");
     expect(text()).toContain("Change Decisions in memory");
     await click("See the change");
     await click("Accept");
-    await click("Chat");
+    await click("Home");
     await pass(100);
-    expect(text()).toContain("Updated Open questions in memory");
+    expect(text()).toContain("Added to Open questions: May the coordinator start turns itself?");
     expect(text()).not.toContain("Change Decisions in memory");
     check();
   });
@@ -267,7 +336,7 @@ describe("the whole way through", () => {
     expect(text()).toContain("Ship it");
     await click("Accept");
     expect(text()).toContain("in a folder next to the repo");
-    await click("Threads");
+    await click("Tasks");
     await click("Clean up…");
     await pass(200);
     await click(/^Remove 1/);
@@ -361,11 +430,11 @@ describe("a merge that takes a while", () => {
     expect(text()).toContain("Merging…");
     expect(marks()).toEqual(["Working", "Working"]);
     expect(controls().filter((name) => /^(Merge|Ask for changes)/.test(name))).toEqual([]);
-    await click("Back to the thread");
+    await click("Back to the task");
     expect(text()).toContain("Merging…");
     expect(controls()).not.toContain("Message Codex");
     expect(await menu()).toEqual(["Rename", "Open its copy in a new window", "Open a terminal here"]);
-    await click("Back to threads");
+    await click("Back to tasks");
     expect(text()).toContain("Memory page UI18mMerging into main");
     expect(text()).not.toContain("to review");
     await pass(8000);
@@ -413,7 +482,7 @@ describe("a merge that failed", () => {
     expect(document.activeElement).toBe(card());
 
     await click("Ask Codex to fix it");
-    expect(box()).toBe(`This branch could not be merged into main. The thread's changes could not be committed. Fix what caused it. The output:\n\n${output}`);
+    expect(box()).toBe(`This branch could not be merged into main. The task's changes could not be committed. Fix what caused it. The output:\n\n${output}`);
     const message = control("Message Codex") as HTMLTextAreaElement;
     expect(document.activeElement).toBe(message);
     expect(message.selectionStart).toBe(message.value.length);
@@ -436,16 +505,16 @@ describe("a merge that failed", () => {
     await pass(500);
     await click("Merge and clean up");
     await reopen();
-    await click("Back to the thread");
-    await click("Back to threads");
+    await click("Back to the task");
+    await click("Back to tasks");
     await pass(900);
     expect(text()).toContain("Merge failed");
     await click(/^Memory page UI/);
     await click("See why");
     expect(card()).not.toBeNull();
-    await click("Back to the thread");
-    await click("Back to threads");
-    await click("Chat");
+    await click("Back to the task");
+    await click("Back to tasks");
+    await click("Home");
     await click(/^Memory page UI/);
     expect(document.activeElement).toBe(card());
     check();
@@ -532,9 +601,10 @@ describe("a page that is there before it has the keyboard", () => {
   it("leaves it where the user is already, and asks only once", async () => {
     away();
     await open("?view=new-thread");
-    control("Name").focus();
+    const place = control("Where it works: Automatic");
+    place.focus();
     await arrive();
-    expect(document.activeElement).toBe(control("Name"));
+    expect(document.activeElement).toBe(place);
     (document.activeElement as HTMLElement).blur();
     window.dispatchEvent(new Event("focus"));
     expect(document.activeElement).toBe(document.body);
@@ -589,13 +659,13 @@ describe("what is left of a thread", () => {
     await click(/^Clean up after merge/);
     await click("Merge");
     await pass(900);
-    await click("Back to the thread");
+    await click("Back to the task");
     await click("More actions");
     await click("Discard…");
     await pass(100);
     expect(text()).toContain("Merged into main as 9c3f1d2");
     expect(text()).not.toMatch(/Discarded|Archived/);
-    await click("Back to threads");
+    await click("Back to tasks");
     await click("Archived (3)");
     expect(text()).toContain("Memory page UInowMerged into main");
     check();
@@ -606,24 +676,6 @@ describe("what is left of a thread", () => {
     expect(text()).toContain("Merged into main as 1a2b3c4 (4 files).Cleaned up. Only its history is left.");
     check();
   });
-});
-
-it("goes back to the chat before a new one, until something is asked", async () => {
-  const link = "Back to the previous chat";
-  await open("?chat=empty");
-  expect(controls()).not.toContain(link);
-  await close();
-  await open("");
-  await click("New chat");
-  expect(text()).toContain("Ask about agent-coordinator");
-  await click(link);
-  expect(text()).toContain("Three threads need you");
-  expect(document.activeElement).toBe(control("Message the coordinator"));
-  await click("New chat");
-  await type("Message the coordinator", "What next?");
-  await click("Send");
-  expect(controls()).not.toContain(link);
-  check();
 });
 
 it("opens a memory section where its text ends, and a new one ready to type in", async () => {
@@ -661,7 +713,7 @@ it.each([
 });
 
 describe("a repository without a commit", () => {
-  const why = "Threads start from a commit, and this repository has none yet.";
+  const why = "Tasks start from a commit, and this repository has none yet.";
   const off = (name: string) => (control(name) as HTMLButtonElement).disabled;
 
   it("says so before a task is written, and starts none until there is a commit", async () => {
@@ -669,22 +721,22 @@ describe("a repository without a commit", () => {
     expect(text()).toMatch(new RegExp(`${why}Open Source Control.*What should Codex do\\?`));
     await type("What should Codex do?", "Set it up");
     await press("What should Codex do?", "Enter");
-    expect(off("Start thread")).toBe(true);
+    expect(off("Start")).toBe(true);
     expect(text()).toContain("What should Codex do?");
     // The host sees the first commit by itself.
     await click("Open Source Control");
     expect(text()).not.toContain(why);
     expect((control("What should Codex do?") as HTMLTextAreaElement).value).toBe("Set it up");
-    expect(off("Start thread")).toBe(false);
+    expect(off("Start")).toBe(false);
     check();
   });
 
   it("offers the commit instead of a new thread", async () => {
     await open("?view=threads&repo=empty");
     expect(text()).toContain(why);
-    expect(controls()).not.toContain("New thread");
+    expect(controls()).not.toContain("New task");
     await click("Open Source Control");
-    expect(controls()).toContain("New thread");
+    expect(controls()).toContain("New task");
     check();
   });
 
@@ -695,13 +747,13 @@ describe("a repository without a commit", () => {
     await click("Send");
     await pass(6000);
     expect(text()).toContain(why);
-    expect(off("Start thread")).toBe(true);
+    expect(off("Start task")).toBe(true);
     expect(off("Dismiss")).toBe(false);
     await type("Message the coordinator", "And then?");
     expect(off("Send")).toBe(false);
     await click("Open Source Control");
     expect(text()).not.toContain(why);
-    expect(off("Start thread")).toBe(false);
+    expect(off("Start task")).toBe(false);
     check();
   });
 });
@@ -710,7 +762,7 @@ it("shows a thread that broke as a problem, not as one to review", async () => {
   await open("");
   expect(text()).toContain("Crash on start when the log folder is missingStopped");
   expect(marks().slice(0, 3)).toEqual(["Needs you", "Stopped", "Needs you"]);
-  await click("Threads");
+  await click("Tasks");
   expect(marks().slice(0, 3)).toEqual(["Needs you", "Stopped", "Needs you"]);
   await click(/^Crash on start/);
   expect(marks()[0]).toBe("Stopped");
@@ -721,8 +773,8 @@ it("leads from what the clean-up keeps to its thread", async () => {
   await open("?view=cleanup");
   expect(text()).toContain("Kept: 2 uncommitted files.");
   expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
-  expect(controls()).toContain("Change when they are removed");
-  await click("Open thread");
+  expect(controls()).toContain("Settings");
+  await click("Open task");
   expect(text()).toContain("Archived. Its copy is kept.");
   check();
 });
@@ -730,14 +782,14 @@ it("leads from what the clean-up keeps to its thread", async () => {
 it("shows a thread as working while its agent starts", async () => {
   await open("?view=new-thread");
   await type("What should Codex do?", "Add a restart test");
-  await click("Start thread");
+  await click("Start");
   await pass(900);
   expect(text()).toContain("Starting Codex");
   expect(marks()[0]).toBe("Working");
   await type("Message Codex", "And one more thing");
   expect((control("Send") as HTMLButtonElement).disabled).toBe(true);
-  await click("Back to threads");
-  expect(text()).toContain("WorkingAdd a restart testnowStarting Codex");
+  await click("Back to tasks");
+  expect(text()).toContain("Working · 3 of 5Add a restart testnowStarting Codex");
   await pass(3000);
   expect(text()).toContain("Add a restart testnowWants to run pnpm test");
   check();
@@ -766,28 +818,37 @@ it("leaves out what does not matter yet", async () => {
   await open("?thread=memory-page-ui");
   // VS Code has a "+" above the sidebar. An empty page still says how to start.
   await open("?view=threads");
-  expect(controls()).not.toContain("New thread");
+  expect(controls()).not.toContain("New task");
   await close();
   await open("?view=threads&threads=none");
-  expect(controls()).toContain("New thread");
+  expect(controls()).toContain("New task");
   check();
 });
 
-it("picks a model for the coordinator, for one thread, and for a new one", async () => {
+it("picks a model for the coordinator, for one thread, and for a new task", async () => {
   const shown = () => nameOf(control(/^Model: /));
   const picked = () => [...document.querySelectorAll('[aria-checked="true"]')].map((el) => el.textContent);
+  const reasoning = () => (control("Reasoning") as HTMLInputElement).getAttribute("aria-valuetext");
+  /** Lets go of the slider at a stop. Until then nothing is saved. */
+  const slide = async (stop: number) => {
+    await type("Reasoning", String(stop));
+    control("Reasoning").dispatchEvent(new Event("change", { bubbles: true }));
+    await pass(50);
+  };
   await open("?chat=empty");
   expect(shown()).toBe("Model: GPT-6.3-Astra, High reasoning");
   await click(/^Model: /);
-  expect(picked()).toEqual(["GPT-6.3-Astra Default", "High"]);
+  expect([picked(), reasoning()]).toEqual([["GPT-6.3-Astra Default"], "High"]);
   expect(document.activeElement?.textContent).toBe("GPT-6.3-Astra Default");
-  await click("Max");
+  await type("Reasoning", "3");
+  expect([reasoning(), shown()]).toEqual(["Extra high", "Model: GPT-6.3-Astra, High reasoning"]);
+  await slide(4);
   expect(shown()).toBe("Model: GPT-6.3-Astra, Max reasoning");
   // This one cannot think that hard, so it goes back to its own default. The menu is still open.
   await click("GPT-6-Luna");
   expect(shown()).toBe("Model: GPT-6-Luna, Medium reasoning");
-  expect(picked()).toEqual(["GPT-6-Luna", "Medium Default"]);
-  await press("High", "Escape");
+  expect([picked(), reasoning()]).toEqual([["GPT-6-Luna"], "Medium"]);
+  await press("Reasoning", "Escape");
   expect(picked()).toEqual([]);
   expect(document.activeElement).toBe(control(/^Model: /));
 
@@ -803,9 +864,9 @@ it("picks a model for the coordinator, for one thread, and for a new one", async
   await open("?view=new-thread");
   await click(/^Model: /);
   await click("GPT-6-Luna");
-  await click("High");
+  await slide(2);
   await type("What should Codex do?", "Add a restart test");
-  await click("Start thread");
+  await click("Start");
   await pass(900);
   expect(text()).toContain("Add a restart test");
   expect(shown()).toBe("Model: GPT-6-Luna, High reasoning");
@@ -819,7 +880,7 @@ it("picks a model for the coordinator, for one thread, and for a new one", async
 it("shows how full the coordinator's conversation is, and says what to do about it", async () => {
   await open("?usage=high");
   await click("Conversation 83% full");
-  expect(text()).toContain("New chat starts fresh, and keeps the memory.");
+  expect(text()).toContain("What matters is kept in the memory.");
   check();
   await close();
   await open("?chat=empty");

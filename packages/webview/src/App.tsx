@@ -1,6 +1,5 @@
 import { Component, type ReactNode, useEffect, useRef } from "react";
 import { ErrorBar } from "./components/ErrorBar";
-import { focusComposer } from "./components/Composer";
 import { placeFocus } from "./components/focus";
 import { Icon } from "./components/Icon";
 import { send } from "./host";
@@ -11,12 +10,13 @@ import { CleanupView } from "./views/CleanupView";
 import { MemoryPage } from "./views/MemoryPage";
 import { NewThread } from "./views/NewThread";
 import { ReviewView } from "./views/ReviewView";
+import { SettingsPage } from "./views/SettingsPage";
 import { ThreadList } from "./views/ThreadList";
 import { ThreadView } from "./views/ThreadView";
 
 const TABS = [
-  { at: "chat", label: "Chat" },
-  { at: "threads", label: "Threads" },
+  { at: "chat", label: "Home" },
+  { at: "threads", label: "Tasks" },
   { at: "memory", label: "Memory" },
 ] as const;
 
@@ -51,7 +51,6 @@ export function App() {
               {t.label}
             </button>
           ))}
-          {screen.at === "chat" && <NewChat />}
           {screen.at === "memory" && <OpenMemoryFile />}
         </nav>
       )}
@@ -60,24 +59,6 @@ export function App() {
       </main>
       <ErrorBar />
     </div>
-  );
-}
-
-/** Starts the conversation over. Only there once there is one, and not in the middle of an answer. */
-function NewChat() {
-  const ready = useStore((s) => {
-    const { chat, repo } = s.app ?? {};
-    return !!repo?.ok && !chat?.running && !chat?.elsewhere && s.chat.events.some((e) => e.type === "user-message" || e.type === "agent-message");
-  });
-  if (!ready) return null;
-  const start = () => {
-    send({ type: "newChat" });
-    focusComposer();
-  };
-  return (
-    <button type="button" className="icon-btn" aria-label="New chat" title="New chat. Memory and threads stay." onClick={start}>
-      <Icon name="compose" />
-    </button>
   );
 }
 
@@ -104,6 +85,8 @@ function Page({ screen }: { screen: Screen }) {
       return <NewThread />;
     case "cleanup":
       return <CleanupView />;
+    case "settings":
+      return <SettingsPage screen={screen} />;
     case "thread":
       return <ThreadView screen={screen} />;
     case "review":
@@ -122,7 +105,7 @@ class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
     return (
       <section className="pad stack">
         <h1 className="title">This page ran into a problem</h1>
-        <p className="muted">Your threads and memory are safe.</p>
+        <p className="muted">Your tasks and memory are safe.</p>
         <div className="row">
           <button type="button" className="btn" onClick={() => this.setState({ failed: false })}>
             Try again
@@ -135,7 +118,7 @@ class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
               useStore.getState().go({ at: "threads" });
             }}
           >
-            Go to threads
+            Go to tasks
           </button>
         </div>
       </section>

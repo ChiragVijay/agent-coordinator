@@ -8,6 +8,9 @@ import {
   type MergeCheck,
   type MergeResult,
   type ModelChoice,
+  type Place,
+  type Settings,
+  startsTurn,
   type ThreadDiff,
   type ThreadEvent,
   type WebviewMessage,
@@ -35,8 +38,6 @@ const QUIET: Live = { text: {}, activity: null };
 /** The text boxes whose contents are kept, by key (see `drafts`). */
 export const CHAT_BOX = "chat";
 export const TASK_BOX = "new-thread";
-/** The optional name on the New thread page. */
-export const NAME_BOX = "new-thread-name";
 export const FILTER_BOX = "filter";
 export const threadBox = (id: string) => `thread:${id}`;
 export const mergeBox = (id: string) => `merge:${id}`;
@@ -50,8 +51,9 @@ interface UiStore {
   sending: Record<string, string>;
   /** The task a thread was just created with, until it is delivered as that thread's first message. */
   firstTask: { id: string; text: string } | null;
-  /** The model picked on the New thread page, for that one thread. */
+  /** The model and the place picked on the New task page, for that one thread. */
   newModel: ModelChoice | null;
+  newPlace: Place;
   events: Record<string, Log<ThreadEvent> & { skipped: number }>;
   /** When this page opens in the middle of a message, the host starts that message over. */
   live: Record<string, Live>;
@@ -77,6 +79,8 @@ interface UiStore {
   /** Forgets the last merge checks and outcome, so the merge sheet waits for fresh ones. */
   startMerge(id: string): void;
   toggleArchived(): void;
+  /** Saves settings, and shows them at once: the host's answer takes a moment. */
+  saveSettings(settings: Partial<Settings>): void;
   dismissError(): void;
   onHost(msg: HostMessage): void;
 }
@@ -98,6 +102,7 @@ export const useStore = create<UiStore>((set, get) => ({
   sending: {},
   firstTask: null,
   newModel: null,
+  newPlace: "auto",
   ...emptyProject(),
   busy: null,
   error: null,
@@ -122,6 +127,11 @@ export const useStore = create<UiStore>((set, get) => ({
     send({ type: "mergePreflight", id });
   },
   toggleArchived: () => set({ showArchived: !get().showArchived }),
+  saveSettings(settings) {
+    const { app } = get();
+    if (app) set({ app: { ...app, settings: { ...app.settings, ...settings } } });
+    send({ type: "saveSettings", settings });
+  },
   dismissError: () => set({ error: null }),
   onHost(msg) {
     const s = get();
@@ -157,9 +167,10 @@ export const useStore = create<UiStore>((set, get) => ({
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
           live: { ...s.live, [id]: settle(s.live[id] ?? QUIET, msg.events) },
         });
-        if (msg.events.some((e) => e.type === "user-message")) {
+        const asked = msg.events.find((e) => e.type === "user-message");
+        if (asked) {
           if (s.firstTask?.id === id) set({ firstTask: null });
-          set(delivered(get(), threadBox(id)));
+          set(delivered(get(), threadBox(id), asked.payload.text));
         }
         return;
       }
@@ -171,20 +182,20 @@ export const useStore = create<UiStore>((set, get) => ({
         return;
       }
       case "chat": {
-        // Before the first load, events that crossed with it are kept; after it, this is a new chat.
+        // Before the first load, events that crossed with it are kept; after it, this is all there is.
         const events = s.chat.loaded ? msg.events : catchUp(msg.events, s.chat.events);
         // The host follows this with all of the reply that has streamed so far, so start from none.
         set({ chat: { events, loaded: true, text: {}, activity: null } });
         return;
       }
       case "appendChat": {
-        const asked = msg.events.some((e) => e.type === "user-message");
-        const ended = msg.events.some((e) => e.type === "turn-complete");
+        const asked = msg.events.find((e) => e.type === "user-message");
+        const turn = msg.events.findLast((e) => startsTurn(e) || e.type === "turn-complete");
         set({
-          app: s.app && (asked || ended) ? { ...s.app, chat: { ...s.app.chat, running: !ended } } : s.app,
+          app: s.app && turn ? { ...s.app, chat: { ...s.app.chat, running: turn.type !== "turn-complete" } } : s.app,
           chat: { ...settle(s.chat, msg.events), events: withNew(s.chat.events, msg.events) },
         });
-        if (asked) set(delivered(get(), CHAT_BOX));
+        if (asked) set(delivered(get(), CHAT_BOX, asked.payload.text));
         return;
       }
       case "chatDelta":
@@ -239,8 +250,9 @@ export const useStore = create<UiStore>((set, get) => ({
           set({
             firstTask: { id: msg.id, text },
             newModel: null,
+            newPlace: "auto",
             sending: without(s.sending, TASK_BOX),
-            drafts: without(without(s.drafts, TASK_BOX), NAME_BOX),
+            drafts: without(s.drafts, TASK_BOX),
           });
           // They have moved on while it was being created: do not pull them back.
           if (s.screen.at !== "new-thread") return;
@@ -252,7 +264,8 @@ export const useStore = create<UiStore>((set, get) => ({
         // The user asked for this page from outside it. When VS Code had to build it for that, it
         // gives it no focus: it tried before there was anything to give it to.
         window.focus();
-        s.go({ at: msg.view });
+        if (msg.view !== "settings") s.go({ at: msg.view });
+        else if (s.screen.at !== "settings") s.go({ at: "settings", from: s.screen });
         return;
     }
   },
@@ -274,10 +287,11 @@ function spoken(live: Live, more: { itemId: string; text: string }): Live {
 }
 
 /** A sent message showed up in its log, so it leaves its box. Anything typed after it stays. */
-function delivered(s: UiStore, box: string): Partial<UiStore> {
-  const sent = s.sending[box];
-  if (sent === undefined) return {};
+function delivered(s: UiStore, box: string, text: string): Partial<UiStore> {
   const draft = (s.drafts[box] ?? "").trimStart();
+  // The page may have been opened again since it was sent, and know only what is in the box.
+  const sent = s.sending[box] ?? (draft.trimEnd() === text ? text : undefined);
+  if (sent === undefined) return {};
   const rest = draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft;
   return { sending: without(s.sending, box), drafts: rest ? { ...s.drafts, [box]: rest } : without(s.drafts, box) };
 }

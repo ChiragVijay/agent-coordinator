@@ -57,7 +57,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
   return (
     <div className="screen">
       <PageHead
-        back="Back to the thread"
+        back="Back to the task"
         onBack={toThread}
         mark={markOf(now, thread)}
         title={thread.name}
@@ -83,7 +83,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
               {thread.status === "archived" && (
                 <div className="row">
                   <button type="button" className="btn btn-secondary" onClick={() => go({ at: screen.from ?? "threads" })}>
-                    {screen.from === "chat" ? "Back to the chat" : "Back to threads"}
+                    {screen.from === "chat" ? "Back to Home" : "Back to tasks"}
                   </button>
                 </div>
               )}
@@ -188,12 +188,12 @@ const FileSection = memo(function FileSection({ threadId, file: f, startOpen }: 
  */
 function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => void }) {
   const pre = useStore((s) => s.preflight[t.id]);
-  const settings = useStore((s) => s.app?.worktreeSettings);
+  const removes = useStore((s) => s.app?.settings.removeAfterMerge ?? true);
   const typed = useStore((s) => s.drafts[mergeBox(t.id)]);
   const setDraft = useStore((s) => s.setDraft);
   const startMerge = useStore((s) => s.startMerge);
   const [separate, setSeparate] = useState(false);
-  const [tidy, setTidy] = useState(settings?.cleanup !== "never");
+  const [tidy, setTidy] = useState(removes);
   // Until the host reports an error; however else it ends, this sheet is gone.
   const [asked, merge] = usePending();
   const merging = useStore((s) => s.app?.merging.includes(t.id) ?? false) || asked;
@@ -214,7 +214,6 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
     return () => window.removeEventListener("keydown", stay);
   }, [merging]);
 
-  const deletesBranch = settings?.deleteMergedBranches ?? true;
   const message = typed ?? pre?.message ?? "";
   const failed = pre?.checks.filter((c) => !c.ok) ?? [];
   const conflict = isConflict(failed);
@@ -229,9 +228,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
       id: t.id,
       strategy: separate ? "merge" : "squash",
       message: message.trim(),
-      removeWorktree: tidy,
-      deleteBranch: tidy && deletesBranch,
-      archive: tidy,
+      tidy,
     });
   };
 
@@ -291,7 +288,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
                   <span className="grow">
                     Clean up after merge
                     <span className="muted small block">
-                      {deletesBranch ? "Removes the thread's copy and branch, and archives the thread." : "Removes the thread's copy and archives the thread. The branch stays."}
+                      Removes the task's copy and branch, and archives the task.
                     </span>
                   </span>
                 </label>
@@ -303,7 +300,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
                   <label className="check">
                     <input type="checkbox" checked={separate} onChange={(e) => setSeparate(e.target.checked)} />
                     <span className="grow">
-                      Keep the thread's own commits
+                      Keep the task's own commits
                       <span className="muted small block">Adds a merge commit instead of one combined commit.</span>
                     </span>
                   </label>
@@ -339,7 +336,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
 const isConflict = (checks: readonly MergeCheck[]) => checks.length === 1 && !!checks[0]?.label.startsWith("No conflicts");
 
 const ConflictHelp = ({ thread: t }: { thread: Thread }) => (
-  <p>Codex can bring {t.baseBranch} into this thread and sort the conflicts out.</p>
+  <p>Codex can bring {t.baseBranch} into this task and sort the conflicts out.</p>
 );
 
 /** The most output that goes into a message. */
@@ -399,7 +396,7 @@ function Merged({ thread: t, children }: { thread: Thread; children: ReactNode }
   const card = useOutcome();
   if (!t.merged) return null;
   const tidied = result?.ok
-    ? [result.worktreeRemoved && "removed its copy", result.branchDeleted && "deleted the branch", result.archived && "archived the thread"].filter((x) => x !== false)
+    ? [result.worktreeRemoved && "removed its copy", result.branchDeleted && "deleted the branch", result.archived && "archived the task"].filter((x) => x !== false)
     : [];
   return (
     <div className="pad">

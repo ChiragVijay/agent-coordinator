@@ -4,20 +4,22 @@
  * every message and plays whole turns, but nothing leaves the page. Never in the production bundle.
  *
  * URL parameters (combine freely):
- *   view=chat|threads|memory|new-thread|cleanup   the screen to open
+ *   view=chat|threads|memory|new-thread|settings|cleanup   the screen to open (chat is Home, threads are tasks)
  *   thread=<id>                     a thread: worktree-manager (waits for an approval),
  *                                   event-log-store (working), memory-page-ui (ready to review),
- *                                   routing-evals (idle), crash-on-start (stopped by an error),
+ *                                   routing-evals (done), crash-on-start (stopped by an error),
+ *                                   store-docs (queued behind memory-page-ui), diff-libraries (reading),
+ *                                   unsafe-writes (read-only, done),
  *                                   mcp-spike (merged), old-sketch (archived, worktree kept),
  *                                   long (3,000 events; only with threads=long)
  *   approval=edit|network|tool      what worktree-manager waits for, instead of a command
  *   review=1                        with thread=: its changes instead of its conversation
- *   chat=empty|busy|elsewhere|failed|stopped|refused|long|many   (many: five suggestions; refused: every ask ends in an error)
+ *   chat=empty|busy|elsewhere|failed|stopped|refused|long|many|news   (news: a task finished; many: five suggestions; refused: every ask ends in an error)
  *   codex=missing|signed-out|broken|scanning     "Check again" fixes it
  *   repo=none|closed|empty          a folder without git, no folder, or no commit yet; the page's button fixes it
  *   threads=none|many|elsewhere|long
- *   create=refused                  Start thread ends in an error
- *   limit=1                         at the worktree limit
+ *   start=ask                       the coordinator asks before it starts tasks
+ *   create=refused                  Start ends in an error
  *   merge=blocked|conflict          checks that fail
  *   merge=fails|refused             a merge that stops at a conflict, or that a commit hook refuses
  *   merge=failed                    a hook has refused memory-page-ui already
@@ -29,12 +31,15 @@
  */
 import {
   type AppState,
+  DEFAULT_SETTINGS,
   applyEvent,
   type ApprovalDecision,
   type ChatEvent,
   type CleanupCandidate,
   diffStats,
+  hasCopy,
   type HostMessage,
+  type MemoryChange,
   type MergeCheck,
   type MergeFailure,
   nameFromTask,
@@ -42,6 +47,7 @@ import {
   replay,
   slugify,
   splitReply,
+  type Place,
   type Suggestion,
   type Thread,
   type ThreadDiff,
@@ -66,8 +72,6 @@ export function installDevHost(search = location.search): void {
   const logs = sampleThreads(is);
   const diffs = new Map<string, ThreadDiff>(DIFFS.map(([id, text]) => [id, { base: "4f1c2aa", files: parseUnifiedDiff(text) }]));
   const chat = sampleChat(is);
-  /** The chat before this one, once "New chat" has set it aside. */
-  let aside: ChatEvent[] = [];
   const state = sampleState(is, logs, diffs);
   /** Bumped to stop a turn that is being played. */
   const runs = new Map<string, number>();
@@ -126,12 +130,12 @@ export function installDevHost(search = location.search): void {
   const active = (threadId: string, text: string | null) => post({ type: "activity", threadId, text });
 
   /** Plays a thread's turn up to its approval; `finish` plays the rest. */
-  const work = async (id: string, text: string) => {
+  const work = async (id: string, text: string, by: "user" | "coordinator" = "user") => {
     const run = (runs.get(id) ?? 0) + 1;
     runs.set(id, run);
     const alive = () => runs.get(id) === run;
     const turnId = `turn-${run}`;
-    record(id, { type: "user-message", payload: { text } });
+    record(id, { type: "user-message", payload: { text, by } });
     if (!thread(id).agentSessionId) {
       active(id, "Starting Codex");
       await wait(600);
@@ -173,13 +177,37 @@ export function installDevHost(search = location.search): void {
       { type: "usage", payload: { turnId: "turn", usage: USAGE } },
       { type: "turn-complete", payload: { turnId: "turn", status: "completed", error: null } },
     );
+    const { askedBy, name } = thread(id);
+    if (askedBy === "coordinator") await report(id, name);
   };
-  const create = (name: string) => {
+  /** The coordinator hears that a task it gave out is done, and says so. */
+  const report = async (id: string, name: string) => {
+    const run = ++answers;
+    state.chat = { running: true, elsewhere: false };
+    say({ type: "threads-finished", payload: { threads: [{ id, name, status: "completed" }] } });
+    push();
+    await wait(900);
+    if (run !== answers) return;
+    const itemId = `a${++items}`;
+    if (!(await stream(REPORT, () => run === answers, (t) => reply(itemId, t)))) return;
+    now.text = "";
+    say({ type: "agent-message", payload: { itemId, text: REPORT, suggestions: [], memory: [remember("Decisions", "- Every write to disk is atomic")] } });
+    end("completed");
+  };
+  /** Adds a line to a memory section, as the coordinator does by itself. */
+  const remember = (heading: string, line: string): MemoryChange => {
+    const s = section(heading);
+    const before = s?.body ?? "";
+    const after = [before, line].filter(Boolean).join("\n");
+    if (s) Object.assign(s, { body: after, updatedAt: min(0) });
+    return { heading, applied: true, undo: { id: `u${++items}`, before, after, by: s?.updatedBy ?? "coordinator" } };
+  };
+  const create = (name: string, place: Place = "auto") => {
     let id = slugify(name);
     for (let n = 2; logs.has(id); n++) id = `${slugify(name)}-${n}`;
-    logs.set(id, [created(id, name, 0)]);
+    logs.set(id, [created(id, name, 0, place)]);
     state.threads = [replay(logs.get(id)!)!, ...state.threads];
-    if (state.worktreeUsage) state.worktreeUsage.count++;
+    if (state.worktreeUsage && hasCopy({ place })) state.worktreeUsage.count++;
     active(id, "Starting Codex");
     push();
     return id;
@@ -189,7 +217,7 @@ export function installDevHost(search = location.search): void {
   const answer = async (text: string) => {
     const run = ++answers;
     const alive = () => run === answers;
-    state.chat = { running: true, elsewhere: false, previous: false };
+    state.chat = { running: true, elsewhere: false };
     say({ type: "user-message", payload: { text } });
     push();
     doing("Reading the project memory");
@@ -201,33 +229,34 @@ export function installDevHost(search = location.search): void {
     if (/\bfail\b/i.test(text)) return end("failed", "Codex reached its usage limit. It resets at 14:00.");
     doing(null);
     const itemId = `a${++items}`;
-    const suggestion: Suggestion = { type: "start-thread", id: `s${items}`, name: "Restart test", task: "Add a test that kills the event log halfway through an append, opens it again, and checks that every whole line is still there and the torn one is skipped." };
-    const raw = `${ANSWER}\n\n\`\`\`coordinator\n${JSON.stringify({ suggestions: [suggestion], memory: [{ heading: "Open questions" }] }, null, 2)}\n\`\`\`\n`;
+    const suggestion: Suggestion = { type: "start-thread", place: "auto", after: null, id: `s${items}`, name: "Restart test", task: "Add a test that kills the event log halfway through an append, opens it again, and checks that every whole line is still there and the torn one is skipped." };
+    const raw = `${ANSWER}\n\n\`\`\`coordinator\n${JSON.stringify({ do: [{ type: "start-task", name: suggestion.name, task: suggestion.task }], memory: [{ heading: "Open questions" }] }, null, 2)}\n\`\`\`\n`;
     if (!(await stream(raw, alive, (t) => reply(itemId, t)))) return;
     now.text = "";
-    say({ type: "agent-message", payload: { itemId, text: splitReply(raw).text, suggestions: [suggestion], memory: [{ heading: "Open questions", applied: true }] } });
+    say({ type: "agent-message", payload: { itemId, text: splitReply(raw).text, suggestions: [suggestion], memory: [remember("Open questions", "- Does anything else write to disk in two steps?")] } });
+    if (state.settings.startTasks && state.repo.ok && !state.repo.empty) await take(suggestion.id, true, "coordinator");
     say({ type: "usage", payload: { usage: USAGE } });
     end("completed");
   };
   const end = (status: "completed" | "interrupted" | "failed", error: string | null = null) => {
     answers++;
     now.text = "";
-    state.chat = { running: false, elsewhere: false, previous: false };
+    state.chat = { running: false, elsewhere: false };
     doing(null);
     say({ type: "turn-complete", payload: { status, error } });
     push();
   };
-  const take = async (id: string, taken: boolean) => {
+  const take = async (id: string, taken: boolean, by: "user" | "coordinator" = "user") => {
     const s = chat.flatMap((e) => (e.type === "agent-message" ? e.payload.suggestions : [])).find((x) => x.id === id);
     if (!s) return fail("That suggestion is no longer there.");
     let threadId: string | null = null;
     if (taken) {
-      await wait(500);
+      if (by === "user") await wait(500);
       if (is("create", "refused")) return fail(REFUSED);
-      threadId = s.type === "start-thread" ? create(s.name) : s.threadId;
+      threadId = s.type === "start-thread" ? create(s.name, s.place) : s.threadId;
     }
-    say({ type: "suggestion-done", payload: { suggestionId: id, outcome: taken ? "taken" : "dismissed", threadId } });
-    if (threadId) void work(threadId, s.type === "start-thread" ? s.task : s.text);
+    say({ type: "suggestion-done", payload: { suggestionId: id, outcome: taken ? "taken" : "dismissed", threadId, by } });
+    if (threadId) void work(threadId, s.type === "start-thread" ? s.task : s.text, "coordinator");
   };
 
   const section = (heading: string) => state.memory.sections.find((s) => s.heading === heading);
@@ -265,12 +294,12 @@ export function installDevHost(search = location.search): void {
         return events ? post({ type: "events", threadId: msg.id, events, skipped: 0 }) : fail(`There is no thread ${msg.id}.`);
       }
       case "createThread": {
-        const name = msg.name ?? nameFromTask(msg.task ?? "New thread");
-        post({ type: "busy", busy: true, label: "Creating the thread…" });
+        const name = msg.name ?? nameFromTask(msg.task ?? "New task");
+        post({ type: "busy", busy: true, label: "Creating the task…" });
         await wait(700);
         if (is("create", "refused")) fail(REFUSED);
         else {
-          const id = create(name);
+          const id = create(name, msg.place);
           if (msg.model) record(id, { type: "model-changed", payload: { model: msg.model } });
           post({ type: "openThread", id });
           if (msg.task) void work(id, msg.task);
@@ -279,8 +308,26 @@ export function installDevHost(search = location.search): void {
       }
       case "setThreadModel":
         return record(msg.id, { type: "model-changed", payload: { model: msg.model } });
-      case "setCoordinatorModel":
-        state.models.coordinator = msg.model;
+      case "startThread":
+        return work(msg.id, thread(msg.id).queued?.text ?? "", thread(msg.id).queued?.by);
+      case "saveSettings":
+        state.settings = { ...state.settings, ...(msg.settings as Partial<AppState["settings"]>) };
+        return push();
+      case "restartCoordinator":
+        await wait(300);
+        answers++;
+        state.chat = { running: false, elsewhere: false };
+        say({ type: "restarted", payload: {} });
+        return push();
+      case "undoMemory": {
+        const change = chat.flatMap((e) => (e.type === "agent-message" ? e.payload.memory : [])).find((c) => c.undo?.id === msg.id);
+        const s = change && section(change.heading);
+        if (change?.undo && s) Object.assign(s, { body: change.undo.before ?? "", updatedBy: change.undo.by });
+        say({ type: "memory-undone", payload: { changeId: msg.id } });
+        return push();
+      }
+      case "switchStorage":
+        if (state.project) state.project.storageMode = state.project.storageMode === "repo" ? "extension" : "repo";
         return push();
       case "renameThread":
         return record(msg.id, { type: "thread-renamed", payload: { name: msg.name } });
@@ -289,7 +336,7 @@ export function installDevHost(search = location.search): void {
         const t = thread(msg.id);
         if (t.status !== "idle" && t.status !== "archived") return fail(`${t.name} is working. Stop its turn before archiving it.`);
         const discarded = msg.type === "discardThread";
-        if (discarded && !t.worktreePath && !t.branch) return fail("There is nothing left to discard: this thread's copy and branch are gone already.");
+        if (discarded && !t.worktreePath && !t.branch) return fail("There is nothing left to discard: this task's copy and branch are gone already.");
         if (discarded) diffs.delete(msg.id);
         countDiff(msg.id);
         return record(
@@ -340,12 +387,14 @@ export function installDevHost(search = location.search): void {
         }
         const files = state.stats[msg.id]?.files ?? 0;
         const events: NewEvent[] = [{ type: "merged", payload: { commit: "9c3f1d2e77", into: "main", strategy: msg.strategy, files, tip: "77aa01b" } }];
-        if (msg.removeWorktree) events.push({ type: "worktree-removed", payload: { branchDeleted: msg.deleteBranch, discarded: false, reason: "merged" } });
-        if (msg.archive) events.push({ type: "status-changed", payload: { status: "archived" } });
-        if (msg.deleteBranch) diffs.delete(msg.id);
+        const { tidy } = msg;
+        if (tidy) {
+          events.push({ type: "worktree-removed", payload: { branchDeleted: true, discarded: false, reason: "merged" } }, { type: "status-changed", payload: { status: "archived" } });
+          diffs.delete(msg.id);
+        }
         countDiff(msg.id);
         record(msg.id, ...events);
-        const result = { ok: true as const, commit: "9c3f1d2e77", strategy: msg.strategy, into: "main", worktreeRemoved: msg.removeWorktree, branchDeleted: msg.deleteBranch, archived: msg.archive };
+        const result = { ok: true as const, commit: "9c3f1d2e77", strategy: msg.strategy, into: "main", worktreeRemoved: tidy, branchDeleted: tidy, archived: tidy };
         return post({ type: "mergeResult", threadId: msg.id, result });
       }
       case "listCleanup":
@@ -386,7 +435,7 @@ export function installDevHost(search = location.search): void {
       case "loadChat":
         post({ type: "chat", events: chat });
         if (is("chat", "busy") && !chat.length) {
-          state.chat = { running: true, elsewhere: false, previous: false };
+          state.chat = { running: true, elsewhere: false };
           say({ type: "user-message", payload: { text: "What should I pick up next?" } });
           reply("a0", ANSWER.slice(0, 180));
           doing("Reading packages/core/src/node/store.ts");
@@ -398,21 +447,10 @@ export function installDevHost(search = location.search): void {
         return;
       case "askCoordinator":
         if (is("chat", "refused")) return fail("The coordinator was stopped while it was starting.");
+        while (state.chat.running) await wait(100);
         return answer(msg.text);
       case "stopCoordinator":
         return end("interrupted");
-      case "newChat":
-        aside = chat.splice(0);
-        state.chat = { running: false, elsewhere: false, previous: true };
-        doing(null);
-        post({ type: "chat", events: [] });
-        return push();
-      case "previousChat":
-        if (!aside.length || chat.length) return fail("There is no earlier chat to go back to.");
-        chat.push(...aside.splice(0));
-        state.chat = { running: false, elsewhere: false, previous: false };
-        post({ type: "chat", events: chat });
-        return push();
       case "takeSuggestion":
         return take(msg.id, true);
       case "dismissSuggestion":
@@ -426,10 +464,8 @@ export function installDevHost(search = location.search): void {
       case "openDiffFile":
       case "openDiff":
       case "openMemoryFile":
-      case "openWorktreeSettings":
-      case "openModelSettings":
+      case "chooseWorktreeFolder":
       case "openLogs":
-      case "switchStorage":
         console.info("Dev preview: VS Code would answer", msg);
         return;
       default:
@@ -440,7 +476,7 @@ export function installDevHost(search = location.search): void {
 
 const EMPTY: Record<string, string> = { threads: "none", chat: "empty", memory: "empty" };
 const WORKTREES = "/home/dev/code/agent-coordinator.worktrees";
-const REFUSED = "This repository has no commits yet. Make a first commit, then start a thread.";
+const REFUSED = "This repository has no commits yet. Make a first commit, then start a task.";
 
 function startScreen(params: URLSearchParams): Screen | null {
   const id = params.get("thread");
@@ -466,10 +502,11 @@ const CODEX: AppState["agents"][number] = {
   message: null,
   models: {
     models: [
-      { id: "gpt-6.3-astra", name: "GPT-6.3-Astra", description: "Our most capable and intuitive model.", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "low" },
+      { id: "gpt-6.3-astra", name: "GPT-6.3-Astra", description: "Our most capable and intuitive model.", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], defaultEffort: "low" },
       { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "low" },
-      ...["GPT-6.2-Astra", "GPT-6.1-Terra", "GPT-6.1-Sol", "GPT-6-Astra", "GPT-6-Sol"].map((name) => ({ id: name.toLowerCase(), name, description: "", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "low" })),
+      ...["GPT-6.2-Astra", "GPT-6.1-Terra", "GPT-6.1-Sol", "GPT-6-Astra", "GPT-6-Sol"].map((name) => ({ id: name.toLowerCase(), name, description: "", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "low" })),
       { id: "gpt-6-luna", name: "GPT-6-Luna", description: "Fast and affordable model for easier tasks.", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+      ...["GPT-5.6-Sol", "GPT-5.6-Terra", "GPT-5.6-Luna", "GPT-5.5"].map((name) => ({ id: name.toLowerCase(), name, description: "", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" })),
     ],
     default: { model: "gpt-6.3-astra", effort: null },
   },
@@ -478,7 +515,7 @@ const CODEX: AppState["agents"][number] = {
 const CONFLICT: MergeFailure = { ok: false, message: "Merge stopped: 1 conflict with main.", output: null, conflicts: ["packages/core/src/node/store.ts"] };
 const HOOK_REFUSED: MergeFailure = {
   ok: false,
-  message: "The thread's changes could not be committed.",
+  message: "The task's changes could not be committed.",
   output: [
     "[STARTED] Running tasks for staged files...",
     "[FAILED] eslint --max-warnings 0 [FAILED]",
@@ -505,7 +542,7 @@ function agents(is: Is): AppState["agents"] {
 function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string, ThreadDiff>): AppState {
   const threads = [...logs.values()].map((l) => replay(l)!);
   const repo = !is("repo", "none") && !is("repo", "closed");
-  const count = is("limit", "1") ? 8 : threads.filter((t) => t.worktreePath).length;
+  const count = threads.filter((t) => t.worktreePath).length;
   const perThread = Object.fromEntries(threads.filter((t) => t.worktreePath).map((t, i) => [t.id, 460_000_000 + i * 11_000_000]));
   const empty = is("memory", "empty");
   return {
@@ -523,19 +560,18 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
           ok: false,
           ...(is("repo", "closed")
             ? { reason: "Agent Coordinator works in a folder on this computer.", fix: "open-folder" as const }
-            : { reason: "This folder needs git before you can chat or start threads.", fix: "init-repository" as const }),
+            : { reason: "This folder needs git before you can start tasks.", fix: "init-repository" as const }),
         },
     threads,
     agents: agents(is),
     agentsScannedAt: is("codex", "scanning") ? null : min(3),
     stats: Object.fromEntries(threads.flatMap((t) => (diffs.has(t.id) ? [[t.id, diffStats(diffs.get(t.id)!.files)]] : []))),
     worktreeUsage: repo
-      ? { count, bytes: Object.values(perThread).reduce((a, b) => a + b, 0), perThread, maxCount: 8, maxBytes: 5 * 1024 ** 3, measuredAt: min(5) }
+      ? { count, bytes: Object.values(perThread).reduce((a, b) => a + b, 0), perThread, measuredAt: min(5) }
       : null,
-    models: { coordinator: { model: null, effort: "high" }, threads: { model: null, effort: null } },
-    worktreeSettings: { cleanup: "onMerge", idleDays: 7, deleteMergedBranches: true },
+    settings: { ...DEFAULT_SETTINGS, coordinatorModel: { model: null, effort: "high" }, startTasks: !is("start", "ask") },
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
-    chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere"), previous: false },
+    chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere") },
     merging: is("merge", "running") ? ["memory-page-ui"] : [],
     mergeFailed: is("merge", "failed") ? { "memory-page-ui": HOOK_REFUSED } : {},
     memory: {
@@ -562,15 +598,19 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
   };
 }
 
-function created(id: string, name: string, ago: number): ThreadEvent {
+function created(id: string, name: string, ago: number, place: Place = "worktree"): ThreadEvent {
   const ts = min(ago);
   const payload: Thread = {
     id,
     name,
     agent: "codex",
     status: "idle",
-    worktreePath: `${WORKTREES}/${id}`,
-    branch: `ac/${id}`,
+    place,
+    queued: null,
+    askedBy: "user",
+    said: null,
+    worktreePath: hasCopy({ place }) ? `${WORKTREES}/${id}` : null,
+    branch: hasCopy({ place }) ? `ac/${id}` : null,
     baseBranch: "main",
     agentSessionId: null,
     keptReason: null,
@@ -592,7 +632,7 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
   const add = (id: string, name: string, ago: number, ...events: [number, NewEvent][]) =>
     logs.set(id, [created(id, name, ago), ...events.map(([m, e]) => ({ v: 1, ts: min(m), threadId: id, ...e }) as ThreadEvent)]);
   const session = (resumed = false): NewEvent => ({ type: "session-started", payload: { sessionId: "019a", resumed } });
-  const asked = (text: string): NewEvent => ({ type: "user-message", payload: { text } });
+  const asked = (text: string, by: "user" | "coordinator" = "user"): NewEvent => ({ type: "user-message", payload: { text, by } });
   const started: NewEvent = { type: "turn-started", payload: { turnId: "t" } };
   const ended = (status: "completed" | "interrupted" | "failed" = "completed", error: string | null = null): NewEvent => ({ type: "turn-complete", payload: { turnId: "t", status, error } });
   const said = (text: string): NewEvent => ({ type: "agent-message", payload: { itemId: text.slice(0, 12), text } });
@@ -626,6 +666,24 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
   add("event-log-store", "Event log store", 90, [3, asked("Make appends survive a crash halfway through a line.")], [3, session()], [3, started], [2, edited("packages/core/src/node/store.ts", 6, 2)], [2, used]);
   add("memory-page-ui", "Memory page UI", 200, ...turn(20));
   add("routing-evals", "Routing evals", 12_960);
+  const readOnly = (id: string, name: string, ago: number, ...events: [number, NewEvent][]) => {
+    add(id, name, ago, ...events);
+    logs.get(id)![0] = created(id, name, ago, "read-only");
+  };
+  readOnly("diff-libraries", "Compare diff libraries", 4, [4, asked("Which diff library fits us best? Look at size, theming and wrapping.", "coordinator")], [4, session()], [4, started]);
+  readOnly(
+    "unsafe-writes",
+    "Find other unsafe writes",
+    40,
+    [40, asked("Does anything else write to disk without a temporary file?", "coordinator")],
+    [40, session()],
+    [40, started],
+    [36, said("Two more places write the same way: `lease.ts` and `projects.ts`.")],
+    [36, ended()],
+  );
+  add("store-docs", "Docs for the store", 2, [2, { type: "queued", payload: { text: "Write docs for the store: what it keeps, where, and how it survives a crash.", by: "coordinator", after: "memory-page-ui" } }]);
+  const docs = logs.get("store-docs")![0]!;
+  if (docs.type === "thread-created") Object.assign(docs.payload, { place: "auto", worktreePath: null, branch: null });
   add(
     "crash-on-start",
     "Crash on start when the log folder is missing",
@@ -670,7 +728,9 @@ const APPROVALS: [string, { kind: "command" | "file-change" | "other"; title: st
   ["tool", { kind: "other", title: 'Use github · create_issue with {"title":"Torn last line","labels":["bug"]}', reason: "Opens an issue on GitHub." }],
 ];
 
-const ANSWER = `Three threads need you, and **Event log store** is still working:
+const REPORT = "The tests pass, and the change is ready for you to review.";
+
+const ANSWER = `Three tasks need you, and **Event log store** is still working:
 
 - **Worktree manager** wants to run the core tests.
 - **Crash on start** stopped with an error.
@@ -690,16 +750,17 @@ function sampleChat(is: Is): ChatEvent[] {
     at(m, { type: "agent-message", payload: { itemId: `old${n}`, text: ANSWER, suggestions: [], memory: [] } }),
     at(m, { type: "turn-complete", payload: { status: "completed", error: null } }),
   ];
+  if (is("chat", "news")) return news(at);
   const long = is("chat", "long") ? Array.from({ length: 30 }, (_, i) => exchange(400 - i * 10, i + 1)).flat() : [];
   const suggestions: Suggestion[] = is("chat", "many")
     ? ["Restart test", "Lease between two windows", "Say why a merge stopped", "Docs for the store", "Remove the old migration that nothing has needed since the first preview"].map(
-        (name, i) => ({ type: "start-thread", id: `s${i}`, name, task: `${name}: write it, cover it with a test and say in the summary what is still open. ${"Keep the change small. ".repeat(i * 3)}` }),
+        (name, i) => ({ type: "start-thread", place: "auto", after: null, id: `s${i}`, name, task: `${name}: write it, cover it with a test and say in the summary what is still open. ${"Keep the change small. ".repeat(i * 3)}` }),
       )
     : is("threads", "none")
-    ? [{ type: "start-thread", id: "s-new", name: "Restart test", task: "Add a test that opens the event log after a torn write." }]
+    ? [{ type: "start-thread", place: "auto", after: null, id: "s-new", name: "Restart test", task: "Add a test that opens the event log after a torn write." }]
     : [
-        { type: "start-thread", id: "s-log", name: "Event log store", task: "Make appends survive a crash halfway through a line." },
-        { type: "message-thread", id: "s-msg", threadId: "routing-evals", text: "Start with the ten most common asks and write the expected thread for each." },
+        { type: "start-thread", place: "auto", after: null, id: "s-log", name: "Event log store", task: "Make appends survive a crash halfway through a line." },
+        { type: "message-thread", id: "s-msg", threadId: "routing-evals", text: "Start with the ten most common asks and write the expected task for each." },
       ];
   return [
     ...long,
@@ -711,22 +772,51 @@ function sampleChat(is: Is): ChatEvent[] {
         text: ANSWER,
         suggestions,
         memory: [
-          { heading: "Open questions", applied: true },
-          { heading: "Decisions", applied: false },
+          { heading: "Open questions", applied: true, undo: { id: "u-old", before: "- MIT or Apache-2.0?", after: "- MIT or Apache-2.0?\n- May the coordinator start turns itself?", by: "coordinator" } },
+          { heading: "Decisions", applied: false, undo: null },
         ],
       },
     }),
     at(7, { type: "usage", payload: { usage: is("usage", "high") ? { ...USAGE, contextTokens: 215_000 } : USAGE } }),
-    ...(is("threads", "none") ? [] : [at(7, { type: "suggestion-done", payload: { suggestionId: "s-log", outcome: "taken", threadId: "event-log-store" } })]),
+    ...(is("threads", "none") ? [] : [at(7, { type: "suggestion-done", payload: { suggestionId: "s-log", outcome: "taken", threadId: "event-log-store", by: "coordinator" } })]),
     at(7, { type: "turn-complete", payload: { status: "completed", error: null } }),
+  ];
+}
+
+/** The coordinator put tasks to work, and hears how they end. */
+function news(at: (m: number, e: NewChat) => ChatEvent): ChatEvent[] {
+  const task = (id: string, name: string, place: Place, after: string | null = null): Suggestion => ({ type: "start-thread", id: `s-${id}`, name, task: name, place, after });
+  const started = (m: number, id: string) => at(m, { type: "suggestion-done", payload: { suggestionId: `s-${id}`, outcome: "taken", threadId: id, by: "coordinator" } });
+  const said = (m: number, itemId: string, text: string, suggestions: Suggestion[] = [], memory: MemoryChange[] = []) => at(m, { type: "agent-message", payload: { itemId, text, suggestions, memory } });
+  const ended = (m: number) => at(m, { type: "turn-complete", payload: { status: "completed", error: null } });
+  return [
+    at(40, { type: "user-message", payload: { text: "Build the memory page, and check if anything writes to disk in an unsafe way. Then document the store." } }),
+    said(40, "n1", "I started two tasks. The second only reads the code, so it needs no copy. The docs start once you merge the page.", [
+      task("memory-page-ui", "Memory page UI", "auto"),
+      task("unsafe-writes", "Find other unsafe writes", "read-only"),
+      task("store-docs", "Docs for the store", "auto", "s-memory-page-ui"),
+    ]),
+    started(40, "memory-page-ui"),
+    started(40, "unsafe-writes"),
+    started(40, "store-docs"),
+    ended(40),
+    at(36, { type: "threads-finished", payload: { threads: [{ id: "unsafe-writes", name: "Find other unsafe writes", status: "completed" }] } }),
+    said(36, "n2", "Two more places write the same way: `lease.ts` and `projects.ts`. I asked **Event log store** to cover both.", [], [
+      { heading: "Decisions", applied: true, undo: { id: "u-news", before: "- One git worktree per thread", after: "- One git worktree per thread\n- Every write to disk is atomic", by: "user" } },
+    ]),
+    ended(36),
+    at(18, { type: "threads-finished", payload: { threads: [{ id: "memory-page-ui", name: "Memory page UI", status: "completed" }] } }),
+    said(18, "n3", "The page works and the tests pass. It is ready for you to review."),
+    at(18, { type: "usage", payload: { usage: USAGE } }),
+    ended(18),
   ];
 }
 
 function checks(is: Is): MergeCheck[] {
   const ok = (label: string): MergeCheck => ({ label, ok: true, detail: null });
   return [
-    ok("The thread is idle"),
-    ok("The thread's branch exists"),
+    ok("The task is idle"),
+    ok("The task's branch exists"),
     ok("main is checked out in the main folder"),
     is("merge", "blocked")
       ? { label: "main has no uncommitted changes", ok: false, detail: "2 files changed in the main folder. Commit or stash them first." }

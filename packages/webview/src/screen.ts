@@ -1,13 +1,18 @@
-/** The one screen the sidebar shows. A thread opened from the chat goes back to the chat. */
+/**
+ * The one screen the sidebar shows. "chat" is Home, and a thread is what the user knows as a task.
+ * A thread opened from Home goes back there, and Settings go back to where they were opened.
+ */
 export type Screen =
   | { at: "chat" | "threads" | "new-thread" | "cleanup" }
   | { at: "memory"; section?: string }
-  | { at: "thread" | "review"; id: string; from?: "chat" };
+  | { at: "thread" | "review"; id: string; from?: "chat" }
+  | { at: "settings"; from?: Screen };
 
 /** Where the Back button goes. */
 export function back(s: Screen): Screen {
   if (s.at === "review") return { ...s, at: "thread" };
   if (s.at === "thread") return { at: s.from ?? "threads" };
+  if (s.at === "settings") return s.from ?? { at: "chat" };
   return { at: "threads" };
 }
 
@@ -33,7 +38,7 @@ export function readSaved(raw: unknown): Saved {
 }
 
 function isScreen(raw: unknown): raw is Screen {
-  const s = (raw && typeof raw === "object" ? raw : {}) as { at?: unknown; id?: unknown };
+  const s = (raw && typeof raw === "object" ? raw : {}) as { at?: unknown; id?: unknown; from?: unknown };
   switch (s.at) {
     case "chat":
     case "threads":
@@ -44,6 +49,8 @@ function isScreen(raw: unknown): raw is Screen {
     case "thread":
     case "review":
       return typeof s.id === "string" && s.id !== "";
+    case "settings":
+      return s.from === undefined || isScreen(s.from);
     default:
       return false;
   }

@@ -1,4 +1,4 @@
-import type { Thread } from "@agent-coordinator/core";
+import { count, type Thread } from "@agent-coordinator/core";
 import type { Screen } from "../screen";
 import { useStore } from "../store";
 import { Ago } from "./Ago";
@@ -6,37 +6,42 @@ import { Ring } from "./Ring";
 import { markOf, standing, useNow, type Want, wants } from "./threads";
 
 /**
- * A thread as a link: its ring, its name and where it stands, kept live. The thread list, the
- * "needs you" strip and a suggestion that was taken all show threads this way.
+ * A thread as a link: its ring, its name and where it stands, kept live. The task list, the
+ * "needs you" strip and the cards on Home all show threads this way.
  */
 export function ThreadRow({
   thread: t,
   to,
-  name = t.name,
   want,
+  card = false,
 }: {
   thread: Thread;
   to: Screen;
-  name?: string;
   /** Says only what it wants from the user, in one line. */
   want?: Want;
+  /** On Home, where no heading says what state it is in. */
+  card?: boolean;
 }) {
   const go = useStore((s) => s.go);
   const now = useNow();
   const activity = useStore((s) => s.live[t.id]?.activity ?? null);
   const stats = now.app.stats[t.id];
+  const mark = markOf(now, t);
+  const ready = wants(now, t) === "Ready to review";
+  // In the list, the heading above it says that it is queued.
+  const state = want ?? (card ? (wants(now, t) ?? { queued: "Queued", done: "Done", archived: t.merged ? "Done" : "Archived" }[mark as string]) : mark === "queued" && "");
   return (
-    <button type="button" className="thread-row" title={name} onClick={() => go(to)}>
-      <Ring mark={markOf(now, t)} />
+    <button type="button" className="thread-row" title={t.name} onClick={() => go(to)}>
+      <Ring mark={mark} />
       <span className="grow">
         <span className="sub">
-          <span className="cut grow">{name}</span>
-          {want ? <span className="muted small">{want}</span> : <Ago ts={t.updatedAt} />}
+          <span className="cut grow">{t.name}</span>
+          {typeof state === "string" ? <span className="muted small">{state}</span> : <Ago ts={t.updatedAt} />}
         </span>
         {!want && (
           <span className="sub muted small">
-            <span className="cut grow">{standing(now, t, activity)}</span>
-            {stats && wants(now, t) === "Ready to review" && <DiffCount {...stats} />}
+            <span className="cut grow">{card && ready && stats ? count(stats.files, "file") : standing(now, t, activity)}</span>
+            {stats && ready && <DiffCount {...stats} />}
           </span>
         )}
       </span>

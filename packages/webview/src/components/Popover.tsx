@@ -1,7 +1,7 @@
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { useDismiss } from "./Menu";
 
-/** A small button in a message box, and what opens over the box when it is pressed. */
+/** A small button, and what opens over the page when it is pressed. */
 export function Popover({
   label,
   title = label,
@@ -14,21 +14,24 @@ export function Popover({
   title?: string | undefined;
   className: string;
   button: ReactNode;
-  children: (root: RefObject<HTMLElement | null>) => ReactNode;
+  /** `close` gives the keyboard back to the button. */
+  children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
   const control = useRef<HTMLButtonElement>(null);
-  useDismiss(open, root, (refocus) => {
+  const close = (refocus: boolean) => {
     setOpen(false);
     if (refocus) control.current?.focus();
-  });
+  };
+  useDismiss(open, root, close);
   return (
-    <span className="menu-root" ref={root}>
+    // Tab leads through it and on to the page, which closes it.
+    <span className="menu-root" ref={root} onBlur={(e) => e.relatedTarget && !root.current?.contains(e.relatedTarget) && setOpen(false)}>
       <button type="button" ref={control} className={className} aria-label={label} title={title} aria-expanded={open} onClick={() => setOpen(!open)}>
         {button}
       </button>
-      {open && children(root)}
+      {open && children(() => close(true))}
     </span>
   );
 }

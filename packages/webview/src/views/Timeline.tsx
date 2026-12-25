@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { agentLabel, count, type Thread, type ThreadEvent } from "@agent-coordinator/core";
+import { agentLabel, count, hasCopy, type Thread, type ThreadEvent } from "@agent-coordinator/core";
 import { Ago } from "../components/Ago";
 import { UserMessage } from "../components/Clamp";
 import { unwrapped } from "../components/command";
@@ -278,7 +278,7 @@ function ApprovalCard({
       </div>
       {input && <code className="well">{input}</code>}
       {reason && <p>{kind === "other" ? reason : `${agent} says: ${reason}`}</p>}
-      {command && !elsewhere && <p className="muted small">If you allow it, it can also reach the network and files outside this thread's copy.</p>}
+      {command && !elsewhere && <p className="muted small">If you allow it, it can also reach the network and files outside the task's folder.</p>}
       {!elsewhere && (
         <>
           {command && (
@@ -358,7 +358,7 @@ const ErrorCard = memo(function ErrorCard({
 });
 
 const EventRow = memo(function EventRow({ event: e, agent, fresh }: { event: ThreadEvent; agent: string; fresh: boolean }) {
-  if (e.type === "user-message") return <UserMessage text={e.payload.text} />;
+  if (e.type === "user-message") return <UserMessage text={e.payload.text} from={e.payload.by === "coordinator" ? "From the coordinator" : undefined} />;
   if (e.type === "agent-message") {
     return (
       <div className="reply">
@@ -379,10 +379,16 @@ const EventRow = memo(function EventRow({ event: e, agent, fresh }: { event: Thr
   return text ? <p className="event">{text}</p> : null;
 });
 
+const inCopyOf = (branch: string) => `Started from ${branch}, in its own copy of the repo.`;
+
 function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null {
   switch (e.type) {
     case "thread-created":
-      return `Started from ${e.payload.baseBranch}, in its own copy of the repo.`;
+      if (!hasCopy(e.payload)) return e.payload.place === "folder" ? "Works in your folder." : "Reads your folder, and cannot change it.";
+      // A task that had to wait gets its copy when it starts.
+      return e.payload.worktreePath ? inCopyOf(e.payload.baseBranch) : null;
+    case "worktree-created":
+      return inCopyOf(e.payload.baseBranch);
     case "thread-renamed":
       return `Renamed to “${e.payload.name}”.`;
     case "model-changed": // The menu under the message box shows it.
@@ -391,6 +397,7 @@ function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null 
       return { idle: "Restored.", archived: "Archived.", running: null, "awaiting-approval": null }[e.payload.status];
     case "worktree-removed": {
       if (e.payload.discarded) return `Discarded: its copy${e.payload.branchDeleted ? " and branch were" : " was"} deleted.`;
+      if (e.payload.reason === "unchanged") return "It changed nothing, so its copy was removed.";
       return e.payload.branchDeleted ? "Its copy and branch were removed." : "Its copy was removed. The branch is kept.";
     }
     case "worktree-kept":
