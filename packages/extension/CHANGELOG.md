@@ -16,6 +16,7 @@
 - A repository without a commit says that threads need one before you write a task.
 - Pause and Resume are gone; they only disabled the message box.
 - Review a thread's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
+- Reviews highlight code and the words that changed (drawn with [@pierre/diffs](https://diffs.com)). Click a file or a line to open it there in VS Code's diff editor, or open all changes in one editor. Files a thread edited open from its log too.
 - Each thread shows how full its conversation is.
 - Worktree usage in the thread list, a Clean Up Worktrees page, a warning past a number or size of worktrees, and an optional automatic cleanup after merge or idle days.
 - An "Agent Coordinator" output channel (**Agent Coordinator: Show Logs**).

@@ -12,11 +12,15 @@ export default defineConfig({
     outDir: "../extension/media/webview",
     emptyOutDir: true,
     cssCodeSplit: false,
+    // The licences of what is bundled, shipped next to it.
+    license: { fileName: "licenses.md" },
+    // The preload links would lack the nonce that the page's policy asks for.
+    modulePreload: false,
     rolldownOptions: {
       input: "src/main.tsx",
       output: {
         entryFileNames: "index.js",
-        chunkFileNames: "[name].js",
+        chunkFileNames: "chunks/[name].js",
         assetFileNames: "index[extname]",
       },
     },

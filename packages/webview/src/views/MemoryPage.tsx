@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { diffLines, duplicateHeadings, type MemoryProposal, type MemorySectionView } from "@agent-coordinator/core";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { duplicateHeadings, type MemoryProposal, type MemorySectionView } from "@agent-coordinator/core";
 import { Ago } from "../components/Ago";
-import { DiffLine } from "../components/DiffLine";
 import { enter } from "../components/focus";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
@@ -9,6 +8,8 @@ import { NoRepo } from "../components/notices";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { sectionBox, useStore } from "../store";
+
+const TextChanges = lazy(() => import("../components/Diff").then((m) => ({ default: m.TextChanges })));
 
 /**
  * The memory page reads like a doc. Sections are edited in place; a coordinator change to a
@@ -182,7 +183,6 @@ function Section({ section: s, duplicated, fresh }: { section: MemorySectionView
  */
 function Proposal({ proposal: p, current }: { proposal: MemoryProposal; current: string }) {
   const [answering, answer] = usePending();
-  const lines = diffLines(current, p.after).filter((l) => l.kind !== "same");
   const reply = (type: "acceptProposal" | "dismissProposal") => {
     answer();
     send({ type, id: p.id });
@@ -194,12 +194,9 @@ function Proposal({ proposal: p, current }: { proposal: MemoryProposal; current:
       </p>
       {p.reason && <p className="muted small">{p.reason}</p>}
       <div className="memory-diff">
-        {lines.map((l, i) => (
-          <DiffLine key={i} op={l.kind === "add" ? "+" : "-"}>
-            {/* Memory is text, not code: a list item looks like one. */}
-            {l.text.replace(/^(\s*)[-*+] /, "$1• ")}
-          </DiffLine>
-        ))}
+        <Suspense fallback={null}>
+          <TextChanges before={current} after={p.after} />
+        </Suspense>
       </div>
       <div className="row">
         <button type="button" className="btn btn-secondary" disabled={answering} onClick={() => reply("acceptProposal")}>

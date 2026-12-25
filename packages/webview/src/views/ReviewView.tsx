@@ -1,6 +1,5 @@
-import { memo, type ReactNode, useEffect, useRef, useState } from "react";
+import { lazy, memo, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { count, type DiffFile, diffStats, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
-import { DiffLine } from "../components/DiffLine";
 import { ErrorBar } from "../components/ErrorBar";
 import { FilePath } from "../components/FilePath";
 import { placeFocus } from "../components/focus";
@@ -14,6 +13,9 @@ import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, type Screen } from "../screen";
 import { mergeBox, threadBox, useStore } from "../store";
+
+/** Drawing code takes a large library, so it is loaded with the first diff. */
+const FileChanges = lazy(() => import("../components/Diff").then((m) => ({ default: m.FileChanges })));
 
 /** Files after this many changed lines start folded, so a large review opens fast. */
 const OPEN_LINES = 400;
@@ -66,7 +68,13 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
             </>
           )
         }
-      />
+      >
+        {files.length > 0 && (
+          <button type="button" className="icon-btn" aria-label="Open all changes in the editor" title="Open all changes in the editor" onClick={() => send({ type: "openDiff", id })}>
+            <Icon name="open" />
+          </button>
+        )}
+      </PageHead>
       <section className="scroll" aria-label="Changes">
         {/* The keyboard starts inside, where the arrow keys scroll. */}
         <div tabIndex={-1} data-autofocus="">
@@ -95,7 +103,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
             files.map((f) => {
               const open = lines < OPEN_LINES;
               lines += f.added + f.removed;
-              return <FileDiff key={f.path} threadId={id} file={f} startOpen={open} />;
+              return <FileSection key={f.path} threadId={id} file={f} startOpen={open} />;
             })
           )}
         </div>
@@ -140,26 +148,20 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" 
   );
 }
 
-const FileDiff = memo(function FileDiff({ threadId, file: f, startOpen }: { threadId: string; file: DiffFile; startOpen: boolean }) {
+const FileSection = memo(function FileSection({ threadId, file: f, startOpen }: { threadId: string; file: DiffFile; startOpen: boolean }) {
   const [open, setOpen] = useState(startOpen);
   const kind = { add: "new", delete: "deleted", rename: "renamed", update: null }[f.kind];
+  const show = (line?: number) => send({ type: "openDiffFile", id: threadId, path: f.path, ...(line && { line }) });
   return (
     <section className="file" aria-label={f.path}>
       <div className="file-head">
-        <button type="button" className="line-btn grow" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button type="button" className="icon-btn" aria-expanded={open} aria-label={`Changes in ${f.path}`} onClick={() => setOpen(!open)}>
           <Icon name="chevron" />
-          <FilePath path={f.path} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path} />
+        </button>
+        <button type="button" className="line-btn grow" aria-label={`Open ${f.path} in the diff editor`} onClick={() => show()}>
+          <FilePath path={f.path} title={`${f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}\nOpen in the diff editor`} />
           {kind && <span className="muted">{kind}</span>}
           <DiffCount added={f.added} removed={f.removed} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={`Open ${f.path} in the diff editor`}
-          title="Open in the diff editor"
-          onClick={() => send({ type: "openDiffFile", id: threadId, path: f.path })}
-        >
-          <Icon name="open" />
         </button>
       </div>
       {open &&
@@ -167,35 +169,17 @@ const FileDiff = memo(function FileDiff({ threadId, file: f, startOpen }: { thre
           <p className="hunk-head">Not a text file. Open it in the editor to compare.</p>
         ) : (
           <>
-            {f.hunks.map((h, i) => (
-              <div key={i}>
-                <div className="hunk-head">{place(h.header)}</div>
-                {h.lines.map((l, j) => (
-                  <DiffLine key={j} op={l.op}>
-                    <Code text={l.text} />
-                  </DiffLine>
-                ))}
-              </div>
-            ))}
+            {f.hunks.length > 0 && (
+              <Suspense fallback={<p className="hunk-head">Reading changes…</p>}>
+                <FileChanges file={f} onLine={show} />
+              </Suspense>
+            )}
             {f.truncated && <p className="hunk-head">Cut short here. Open it in the editor for the rest.</p>}
           </>
         ))}
     </section>
   );
 });
-
-/** A line of code. Where it wraps, the rest of it sits a little further in than its start. */
-function Code({ text }: { text: string }) {
-  const indent = Math.min(text.length - text.trimStart().length, 12) + 2;
-  return <code style={{ paddingLeft: `${indent}ch`, textIndent: `-${indent}ch` }}>{text}</code>;
-}
-
-/** Where a hunk starts, from git's `@@ -40,7 +40,19 @@ class Git {`: "Line 40, class Git {". */
-function place(header: string): string {
-  const at = /^@@ -(\d+)\S* \+(\d+)\S* @@ ?(.*)$/.exec(header);
-  // A deleted file has no new lines to count.
-  return at ? [`Line ${at[2] === "0" ? at[1] : at[2]}`, at[3]].filter(Boolean).join(", ") : header;
-}
 
 /**
  * The last step before a merge. A native modal dialog, so it takes the focus, keeps it, closes

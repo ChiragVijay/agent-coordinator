@@ -38,7 +38,7 @@ import {
 import { CodexAdapter } from "@agent-coordinator/adapter-codex";
 import { Attention } from "./attention";
 import { Coordinator } from "./coordinator";
-import { openFileDiff } from "./diffView";
+import { openAllDiffs, openFileDiff } from "./diffView";
 import type { Host } from "./host";
 import { LiveStream } from "./liveStream";
 import { OtherWindows, runningElsewhere } from "./otherWindows";
@@ -666,7 +666,9 @@ export class Controller implements vscode.Disposable {
       case "loadDiff":
         return this.postDiff(requireThreads(ws), msg.id);
       case "openDiffFile":
-        return this.openDiffFile(requireThreads(ws), msg.id, msg.path);
+        return this.openDiff(requireThreads(ws), msg.id, msg.path, msg.line);
+      case "openDiff":
+        return this.openDiff(requireThreads(ws), msg.id);
       case "mergePreflight":
         return this.postPreflight(requireThreads(ws), msg.id);
       case "mergeThread":
@@ -704,23 +706,26 @@ export class Controller implements vscode.Disposable {
     }
   }
 
-  private async openDiffFile(threads: ThreadService, id: string, file: string): Promise<void> {
+  /** Opens a thread's changes in the editor: one file, at a line if one was clicked, or all of them. */
+  private async openDiff(threads: ThreadService, id: string, file?: string, line?: number): Promise<void> {
     if (!this.git || !this.repo.ok) throw new Error("Threads need a git repository.");
+    const { root: repoRoot } = this.repo;
     const t = threads.get(id);
-    const diff = await threadDiff(this.git, this.repo.root, t);
-    const f = diff?.files.find((x) => x.path === file);
-    if (!diff || !f) throw new Error(`${file} is no longer part of this thread's changes.`);
-    const live = t.worktreePath && (await exists(t.worktreePath)) ? t.worktreePath : null;
-    await openFileDiff({
+    const diff = await threadDiff(this.git, repoRoot, t);
+    const worktree = t.worktreePath && (await exists(t.worktreePath)) ? t.worktreePath : null;
+    const changes = (diff?.files ?? []).map((f) => ({
       file: f.path,
       oldPath: f.oldPath,
       kind: f.kind,
-      base: diff.base,
-      worktree: live,
-      repoRoot: this.repo.root,
+      base: diff!.base,
+      worktree,
+      repoRoot,
       branch: t.branch,
-      threadName: t.name,
-    });
+    }));
+    if (!file) return openAllDiffs(changes, t.name);
+    const change = changes.find((c) => c.file === file);
+    if (!change) throw new Error(`${file} is not among this thread's changes any more.`);
+    await openFileDiff(change, t.name, line);
   }
 
   private async postPreflight(threads: ThreadService, id: string): Promise<void> {

@@ -62,6 +62,35 @@ describe("Agent Coordinator in VS Code", () => {
     assert.ok(existsSync(path.join(thread.worktreePath!, "README.md")), "the worktree should hold the repository's files");
   });
 
+  it("opens a thread's changes in the diff editor, one file at a line or all of them", async () => {
+    const ac = await api();
+    const thread = (await ac.snapshot()).threads.find((t) => t.name === "Try the new parser");
+    assert.ok(thread?.worktreePath);
+    const added = path.join(thread.worktreePath, "added.txt");
+    writeFileSync(added, "one\ntwo\nthree\n");
+    try {
+      const tab = async (label: RegExp) => {
+        for (let i = 0; i < 100; i++) {
+          const active = vscode.window.tabGroups.activeTabGroup.activeTab;
+          if (active && label.test(active.label)) return active;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return assert.fail(`no tab like ${label}: ${vscode.window.tabGroups.activeTabGroup.activeTab?.label}`);
+      };
+      await ac.receive({ type: "openDiffFile", id: thread.id, path: "added.txt", line: 2 });
+      const { input } = await tab(/^added\.txt/);
+      assert.ok(input instanceof vscode.TabInputTextDiff);
+      assertSamePath(input.modified.fsPath, added);
+      assert.equal(vscode.window.activeTextEditor?.selection.active.line, 1);
+
+      await ac.receive({ type: "openDiff", id: thread.id });
+      await tab(/^Changes in Try the new parser/);
+    } finally {
+      await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+      rmSync(added);
+    }
+  });
+
   it("still starts a thread past the worktree limit", async () => {
     const ac = await api();
     const config = vscode.workspace.getConfiguration("agentCoordinator");

@@ -891,35 +891,29 @@ summary {
   line-height: 18px;
 }
 
-.diff-line {
-  display: flex;
-  min-height: 1lh;
-  padding-right: 8px;
+/* Drawn by @pierre/diffs in a shadow root, which takes these. */
+.diff {
+  --diffs-font-family: var(--mono);
+  --diffs-font-size: 12px;
+  --diffs-line-height: 18px;
+  --diffs-bg-context-override: transparent;
+  --diffs-bg-context-gutter-override: transparent;
+  --diffs-bg-addition-override: var(--vscode-diffEditor-insertedLineBackground);
+  --diffs-bg-addition-number-override: var(--vscode-diffEditor-insertedLineBackground);
+  --diffs-bg-addition-emphasis-override: var(--vscode-diffEditor-insertedTextBackground);
+  --diffs-bg-deletion-override: var(--vscode-diffEditor-removedLineBackground);
+  --diffs-bg-deletion-number-override: var(--vscode-diffEditor-removedLineBackground);
+  --diffs-bg-deletion-emphasis-override: var(--vscode-diffEditor-removedTextBackground);
 }
 
-.file .diff-line {
-  font: 12px/18px var(--mono);
+/* The page's own background instead of the theme's. */
+.diff > diffs-container {
+  --diffs-bg: var(--bg);
+  background: transparent;
 }
 
-.diff-line code {
-  display: block;
-}
-
-.diff-line > :first-child {
-  flex-shrink: 0;
-  width: 24px;
-  text-align: center;
-  user-select: none;
-}
-
-.diff-add {
-  background: color-mix(in srgb, var(--vscode-diffEditor-insertedLineBackground) 70%, transparent);
-  box-shadow: inset 2px 0 var(--vscode-diffEditor-insertedTextBorder, transparent);
-}
-
-.diff-del {
-  background: color-mix(in srgb, var(--vscode-diffEditor-removedLineBackground) 70%, transparent);
-  box-shadow: inset 2px 0 var(--vscode-diffEditor-removedTextBorder, transparent);
+.file-head .icon-btn:not(:hover) {
+  background: none;
 }
 
 .memory {

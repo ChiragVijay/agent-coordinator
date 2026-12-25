@@ -186,7 +186,10 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("openLogs") }),
   z.object({ type: z.literal("rescanAgents") }),
   z.object({ type: z.literal("loadDiff"), id }),
-  z.object({ type: z.literal("openDiffFile"), id, path: z.string().min(1) }),
+  /** Opens a file's changes in VS Code's diff editor, at a line of the file as it is now. */
+  z.object({ type: z.literal("openDiffFile"), id, path: z.string().min(1), line: z.number().int().positive().optional() }),
+  /** Opens all of a thread's changes in one editor. */
+  z.object({ type: z.literal("openDiff"), id }),
   z.object({ type: z.literal("mergePreflight"), id }),
   z.object({
     type: z.literal("mergeThread"),

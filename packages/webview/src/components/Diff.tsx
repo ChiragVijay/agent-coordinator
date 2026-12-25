@@ -1,0 +1,96 @@
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { FileDiff, type FileDiffMetadata, type FileDiffOptions, parseDiffFromFile, processFile } from "@pierre/diffs";
+import type { DiffFile } from "@agent-coordinator/core";
+import { lineAfter, patchOf } from "./patch";
+
+/** Shiki's own copies of VS Code's default themes, and GitHub's for high contrast. */
+function themeNow(): string {
+  const { classList } = document.body;
+  if (classList.contains("vscode-high-contrast-light")) return "github-light-high-contrast";
+  if (classList.contains("vscode-high-contrast")) return "github-dark-high-contrast";
+  return classList.contains("vscode-light") ? "light-plus" : "dark-plus";
+}
+
+/** VS Code changes the page's classes when the user picks another theme. */
+function onThemeChange(changed: () => void): () => void {
+  const observer = new MutationObserver(changed);
+  observer.observe(document.body, { attributeFilter: ["class"] });
+  return () => observer.disconnect();
+}
+
+const LOOK: FileDiffOptions<undefined, undefined> = {
+  diffStyle: "unified",
+  overflow: "wrap",
+  disableFileHeader: true,
+  diffIndicators: "classic",
+  lineDiffType: "word",
+  // The line numbers say where a part belongs, so a gap between parts is enough.
+  hunkSeparators: "simple",
+  // Lines wrap, so there is nothing to scroll sideways. VS Code's line colours are see-through
+  // already, and mixing them with the background again would leave next to nothing.
+  // The signs are drawn by CSS: the second text is what a screen reader says for them.
+  unsafeCSS: `
+    [data-code] { overflow: clip; scrollbar-gutter: auto; padding-bottom: 8px; }
+    [data-line], [data-column-number] { --mix-light: 0% !important; --mix-dark: 0% !important; }
+    [data-line][data-line-type="change-addition"]::before { content: "+" / "added: "; }
+    [data-line][data-line-type="change-deletion"]::before { content: "−" / "removed: "; }
+  `,
+};
+
+/** Draws one file's diff with Pierre's library, in the user's theme. A click on a line goes to `onLine`. */
+function Rendered({ diff, options, onLine }: { diff: FileDiffMetadata; options?: typeof LOOK; onLine?: (line: number, side: "deletions" | "additions") => void }) {
+  const theme = useSyncExternalStore(onThemeChange, themeNow);
+  const place = useRef<HTMLDivElement>(null);
+  const drawn = useRef<FileDiff | null>(null);
+  const click = useRef(onLine);
+  click.current = onLine;
+  const clickable = !!onLine;
+
+  useEffect(() => {
+    const instance = new FileDiff();
+    drawn.current = instance;
+    return () => {
+      instance.cleanUp();
+      drawn.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const instance = drawn.current;
+    if (!instance || !place.current) return;
+    instance.setOptions({
+      ...LOOK,
+      ...options,
+      theme,
+      themeType: theme.includes("light") ? "light" : "dark",
+      ...(clickable && {
+        lineHoverHighlight: "both",
+        onLineClick: (line) => {
+          // The end of selecting text is a click too.
+          if (getSelection()?.toString()) return;
+          click.current?.(line.lineNumber, line.annotationSide);
+        },
+      }),
+    });
+    instance.render({ fileDiff: diff, containerWrapper: place.current });
+  }, [diff, options, theme, clickable]);
+
+  return <div ref={place} className="diff" />;
+}
+
+/** A file's changes in a thread. */
+export function FileChanges({ file, onLine }: { file: DiffFile; onLine: (line: number) => void }) {
+  const diff = useMemo(() => processFile(patchOf(file), { isGitDiff: true }), [file]);
+  if (!diff) return null;
+  return <Rendered diff={diff} onLine={(line, side) => onLine(side === "additions" ? line : lineAfter(file, line))} />;
+}
+
+/** What would change in a text. It is not code, so a list item looks like one. */
+export function TextChanges({ before, after }: { before: string; after: string }) {
+  const diff = useMemo(() => {
+    const side = (text: string) => ({ name: "memory.txt", contents: text && `${text.replace(/^(\s*)[-*+] /gm, "$1• ")}\n` });
+    return parseDiffFromFile(side(before), side(after), { context: 1 });
+  }, [before, after]);
+  return <Rendered diff={diff} options={IN_TEXT} />;
+}
+const IN_TEXT: typeof LOOK = { disableLineNumbers: true };

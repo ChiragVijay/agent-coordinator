@@ -97,7 +97,7 @@ export const Timeline = memo(function Timeline({
   const log = useMemo(() => read(events), [events]);
   const agent = agentLabel(thread.agent);
   return log.rows.map((row) => {
-    if ("steps" in row) return <Steps key={row.at} steps={row.steps} />;
+    if ("steps" in row) return <Steps key={row.at} steps={row.steps} threadId={thread.branch ? thread.id : null} />;
     const e = row.event;
     if (e.type === "approval-request") {
       const id = e.payload.requestId;
@@ -136,7 +136,7 @@ export function Streaming({ id, status, agent }: { id: string; status: Thread["s
 }
 
 const Steps = memo(
-  function Steps({ steps }: { steps: Step[] }) {
+  function Steps({ steps, threadId }: { steps: Step[]; /** Null once there is nothing left to compare its files with. */ threadId: string | null }) {
     const [open, setOpen] = useState(false);
     const commands = steps.filter((s) => s.type === "tool-call" && s.payload.tool === "command").length;
     const tools = steps.filter((s) => s.type === "tool-call" && s.payload.tool !== "command").length;
@@ -192,7 +192,18 @@ const Steps = memo(
                   s.payload.files.map((f) => (
                     <div key={f.path} className="step-line">
                       <Icon name="file" />
-                      <FilePath path={f.path} />
+                      {threadId && s.payload.status === "completed" ? (
+                        <button
+                          type="button"
+                          className="line-btn grow"
+                          aria-label={`Open ${f.path} in the diff editor`}
+                          onClick={() => send({ type: "openDiffFile", id: threadId, path: f.path })}
+                        >
+                          <FilePath path={f.path} title={`${f.path}\nOpen in the diff editor`} />
+                        </button>
+                      ) : (
+                        <FilePath path={f.path} />
+                      )}
                       {s.payload.status === "completed" ? (
                         <DiffCount added={f.added} removed={f.removed} />
                       ) : (
@@ -209,7 +220,7 @@ const Steps = memo(
     );
   },
   // A stored step never changes, so a run of them differs only when it grows.
-  (a, b) => a.steps.length === b.steps.length,
+  (a, b) => a.steps.length === b.steps.length && a.threadId === b.threadId,
 );
 
 function StepStatus({ status, exitCode }: { status: string; exitCode: number | null }) {

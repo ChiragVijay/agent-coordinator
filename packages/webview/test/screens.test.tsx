@@ -64,7 +64,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=old-sketch", "Restore"],
   ["?thread=worktree-manager&threads=elsewhere", "Running in another VS Code window"],
   ["?thread=long&threads=long", "Ran 1 command"],
-  ["?thread=memory-page-ui&review=1", /git\.ts.*Line 40.*listWorktrees/],
+  ["?thread=memory-page-ui&review=1", /git\.ts.*4 files|4 files.*git\.ts/],
   ["?thread=routing-evals&review=1", "No changes yet"],
   ["?thread=memory-page-ui&review=1", "No conflicts with main", () => click("Merge…"), () => pass(500)],
   ["?thread=memory-page-ui&review=1&merge=running", "Merging…Commit hooks can make this take a while"],
@@ -191,6 +191,40 @@ describe("the whole way through", () => {
     await click("Merge and clean up");
     await pass(900);
     expect(text()).toContain("Merged into main");
+    check();
+  });
+
+  it("draws the changes, and opens what is clicked in the diff editor", async () => {
+    await open("?thread=memory-page-ui&review=1");
+    // Real time: the drawing code and its grammars load on their own.
+    const line = await vi.waitFor(async () => {
+      await pass(50);
+      const lines = document.querySelector("diffs-container")?.shadowRoot?.querySelectorAll('[data-line="45"]') ?? [];
+      const found = [...lines].find((l) => l.textContent.includes("listWorktrees"));
+      if (!found) throw new Error("not drawn yet");
+      return found;
+    }, 15_000);
+    const asked = vi.mocked(console.info);
+    asked.mockClear();
+    line.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+    await click(/^Open .*git\.ts in the diff editor$/);
+    await click("Open all changes in the editor");
+    const path = "packages/core/src/node/git.ts";
+    expect(asked.mock.calls.map((c) => c.at(-1))).toEqual([
+      { type: "openDiffFile", id: "memory-page-ui", path, line: 45 },
+      { type: "openDiffFile", id: "memory-page-ui", path },
+      { type: "openDiff", id: "memory-page-ui" },
+    ]);
+    check();
+  }, 20_000);
+
+  it("opens a file the thread edited from its log", async () => {
+    await open("?thread=memory-page-ui");
+    await click(/edited \d+ file/i);
+    const asked = vi.mocked(console.info);
+    asked.mockClear();
+    await click(/^Open .* in the diff editor$/);
+    expect(asked.mock.calls[0]?.at(-1)).toMatchObject({ type: "openDiffFile", id: "memory-page-ui" });
     check();
   });
 

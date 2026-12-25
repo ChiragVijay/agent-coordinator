@@ -417,6 +417,7 @@ export function installDevHost(search = location.search): void {
         return push();
       case "openWorktree":
       case "openDiffFile":
+      case "openDiff":
       case "openMemoryFile":
       case "openWorktreeSettings":
       case "openLogs":
