@@ -6,7 +6,11 @@
       "type": "extensionHost",
       "request": "launch",
       // Only this extension loads, so warnings in the test window are ours alone.
-      "args": ["--disable-extensions", "--extensionDevelopmentPath=${workspaceFolder}/packages/extension"],
+      "args": [
+        "--disable-extensions",
+        "--extensionDevelopmentPath=${workspaceFolder}/packages/extension",
+        "${workspaceFolder}"
+      ],
       "outFiles": ["${workspaceFolder}/packages/extension/dist/**/*.js"],
       "preLaunchTask": "pnpm: build"
     }

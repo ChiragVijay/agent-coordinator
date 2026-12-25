@@ -1,5 +1,5 @@
 import * as assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, promises, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
@@ -60,6 +60,137 @@ describe("Agent Coordinator in VS Code", () => {
     assert.equal(thread.branch, "ac/try-the-new-parser");
     assertSamePath(thread.worktreePath, path.join(`${repo()}.worktrees`, "try-the-new-parser"));
     assert.ok(existsSync(path.join(thread.worktreePath!, "README.md")), "the worktree should hold the repository's files");
+  });
+
+  it("opens a thread's changes in the diff editor, one file at a line or all of them", async () => {
+    const ac = await api();
+    const thread = (await ac.snapshot()).threads.find((t) => t.name === "Try the new parser");
+    assert.ok(thread?.worktreePath);
+    const added = path.join(thread.worktreePath, "added.txt");
+    writeFileSync(added, "one\ntwo\nthree\n");
+    try {
+      const tab = async (label: RegExp) => {
+        for (let i = 0; i < 100; i++) {
+          const active = vscode.window.tabGroups.activeTabGroup.activeTab;
+          if (active && label.test(active.label)) return active;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return assert.fail(`no tab like ${label}: ${vscode.window.tabGroups.activeTabGroup.activeTab?.label}`);
+      };
+      await ac.receive({ type: "openDiffFile", id: thread.id, path: "added.txt", line: 2 });
+      const { input } = await tab(/^added\.txt/);
+      assert.ok(input instanceof vscode.TabInputTextDiff);
+      assertSamePath(input.modified.fsPath, added);
+      assert.equal(vscode.window.activeTextEditor?.selection.active.line, 1);
+
+      await ac.receive({ type: "openDiff", id: thread.id });
+      await tab(/^Changes in Try the new parser/);
+    } finally {
+      await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+      rmSync(added);
+    }
+  });
+
+  it("still starts a thread past the worktree limit", async () => {
+    const ac = await api();
+    const config = vscode.workspace.getConfiguration("agentCoordinator");
+    await config.update("worktrees.maxCount", 1, vscode.ConfigurationTarget.Global);
+    try {
+      await ac.receive({ type: "createThread", name: "One too many", agent: "codex" });
+      const state = await ac.snapshot();
+      assert.equal(state.worktreeUsage?.maxCount, 1);
+      assert.ok(state.worktreeUsage.count > 1, "both worktrees should be there");
+      assert.ok(state.threads.some((t) => t.name === "One too many" && t.worktreePath));
+    } finally {
+      await config.update("worktrees.maxCount", undefined, vscode.ConfigurationTarget.Global);
+    }
+  });
+
+  it("tells an open thread that Clean up removed its worktree", async () => {
+    const ac = await api();
+    await ac.receive({ type: "createThread", name: "Nothing left to do", agent: "codex" });
+    const id = (await ac.snapshot()).threads.find((t) => t.name === "Nothing left to do")!.id;
+    const posted: HostMessage[] = [];
+    const sub = ac.onDidPost((m) => posted.push(m));
+    try {
+      await ac.receive({ type: "cleanUp", ids: [id] });
+    } finally {
+      sub.dispose();
+    }
+    const events = posted.flatMap((m) => (m.type === "appendEvents" && m.threadId === id ? m.events : []));
+    assert.deepEqual(events.map((e) => e.type), ["worktree-removed"]);
+  });
+
+  it("never sends an older state after a newer one", async () => {
+    const ac = await api();
+    await ac.receive({ type: "createThread", name: "Renamed twice", agent: "codex" });
+    const id = (await ac.snapshot()).threads.find((t) => t.name === "Renamed twice")!.id;
+    const names: string[] = [];
+    const sub = ac.onDidPost((m) => {
+      if (m.type === "state") names.push(m.state.threads.find((t) => t.id === id)!.name);
+    });
+    // The disk is slow just once, while the first of the two states is put together.
+    const { readFile } = promises;
+    const slow = new Promise<void>((started) => {
+      promises.readFile = (async (...args: Parameters<typeof readFile>) => {
+        if (String(args[0]).endsWith("memory.md")) {
+          promises.readFile = readFile;
+          started();
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        return readFile(...args);
+      }) as typeof readFile;
+    });
+    try {
+      const first = ac.receive({ type: "renameThread", id, name: "Older" });
+      await slow;
+      await Promise.all([first, ac.receive({ type: "renameThread", id, name: "Newer" })]);
+    } finally {
+      promises.readFile = readFile;
+      sub.dispose();
+    }
+    assert.equal(names.at(-1), "Newer", `the states arrived as ${names.join(", ")}`);
+  });
+
+  it("tells every page that a merge is under way, and does not start it twice", async () => {
+    const ac = await api();
+    await ac.receive({ type: "createThread", name: "Merged once", agent: "codex" });
+    const t = (await ac.snapshot()).threads.find((x) => x.name === "Merged once")!;
+    writeFileSync(path.join(t.worktreePath!, "once.txt"), "once\n");
+    const posted: HostMessage[] = [];
+    const sub = ac.onDidPost((m) => posted.push(m));
+    const merge = { type: "mergeThread", id: t.id, strategy: "squash", message: "Merge once", removeWorktree: true, deleteBranch: true, archive: true };
+    try {
+      await Promise.all([ac.receive(merge), ac.receive(merge)]);
+    } finally {
+      sub.dispose();
+    }
+    const merging = posted.flatMap((m) => (m.type === "state" ? [m.state.merging.includes(t.id)] : []));
+    assert.ok(merging.includes(true), "no state said that it was merging");
+    assert.equal((await ac.snapshot()).merging.length, 0);
+    assert.equal(posted.filter((m) => m.type === "mergeResult" && m.result.ok).length, 1);
+    assert.ok(posted.some((m) => m.type === "error" && /being merged already/.test(m.message)));
+  });
+
+  it("keeps saying that a merge failed, with what git said, until the thread is archived", async () => {
+    const ac = await api();
+    await ac.receive({ type: "createThread", name: "Not merged", agent: "codex" });
+    const t = (await ac.snapshot()).threads.find((x) => x.name === "Not merged")!;
+    const hook = path.join(repo(), ".git", "hooks", "pre-commit");
+    mkdirSync(path.dirname(hook), { recursive: true });
+    writeFileSync(path.join(t.worktreePath!, "no.txt"), "no\n");
+    writeFileSync(hook, "#!/bin/sh\necho 'one.ts:1 no-var'\nexit 1\n", { mode: 0o755 });
+    try {
+      await ac.receive({ type: "mergeThread", id: t.id, strategy: "squash", message: "No", removeWorktree: true, deleteBranch: true, archive: true });
+    } finally {
+      rmSync(hook);
+    }
+    const { mergeFailed, merging, repo: r } = await ac.snapshot();
+    assert.deepEqual(merging, []);
+    assert.match(mergeFailed[t.id]?.output ?? "", /one\.ts:1 no-var/);
+    assert.equal(r.ok && r.empty, false);
+    await ac.receive({ type: "archiveThread", id: t.id });
+    assert.equal((await ac.snapshot()).mergeFailed[t.id], undefined);
   });
 
   it("saves a memory edit to memory.md and marks it as the user's", async () => {

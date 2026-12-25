@@ -1,8 +1,8 @@
 # Agent Coordinator
 
-A VS Code extension that gives any repository a project coordinator: persistent project memory, named threads that each run your own coding agent in its own git worktree, and a coordinator chat that summarizes threads, keeps memory current, and routes new asks.
+A VS Code extension that gives any repository a project coordinator: a chat that knows the project and everything going on in it, a memory every agent starts with, and threads that each run your own coding agent in its own git worktree.
 
-> **Status:** milestone M2 (unreleased; `0.1.0` is M1): Codex runs inside threads, each in its own git worktree, with approvals, review and merge. GitHub Copilot arrives in M4; the coordinator arrives in M3.
+> **Status:** milestone M3 (unreleased; `0.1.0` is M1): the coordinator chat works, and Codex runs inside threads with review and merge. GitHub Copilot arrives in M4.
 
 ## How state is stored
 
@@ -15,9 +15,8 @@ memory.meta.json         who last edited each section (you or the coordinator)
 memory.proposals.json    coordinator changes waiting for you to accept or dismiss
 threads/<id>.jsonl       append-only event log, the source of truth for a thread
 threads/<id>.json        snapshot rebuilt from the log
-threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
-handoffs/<id>.json       notes from one thread to another
-live/<id>.json           which window is running the thread's turn now (git-ignored)
+chat.jsonl               the coordinator chat (git-ignored); New chat moves the old one aside
+live/                    which window is running a turn now (git-ignored)
 ```
 
 Worktrees live outside the store and outside the repository, in a folder next to it named after it, so they never show up in the repository's search or file watching:
@@ -28,6 +27,12 @@ Worktrees live outside the store and outside the repository, in a folder next to
 ```
 
 The setting `agentCoordinator.worktreesFolder` picks another folder (relative paths start from the repository, `~` is your home folder). Existing threads keep their worktrees where they are.
+
+## What the agents may do
+
+- **The coordinator only reads.** It is one Codex session per project in a read-only sandbox that never asks to leave it, and it does not start if Codex does not confirm that sandbox. What it wants done comes back as suggestions you click. It writes to the project memory, by the rule below.
+- **A thread's agent works freely inside its own worktree**, in Codex's `workspace-write` sandbox with approval policy `on-request`: no writes elsewhere (except the temp folder) and no network. Going outside, forced deletes and edits to `.git`, `.codex` or `.agents` ask you first. If Codex does not confirm that sandbox, every command asks.
+- **Every agent starts with the project memory.** When it changes, open sessions get the new text with their next message.
 
 Rules the code enforces: the coordinator never overwrites a section you last edited (it files a proposal instead, including for edits you made to `memory.md` by hand); worktrees are only removed with `git worktree remove`, never forced, except when you confirm Discard; nothing merges until you press Merge, and a merge that would conflict stops before the base branch is touched.
 
@@ -50,11 +55,13 @@ pnpm install
 pnpm build        # webview (Vite) then extension (esbuild)
 pnpm typecheck
 pnpm lint
-pnpm test         # Vitest for core (uses real git in temp folders)
+pnpm test         # Vitest: core (real git in temp folders), the Codex adapter, and every sidebar screen in a small DOM
 pnpm package      # writes agent-coordinator.vsix at the repo root
 ```
 
-`pnpm --filter @agent-coordinator/webview dev` serves the sidebar in a browser with sample data (`?view=memory`, `?thread=event-log-store`, `?empty=1`).
+`pnpm --filter @agent-coordinator/webview dev` serves the sidebar in a browser with sample data. The URL parameters for each screen and state are listed at the top of `packages/webview/src/devHost.ts`.
+
+`pnpm --filter agent-coordinator test:vscode` runs the tests inside a real VS Code; set `AC_VSCODE` to the executable of an installed one to skip the download. Set `AC_CODEX` to a `codex` executable and `pnpm test` also checks the adapter against the real Codex, with a scripted model and no account.
 
 To try it, open the repo in VS Code and run the extension with **Run Extension** (F5), or install the `.vsix` with **Extensions: Install from VSIX...**.
 

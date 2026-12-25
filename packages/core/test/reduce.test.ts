@@ -37,7 +37,7 @@ describe("agent events in the snapshot", () => {
       ask("pnpm lint"),
       ev({ type: "approval-decision", payload: { requestId: "pnpm test", decision: "allow" } }),
     ];
-    expect(replay(events)).toMatchObject({ status: "awaiting-approval", pendingApprovals: ["pnpm lint"] });
+    expect(replay(events)).toMatchObject({ status: "awaiting-approval", pendingApprovals: ["pnpm lint"], note: "1 approval waiting" });
     events.push(ev({ type: "approval-decision", payload: { requestId: "pnpm lint", decision: "deny" } }));
     expect(replay(events)).toMatchObject({ status: "running", pendingApprovals: [], note: null });
     events.push(ask("rm -rf build"), ev({ type: "turn-complete", payload: { turnId: "u1", status: "interrupted", error: null } }));
@@ -57,6 +57,11 @@ describe("agent events in the snapshot", () => {
       ev({ type: "approval-request", payload: { requestId: "r1", kind: "command", title: "pnpm test", cwd: null, reason: null } }),
     );
     expect(replay(events)).toMatchObject({ status: "awaiting-approval", note: "Wants to run pnpm test" });
+    const edit = ev({
+      type: "approval-request",
+      payload: { requestId: "r2", kind: "file-change", title: "Edit /etc/hosts outside the worktree", cwd: null, reason: null },
+    });
+    expect(replay([...events, edit])?.note).toBe("Wants to edit /etc/hosts outside the worktree");
 
     events.push(ev({ type: "approval-decision", payload: { requestId: "r1", decision: "allow" } }));
     expect(replay(events)).toMatchObject({ status: "running", note: null });

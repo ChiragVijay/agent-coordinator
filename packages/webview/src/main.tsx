@@ -21,9 +21,8 @@ async function start() {
       </StrictMode>,
     );
   }
+  // Each screen asks for its own data once the state that answers this has arrived.
   send({ type: "ready" });
-  const { route } = useStore.getState();
-  if (route.threadId) send({ type: "loadEvents", id: route.threadId });
 }
 
 void start();

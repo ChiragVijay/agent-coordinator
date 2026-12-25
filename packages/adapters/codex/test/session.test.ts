@@ -1,13 +1,19 @@
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAdapter } from "../src/index";
 import type { CodexSession } from "../src/session";
 import { fakeCodex, recorder, tempDir } from "./helpers";
 
+const log: string[] = [];
+afterEach(() => {
+  vi.unstubAllEnvs();
+  log.length = 0;
+});
+
 function adapter() {
   const bin = fakeCodex();
-  return new CodexAdapter({ override: () => bin, clientVersion: "0.0.0-test" });
+  return new CodexAdapter({ override: () => bin, clientVersion: "0.0.0-test", log: (l) => log.push(l) });
 }
 
 async function start(resumeSessionId: string | null = null) {
@@ -15,6 +21,18 @@ async function start(resumeSessionId: string | null = null) {
   const rec = recorder();
   const session = (await adapter().start({ cwd, resumeSessionId, instructions: null, listener: rec.listener })) as CodexSession;
   return { cwd, rec, session };
+}
+
+/** Keeps every request the fake is sent, to check what Codex is asked for. */
+function requests() {
+  const file = path.join(tempDir("ac-log-"), "requests.jsonl");
+  vi.stubEnv("FAKE_CODEX_LOG", file);
+  return (method: string) =>
+    readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { method?: string; params: Record<string, unknown> })
+      .find((m) => m.method === method)?.params;
 }
 
 describe("Codex session", () => {
@@ -48,7 +66,9 @@ describe("Codex session", () => {
       const ask = await rec.next("approval-request");
       expect(ask.payload).toMatchObject({ kind: "command", title: "node -e ok", reason: "Check that node runs" });
       expect(rec.events.some((e) => e.type === "tool-call")).toBe(false);
+      expect(rec.activity.at(-1)).toBeNull();
       expect(session.respond(ask.payload.requestId, "allow")).toBe(true);
+      expect(rec.activity.at(-1)).toBe("Running node -e ok");
       // A second answer to the same request is refused.
       expect(session.respond(ask.payload.requestId, "allow")).toBe(false);
       const ran = await rec.next("tool-call");
@@ -90,6 +110,120 @@ describe("Codex session", () => {
     }
   });
 
+  it("works in the sandbox and has Codex ask the user, not a model, about leaving it", async () => {
+    const sent = requests();
+    for (const resume of [null, "thr_old"]) {
+      const { rec, session } = await start(resume);
+      await session.send("hello");
+      await rec.next("turn-complete");
+      await session.dispose();
+    }
+    const asked = { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "workspace-write" };
+    expect(sent("thread/start")).toMatchObject(asked);
+    expect(sent("thread/resume")).toMatchObject({ ...asked, threadId: "thr_old", excludeTurns: true });
+    expect(sent("turn/start")).toMatchObject({ approvalPolicy: "on-request", approvalsReviewer: "user" });
+  });
+
+  it("asks before every command when Codex reports no sandbox", async () => {
+    const sent = requests();
+    vi.stubEnv("FAKE_CODEX_SANDBOX", "none");
+    const { rec, session } = await start();
+    try {
+      await session.send("write notes.txt");
+      // The worktree's own files still need no question.
+      expect((await rec.next("file-change")).payload.status).toBe("completed");
+      expect(rec.events.some((e) => e.type === "approval-request")).toBe(false);
+      expect(sent("turn/start")).toMatchObject({ approvalPolicy: "untrusted" });
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it.each(["on-request", "untrusted"])("asks about an edit to a folder Codex protects (%s)", async (policy) => {
+    if (policy === "untrusted") vi.stubEnv("FAKE_CODEX_SANDBOX", "none");
+    const { cwd, rec, session } = await start();
+    try {
+      await session.send("write .git");
+      const ask = await rec.next("approval-request");
+      expect(ask.payload.title).toBe("Edit .git, which Codex protects");
+      session.respond(ask.payload.requestId, "deny");
+      await rec.next("turn-complete");
+      expect(existsSync(path.join(cwd, ".git"))).toBe(false);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it.each([
+    ["allow", { action: "accept", content: null, _meta: null }],
+    ["allow-always", { action: "accept", content: null, _meta: { persist: "session" } }],
+    ["deny", { action: "decline", content: null, _meta: null }],
+  ] as const)("asks about an MCP tool, and passes on %s", async (decision, answer) => {
+    const { rec, session } = await start();
+    try {
+      await session.send("use the tool");
+      const ask = await rec.next("approval-request");
+      expect(ask.payload).toMatchObject({ kind: "other", title: 'Use demo · make_note with {"text":"hi"}', reason: "Writes a note" });
+      session.respond(ask.payload.requestId, decision);
+      expect((await rec.next("agent-message")).payload.text).toBe(`Told ${JSON.stringify(answer)}`);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("turns down a form it cannot show, so the turn goes on", async () => {
+    const { rec, session } = await start();
+    try {
+      await session.send("fill in a form");
+      expect((await rec.next("agent-message")).payload.text).toContain("does not support mcpServer/elicitation/request");
+      expect(rec.events.some((e) => e.type === "approval-request")).toBe(false);
+      expect(log).toContain("codex: turned down mcpServer/elicitation/request");
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("answers a helper agent's question nobody can answer once the turn is over", async () => {
+    const { rec, session } = await start();
+    try {
+      await session.send("ask a helper");
+      const ask = await rec.next("approval-request");
+      expect(ask.payload.title).toMatch(/helper\.txt outside the worktree$/);
+      await rec.next("turn-complete");
+      await vi.waitFor(() => expect(log).toContain("codex stderr: helper was told decline"));
+      expect(session.respond(ask.payload.requestId, "allow")).toBe(false);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("shows a retry as activity and a failure once", async () => {
+    const { rec, session } = await start();
+    try {
+      await session.send("fail now");
+      const done = await rec.next("turn-complete");
+      expect(done.payload).toMatchObject({ status: "failed", error: "the model is unavailable" });
+      expect(rec.events.some((e) => e.type === "error")).toBe(false);
+      expect(rec.activity).toContain("Reconnecting... 1/5");
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("ends the agent process when a stopped turn leaves a command running", async () => {
+    const { rec, session } = await start();
+    await session.send("leave a command in the background");
+    await vi.waitFor(() => expect(rec.activity).toContain("Running sleep 60"));
+    await session.interrupt();
+    await rec.next("turn-complete");
+    expect((await rec.next("tool-call")).payload).toMatchObject({ title: "sleep 60", status: "interrupted" });
+    expect(rec.closed).toBe(true);
+    // It is on its way out already; whoever asks again waits until it is gone.
+    await session.dispose();
+    const { child } = session as unknown as { child: { exitCode: number | null; signalCode: string | null } };
+    expect(child.exitCode ?? child.signalCode).not.toBeNull();
+  });
+
   it("asks about an edit outside the worktree", async () => {
     const { cwd, rec, session } = await start();
     try {
@@ -122,6 +256,7 @@ describe("Codex session", () => {
   });
 
   it("asks about an edit through a link that leads out of the worktree", async () => {
+    vi.stubEnv("FAKE_CODEX_SANDBOX", "none");
     const { cwd, rec, session } = await start();
     const elsewhere = tempDir("ac-elsewhere-");
     // A junction on Windows, which needs no special rights; a symbolic link elsewhere.
@@ -198,5 +333,11 @@ describe("Codex session", () => {
     expect(fresh.session.sessionId).toBe("thr_new");
     expect(fresh.session.resumed).toBe(false);
     await fresh.session.dispose();
+  });
+
+  it("waits for another window to let go of the conversation", async () => {
+    const { session } = await start("thr_shared");
+    expect(session).toMatchObject({ sessionId: "thr_shared", resumed: true });
+    await session.dispose();
   });
 });

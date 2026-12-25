@@ -96,8 +96,9 @@ export class ThreadService {
 
   /**
    * Marks interrupted every turn that no live window is running: not this one, and no other
-   * window holds its lease. Returns each thread it settled with the events that added. Run on
-   * load, and again whenever a turn another window was running may have lost its window.
+   * window holds its lease. Returns each thread it settled, or found finished after all, with
+   * the events that are new to this window. Run on load, and again whenever a turn another
+   * window was running may have lost its window.
    */
   async settleOrphans(
     reason = "The VS Code window running this turn closed.",
@@ -108,12 +109,13 @@ export class ThreadService {
       if (await this.leases.elsewhere(t.id)) continue;
       const done = await this.serial(t.id, async () => {
         // Look again inside the queue: the turn may have finished, or this window taken it, meanwhile.
-        await this.catchUp(t.id);
+        const missed = await this.catchUp(t.id);
         const now = this.threads.get(t.id);
-        if (!now || !hasTurnInProgress(now) || this.leases.holds(t.id)) return null;
-        return this.commitAll(t.id, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
+        if (!now || !hasTurnInProgress(now) || this.leases.holds(t.id)) return missed;
+        const end = await this.commitAll(t.id, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
+        return [...missed, ...end.events];
       });
-      if (done) settled.push({ id: t.id, events: done.events });
+      if (done.length) settled.push({ id: t.id, events: done });
     }
     return settled;
   }
@@ -183,7 +185,7 @@ export class ThreadService {
     if (!name) throw new ThreadError("Give the thread a name.");
     return this.lock.run(CREATE_LOCK, async () => {
       if (!(await this.git.hasCommits(this.repoRoot))) {
-        throw new ThreadError("This repository has no commits yet. Make a first commit, then create a thread.");
+        throw new ThreadError("This repository has no commits yet. Make a first commit, then start a thread.");
       }
       const baseBranch = await this.startingBranch();
       if (!baseBranch) {
@@ -230,24 +232,6 @@ export class ThreadService {
     });
   }
 
-  pause(id: string): Promise<Thread> {
-    return this.serial(id, async () => {
-      await this.assertHere(id);
-      const t = this.get(id);
-      if (t.status === "paused") return t;
-      if (t.status !== "idle") throw new ThreadError(`Only an idle thread can be paused (this one is ${t.status}).`);
-      return this.commit(id, [{ type: "status-changed", payload: { status: "paused" } }]);
-    });
-  }
-
-  resume(id: string): Promise<Thread> {
-    return this.serial(id, async () => {
-      const t = this.get(id);
-      if (t.status !== "paused") return t;
-      return this.commit(id, [{ type: "status-changed", payload: { status: "idle" } }]);
-    });
-  }
-
   /**
    * Archives a thread: keeps its log and branch, and removes its worktree only when that is
    * safe. A worktree with uncommitted changes is kept, and the thread says why.
@@ -262,10 +246,10 @@ export class ThreadService {
       if (t.worktreePath && (await exists(t.worktreePath))) {
         let keep: string | null = null;
         try {
-          if (await this.git.isDirty(t.worktreePath)) keep = "The worktree has uncommitted changes, so it was kept.";
+          if (await this.git.isDirty(t.worktreePath)) keep = "Its copy has uncommitted changes, so it was kept.";
           else await this.git.removeWorktree(this.repoRoot, t.worktreePath);
         } catch (err) {
-          keep = `git would not remove the worktree, so it was kept: ${gitMessage(err)}`;
+          keep = `git would not remove its copy, so it was kept: ${gitMessage(err)}`;
         }
         events.push(
           keep
@@ -307,7 +291,7 @@ export class ThreadService {
 
   /**
    * Throws the thread's work away: force-removes the worktree and deletes its branch. The UI
-   * only calls this after the user confirms; the log and summary are kept for history.
+   * only calls this after the user confirms; the log is kept for history.
    *
    * Whatever git actually did is recorded before any error is reported, so the log never
    * claims a worktree that is gone, or loses track of a branch that is still there.
@@ -318,6 +302,7 @@ export class ThreadService {
       const t = this.get(id);
       if (t.discarded) return t;
       if (hasTurnInProgress(t)) throw new ThreadError("Stop the thread's turn before discarding it.");
+      if (!t.worktreePath && !t.branch) throw new ThreadError("There is nothing left to discard: this thread's copy and branch are gone already.");
       if (t.worktreePath && (await exists(t.worktreePath))) {
         await this.git.removeWorktree(this.repoRoot, t.worktreePath, true);
       }
@@ -337,7 +322,7 @@ export class ThreadService {
 
       if (branchError !== null) {
         throw new ThreadError(
-          `The worktree was removed, but git would not delete branch ${t.branch}: ${gitMessage(branchError)}`,
+          `Its copy was removed, but git would not delete branch ${t.branch}: ${gitMessage(branchError)}`,
         );
       }
       return discarded;
@@ -365,7 +350,7 @@ export class ThreadService {
       const t = this.get(id);
       if (t.worktreePath && (await exists(t.worktreePath))) return { thread: t, events: [] };
       if (!t.branch || !(await this.git.branchExists(this.repoRoot, t.branch))) {
-        throw new ThreadError("This thread's branch is gone, so it has no worktree to work in. Start a new thread to keep going.");
+        throw new ThreadError("This thread's branch is gone, so it has nothing to work on. Start a new thread to keep going.");
       }
       const dir = path.join(this.worktreeRoot, id);
       await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
@@ -413,10 +398,15 @@ export class ThreadService {
     return this.serial(id, async () => {
       await this.assertHere(id);
       const t = this.get(id);
-      const fail = (message: string, conflicts: string[] = []) => ({
-        result: { ok: false as const, message, conflicts },
+      const fail = (message: string, conflicts: string[] = [], output = "") => ({
+        result: { ok: false as const, message, output: output.trim() || null, conflicts },
         events: [] as ThreadEvent[],
       });
+      /** Git said no. Only the user can tell it who they are, so that has its own words and no output to hand on. */
+      const refused = async (message: string, output: string, conflicts: string[] = []) =>
+        (await this.git.knowsUser(this.repoRoot))
+          ? fail(message, conflicts, output)
+          : fail("Git needs your name and email. Set user.name and user.email with git config, then merge again.");
       const pre = await this.preflight(id);
       if (pre.blocking) return fail(pre.blocking.detail ?? pre.blocking.label);
       const into = pre.target as string; // Set whenever nothing blocks: a missing target fails a check.
@@ -428,7 +418,7 @@ export class ThreadService {
         try {
           await this.git.commitAll(t.worktreePath, opts.message);
         } catch (err) {
-          return fail(`Could not commit the thread's changes: ${gitMessage(err)}`);
+          return refused("The thread's changes could not be committed.", gitMessage(err));
         }
         const again = await this.git.mergeConflicts(this.repoRoot, t.baseBranch, branch);
         if (again?.length) return fail(`Merge stopped: ${count(again.length, "conflict")} with ${t.baseBranch}.`, again);
@@ -446,13 +436,17 @@ export class ThreadService {
           .filter((l) => /^(UU|AA|DD|AU|UA|DU|UD) /.test(l))
           .map((l) => l.slice(3));
         await this.git.exec(into, opts.strategy === "squash" ? ["reset", "--merge"] : ["merge", "--abort"]);
-        return fail(`git stopped the merge, and it was undone: ${(merged.stderr || merged.stdout).trim()}`, conflicts);
+        return refused("Git stopped the merge.", merged.stderr || merged.stdout, conflicts);
       }
       if (opts.strategy === "squash") {
+        // Squashed in before: the branch still counts as ahead, though main has all of it.
+        if ((await this.git.exec(into, ["diff", "--cached", "--quiet"])).code === 0) {
+          return fail(`The thread has no changes that ${t.baseBranch} does not already have.`);
+        }
         const committed = await this.git.exec(into, ["commit", "-q", "-m", opts.message]);
         if (committed.code !== 0) {
           await this.git.exec(into, ["reset", "--merge"]);
-          return fail(`Could not commit the merge, and it was undone: ${(committed.stderr || committed.stdout).trim()}`);
+          return refused("The merge could not be committed.", committed.stderr || committed.stdout);
         }
       }
       const commit = await this.git.revParse(into, "HEAD");
@@ -498,15 +492,15 @@ export class ThreadService {
     return this.serial(id, async () => {
       await this.assertHere(id);
       const t = this.get(id);
-      if (hasTurnInProgress(t)) throw new ThreadError(`${t.name} is working, so its worktree stays.`);
+      if (hasTurnInProgress(t)) throw new ThreadError(`${t.name} is working, so its copy stays.`);
       if (!t.worktreePath) return { thread: t, events: [] };
       if (await exists(t.worktreePath)) {
         const changes = await this.git.status(t.worktreePath, true);
-        if (changes.length) throw new ThreadError(`${t.name} has ${count(changes.length, "uncommitted file")}, so its worktree stays.`);
+        if (changes.length) throw new ThreadError(`${t.name} has ${count(changes.length, "uncommitted file")}, so its copy stays.`);
         try {
           await this.git.removeWorktree(this.repoRoot, t.worktreePath);
         } catch (err) {
-          throw new ThreadError(`git would not remove the worktree of ${t.name}: ${gitMessage(err)}`);
+          throw new ThreadError(`git would not remove the copy of ${t.name}: ${gitMessage(err)}`);
         }
       } else {
         await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
@@ -573,7 +567,6 @@ export class ThreadService {
   }
 }
 
-/** A thread whose agent is mid-turn cannot be archived or discarded. */
 /** git's own explanation of a failure, which is what the user needs to see. */
 function gitMessage(err: unknown): string {
   if (err instanceof GitError) return err.stderr.trim();

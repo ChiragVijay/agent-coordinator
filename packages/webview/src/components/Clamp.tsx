@@ -1,0 +1,33 @@
+import { type ReactNode, useState } from "react";
+
+/** Text that can be long: its first lines, and all of it on request. The children share the last row with that button. */
+export function Clamp({ text, lines, children }: { text: string; lines: number; children?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > lines * 60 || text.split("\n").length > lines;
+  return (
+    <>
+      <p className={long && !open ? "pre clamped" : "pre"} style={long && !open ? { WebkitLineClamp: lines } : undefined}>
+        {text}
+      </p>
+      {(long || children) && (
+        <div className="row">
+          {children}
+          {long && (
+            <button type="button" className="line-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {open ? "Show less" : "Show all"}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** What the user wrote. A very long message is folded, so the answer is not pages away from the question. */
+export function UserMessage({ text }: { text: string }) {
+  return (
+    <div className="msg">
+      <Clamp text={text} lines={12} />
+    </div>
+  );
+}

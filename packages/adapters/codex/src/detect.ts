@@ -1,5 +1,18 @@
+import { homedir } from "node:os";
 import type { AgentStatus } from "@agent-coordinator/core";
-import { type CommandSpec, commandSpec, findOnPath, hostPlatform, type Platform, runCommand, type RunResult } from "./command";
+import {
+  type CommandSpec,
+  commandSpec,
+  findOnPath,
+  hostPlatform,
+  killTree,
+  type Platform,
+  runCommand,
+  type RunResult,
+  spawnCommand,
+} from "./command";
+import { JsonRpcConnection } from "./rpc";
+import { CLIENT_NAME } from "./session";
 
 export const INSTALL_COMMAND = "npm install -g @openai/codex";
 export const LOGIN_COMMAND = "codex login";
@@ -51,9 +64,13 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
   }
   try {
     const login = await run(commandSpec(file, ["login", "status"], host), 15_000);
-    if (login.code !== 0 || /not logged in/i.test(login.output)) {
+    if (/not logged in/i.test(login.output)) {
+      // A model provider of the user's own (a local model, a company gateway) needs no sign-in.
+      if (!(await needsSignIn(commandSpec(file, ["app-server"], host)))) return status;
       return { ...status, state: "signed-out", fix: LOGIN_COMMAND, message: "Codex isn't signed in." };
     }
+    // Anything else is Codex's own problem, such as a mistake in its config.toml; its last line says what.
+    if (login.code !== 0) throw new Error(lastLine(login.output) || `exit ${login.code}`);
     status.account = /chatgpt/i.test(login.output) ? "ChatGPT" : /api key/i.test(login.output) ? "API key" : null;
   } catch (err) {
     return { ...status, state: "error", message: `Couldn't check the Codex sign-in: ${err instanceof Error ? err.message : String(err)}` };
@@ -61,6 +78,31 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
   return status;
 }
 
+/** Whether the model provider Codex is set to use needs its sign-in; `codex login status` does not look at that. */
+async function needsSignIn(spec: CommandSpec): Promise<boolean> {
+  const child = spawnCommand(spec, homedir());
+  child.once("error", () => undefined);
+  if (!child.stdout || !child.stdin) return true;
+  const rpc = new JsonRpcConnection(child.stdout, child.stdin);
+  child.once("exit", () => rpc.close(new Error("Codex exited.")));
+  child.stderr?.resume();
+  try {
+    await rpc.request("initialize", { clientInfo: { name: CLIENT_NAME, title: null, version: "0.0.0" }, capabilities: null }, 15_000);
+    rpc.notify("initialized");
+    const account = await rpc.request<{ requiresOpenaiAuth?: unknown }>("account/read", {}, 15_000);
+    return account.requiresOpenaiAuth !== false;
+  } catch {
+    return true;
+  } finally {
+    child.stdin.end();
+    killTree(child);
+  }
+}
+
 function firstLine(text: string): string {
   return text.split(/\r?\n/).find((l) => l.trim())?.trim() ?? "";
+}
+
+function lastLine(text: string): string {
+  return firstLine(text.split(/\r?\n/).reverse().join("\n"));
 }

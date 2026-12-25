@@ -27,8 +27,8 @@ export class RevisionContentProvider implements vscode.TextDocumentContentProvid
   }
 }
 
-/** Opens one file of a thread's change in the diff editor: the fork point on the left. */
-export async function openFileDiff(opts: {
+/** One file of a thread's change. */
+export interface FileChange {
   file: string;
   oldPath: string | null;
   kind: "add" | "delete" | "update" | "rename";
@@ -37,8 +37,10 @@ export async function openFileDiff(opts: {
   worktree: string | null;
   repoRoot: string;
   branch: string | null;
-  threadName: string;
-}): Promise<void> {
+}
+
+/** Both sides of a change: the fork point on the left. A side without the file is empty. */
+function sides(opts: FileChange): { left: vscode.Uri; right: vscode.Uri } {
   const left =
     opts.kind === "add"
       ? RevisionContentProvider.uri(opts.repoRoot, null, opts.file)
@@ -49,5 +51,22 @@ export async function openFileDiff(opts: {
       : opts.worktree
         ? vscode.Uri.file(path.join(opts.worktree, ...opts.file.split("/")))
         : RevisionContentProvider.uri(opts.repoRoot, opts.branch, opts.file);
-  await vscode.commands.executeCommand("vscode.diff", left, right, `${opts.file} (${opts.threadName})`, { preview: true });
+  return { left, right };
+}
+
+/** Opens one file of a thread's change in the diff editor. */
+export async function openFileDiff(change: FileChange, threadName: string, line?: number): Promise<void> {
+  const { left, right } = sides(change);
+  const selection = line ? new vscode.Range(line - 1, 0, line - 1, 0) : undefined;
+  await vscode.commands.executeCommand("vscode.diff", left, right, `${change.file} (${threadName})`, { preview: true, selection });
+}
+
+/** Opens all of a thread's changes in one editor, file under file. */
+export async function openAllDiffs(changes: readonly FileChange[], threadName: string): Promise<void> {
+  const list = changes.map((c) => {
+    const { left, right } = sides(c);
+    const label = vscode.Uri.file(path.join(c.worktree ?? c.repoRoot, ...c.file.split("/")));
+    return [label, c.kind === "add" ? undefined : left, c.kind === "delete" ? undefined : right];
+  });
+  await vscode.commands.executeCommand("vscode.changes", `Changes in ${threadName}`, list);
 }

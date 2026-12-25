@@ -1,8 +1,8 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import type { z } from "zod";
+import { ChatEvent } from "../chat";
 import {
-  Handoff,
   MemoryMeta,
   MemoryProposals,
   Project,
@@ -18,6 +18,7 @@ import {
   KeyedQueue,
   readJsonLines,
   readTextOrNull,
+  renameWithRetry,
   writeFileAtomic,
   type JsonlRead,
   type JsonlTail,
@@ -33,11 +34,11 @@ import {
  *   memory.md                the memory page, plain Markdown
  *   memory.meta.json         who last edited each section, and the hash we last wrote
  *   memory.proposals.json    coordinator changes waiting for the user
+ *   chat.jsonl               the coordinator chat, append-only; "New chat" moves it to chat-<time>.jsonl
  *   threads/<id>.json        snapshot of the thread (a cache of its log)
  *   threads/<id>.jsonl       append-only events
- *   threads/<id>.summary.md  the thread's summary (written by the coordinator from M3)
- *   handoffs/<id>.json       notes from one thread (or an MCP client) to another
  *   live/<id>.json           the window running the thread's turn now (see TurnLeases)
+ *   live/chat/               the same for the coordinator chat, apart so no thread's name can match it
  *
  * Worktrees are not stored here; see `worktreeRoot`.
  */
@@ -64,11 +65,15 @@ export interface Store {
   readEvents(threadId: string): Promise<JsonlRead<ThreadEvent>>;
   /** The log's complete lines from byte `from` on, to pick up what another window wrote. */
   readEventsFrom(threadId: string, from: number): Promise<JsonlTail<ThreadEvent>>;
-  readSummary(threadId: string): Promise<string | null>;
-  writeSummary(threadId: string, text: string): Promise<void>;
 
-  listHandoffs(): Promise<Handoff[]>;
-  saveHandoff(handoff: Handoff): Promise<void>;
+  readChat(): Promise<ChatEvent[]>;
+  appendChat(event: ChatEvent): Promise<void>;
+  /** Moves the chat's log aside, so the next line starts a new one. */
+  setChatAside(at: Date): Promise<void>;
+  /** Whether an earlier chat was set aside. */
+  hasChatAside(): Promise<boolean>;
+  /** Makes the chat that was set aside last the current one again. False when there is none, or the current one is not empty. */
+  bringChatBack(): Promise<boolean>;
 }
 
 /** Thrown when files on disk were written by a newer build than this one. */
@@ -82,11 +87,15 @@ export class NewerSchemaError extends Error {
 
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-/** A log line as an event, or null when it is not one (a damaged or unknown line). */
-function validEvent(raw: unknown): ThreadEvent | null {
-  const r = ThreadEvent.safeParse(raw);
-  return r.success ? r.data : null;
-}
+/** Reads a log line as an event, or null when it is not one (a damaged or unknown line). */
+const lineOf =
+  <T>(schema: z.ZodType<T>) =>
+  (raw: unknown): T | null => {
+    const r = schema.safeParse(raw);
+    return r.success ? r.data : null;
+  };
+const validEvent = lineOf(ThreadEvent);
+const validChatEvent = lineOf(ChatEvent);
 
 function assertId(id: string): string {
   if (!ID.test(id)) throw new Error(`Invalid id: ${JSON.stringify(id)}`);
@@ -94,10 +103,11 @@ function assertId(id: string): string {
 }
 
 /** Files ignored in repo mode: logs and local snapshots stay private, memory is committed. */
-export const REPO_GITIGNORE = `# Agent Coordinator: memory, summaries and handoffs are committed;
+export const REPO_GITIGNORE = `# Agent Coordinator: the project memory is committed;
 # event logs and thread snapshots (machine-local paths) are not.
 threads/*.jsonl
 threads/*.json
+chat*.jsonl
 *.tmp-*
 `;
 
@@ -115,10 +125,12 @@ export class FileStore implements Store {
   /** Creates the root folder, and in repo mode its .gitignore, if they are missing. */
   async ensureLayout(): Promise<void> {
     await fs.mkdir(path.join(this.root, "threads"), { recursive: true });
-    await fs.mkdir(path.join(this.root, "handoffs"), { recursive: true });
     if (this.mode === "repo") {
       const ignore = path.join(this.root, ".gitignore");
-      if (!(await exists(ignore))) await writeFileAtomic(ignore, REPO_GITIGNORE);
+      const text = await readTextOrNull(ignore);
+      if (text === null) await writeFileAtomic(ignore, REPO_GITIGNORE);
+      // Folders made before there was a chat do not list its log yet.
+      else if (!text.includes("chat*.jsonl")) await writeFileAtomic(ignore, `${text.trimEnd()}\nchat*.jsonl\n`);
     }
   }
 
@@ -140,7 +152,7 @@ export class FileStore implements Store {
     return this.readJson(this.p("project.json"), (raw) => {
       const version = (raw as { schemaVersion?: unknown }).schemaVersion;
       if (typeof version === "number" && version > SCHEMA_VERSION) throw new NewerSchemaError(version);
-      return Project.parse(migrateProject(raw));
+      return Project.parse(raw);
     });
   }
 
@@ -229,27 +241,45 @@ export class FileStore implements Store {
     );
   }
 
-  readSummary(threadId: string): Promise<string | null> {
-    return readTextOrNull(this.p("threads", `${assertId(threadId)}.summary.md`));
+  /** The chat that was set aside last, or null. */
+  private async lastChatAside(): Promise<string | null> {
+    const names = (await listDir(this.root)).flatMap((f) => /^(chat-\d{8}T\d{6}(?:-\d+)?)\.jsonl$/.exec(f)?.[1] ?? []);
+    const last = names.sort().at(-1);
+    return last ? this.p(`${last}.jsonl`) : null;
   }
 
-  writeSummary(threadId: string, text: string): Promise<void> {
-    const file = this.p("threads", `${assertId(threadId)}.summary.md`);
-    return this.queue.run(file, () => writeFileAtomic(file, text));
+  async hasChatAside(): Promise<boolean> {
+    return (await this.lastChatAside()) !== null;
   }
 
-  async listHandoffs(): Promise<Handoff[]> {
-    const names = await listDir(this.p("handoffs"));
-    const out: Handoff[] = [];
-    for (const n of names.filter((n) => n.endsWith(".json")).sort()) {
-      const h = await this.readJsonLenient(this.p("handoffs", n), Handoff);
-      if (h) out.push(h);
-    }
-    return out;
+  bringChatBack(): Promise<boolean> {
+    const file = this.p("chat.jsonl");
+    return this.queue.run(file, async () => {
+      const from = await this.lastChatAside();
+      if (!from || ((await readTextOrNull(file)) ?? "").trim()) return false;
+      await renameWithRetry(from, file);
+      return true;
+    });
   }
 
-  saveHandoff(handoff: Handoff): Promise<void> {
-    return this.writeJson(this.p("handoffs", `${assertId(handoff.id)}.json`), handoff);
+  async readChat(): Promise<ChatEvent[]> {
+    const file = this.p("chat.jsonl");
+    return (await this.queue.run(file, () => readJsonLines(file, validChatEvent))).records;
+  }
+
+  appendChat(event: ChatEvent): Promise<void> {
+    const file = this.p("chat.jsonl");
+    return this.queue.run(file, () => appendJsonLine(file, ChatEvent.parse(event)));
+  }
+
+  setChatAside(at: Date): Promise<void> {
+    const file = this.p("chat.jsonl");
+    return this.queue.run(file, async () => {
+      const name = `chat-${at.toISOString().replace(/[-:]|\.\d+Z/g, "")}`;
+      let to = this.p(`${name}.jsonl`);
+      for (let n = 2; await exists(to); n++) to = this.p(`${name}-${n}.jsonl`);
+      if (await exists(file)) await renameWithRetry(file, to);
+    });
   }
 }
 
@@ -261,11 +291,6 @@ async function listDir(dir: string): Promise<string[]> {
     if (isNotFound(err)) return [];
     throw err;
   }
-}
-
-/** Upgrades older project.json shapes to the current schema. Version 1 is the first. */
-function migrateProject(raw: unknown): unknown {
-  return raw;
 }
 
 /**

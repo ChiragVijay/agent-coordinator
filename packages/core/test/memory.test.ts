@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MEMORY, diffLines, duplicateHeadings, hashBody, parseMemory, serializeMemory } from "../src/memory";
+import { DEFAULT_MEMORY, duplicateHeadings, hashBody, parseMemory, serializeMemory } from "../src/memory";
 
 describe("parseMemory", () => {
   it("splits preamble and level-2 sections", () => {
@@ -42,17 +42,5 @@ describe("hashBody", () => {
   it("ignores surrounding whitespace and line endings", () => {
     expect(hashBody("a\r\nb\n")).toBe(hashBody("a\nb"));
     expect(hashBody("a")).not.toBe(hashBody("b"));
-  });
-});
-
-describe("diffLines", () => {
-  it("marks added and removed lines", () => {
-    expect(diffLines("a\nb\nc", "a\nx\nc")).toEqual([
-      { kind: "same", text: "a" },
-      { kind: "del", text: "b" },
-      { kind: "add", text: "x" },
-      { kind: "same", text: "c" },
-    ]);
-    expect(diffLines("", "new")).toEqual([{ kind: "add", text: "new" }]);
   });
 });

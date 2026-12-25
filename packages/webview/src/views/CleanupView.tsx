@@ -1,118 +1,111 @@
-import { count } from "@agent-coordinator/core";
 import { useEffect, useState } from "react";
+import type { WorktreeSettings } from "@agent-coordinator/core";
 import { formatBytes } from "../components/format";
-import { Icon } from "../components/Icon";
+import { PageHead } from "../components/PageHead";
+import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { useStore } from "../store";
 
-const POLICY: Record<string, string> = {
-  onMerge: "Worktrees are removed when you merge a thread.",
-  idle: "Worktrees are removed after a merge, and after a thread sits idle.",
-  never: "Worktrees are only removed when you clean up here.",
-};
-
-/** Worktree disk use, the cleanup setting, and the worktrees that can go now. */
+/** How much room the threads' copies of the repo take, which of them can go now, and which go on their own. */
 export function CleanupView() {
-  const app = useStore((s) => s.app)!;
+  const u = useStore((s) => s.app?.worktreeUsage);
+  const settings = useStore((s) => s.app!.worktreeSettings);
   const candidates = useStore((s) => s.cleanup);
-  const busy = useStore((s) => s.busy);
   const go = useStore((s) => s.go);
-  const [unticked, setUnticked] = useState<Set<string>>(new Set());
-  // The sidebar can reopen straight onto this page (VS Code rebuilds hidden views).
+  const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
+  const [removing, remove] = usePending(candidates);
   useEffect(() => {
-    if (!useStore.getState().cleanup) send({ type: "listCleanup" });
+    send({ type: "listCleanup" });
   }, []);
-  const u = app.worktreeUsage;
-  const s = app.worktreeSettings;
 
   const removable = (candidates ?? []).filter((c) => !c.keptBecause);
   const chosen = removable.filter((c) => !unticked.has(c.threadId));
   const frees = chosen.reduce((sum, c) => sum + (c.bytes ?? 0), 0);
+  const toggle = (id: string) => {
+    const next = new Set(unticked);
+    if (!next.delete(id)) next.add(id);
+    setUnticked(next);
+  };
 
   return (
-    <div className="stack pad">
-      <header className="form-head">
-        <button type="button" className="icon-btn" aria-label="Back to threads" onClick={() => go({ cleanup: false })}>
-          <Icon name="back" />
-        </button>
-        <h1>Worktrees</h1>
-      </header>
-      {u && (
-        <section className="card">
-          <div className="card-title">
-            <Icon name="folder" />
-            {formatBytes(u.bytes)} of {formatBytes(u.maxBytes)} · {u.count} of {count(u.maxCount, "worktree")}
-          </div>
-          <Meter value={u.bytes ?? 0} max={u.maxBytes} />
-          <p className="small muted">
-            {POLICY[s.cleanup]} {s.deleteMergedBranches ? "Merged branches go with them." : "Branches are kept."} A worktree with
-            uncommitted changes is always kept.{" "}
-            <button type="button" className="link" onClick={() => send({ type: "openWorktreeSettings" })}>
-              Change in Settings
-            </button>
-          </p>
-        </section>
-      )}
-      <section className="stack">
-        <h2 className="field-label">CLEAN UP NOW</h2>
+    <div className="screen">
+      <PageHead back="Back to threads" onBack={() => go({ at: "threads" })} title="Clean up" />
+      <div className="scroll pad stack">
         {candidates === null ? (
           <p className="muted">Looking…</p>
         ) : candidates.length === 0 ? (
-          <p className="muted">Nothing to clean up: no merged, archived or long-idle threads have a worktree.</p>
+          <>
+            <p>Nothing to clean up.</p>
+            <p className="muted">Merged, archived and long-idle threads show here while they still have their own copy of the repo.</p>
+          </>
         ) : (
-          <ul className="cleanup-list">
-            {candidates.map((c) => (
-              <li key={c.threadId}>
-                <label className="check" data-disabled={!!c.keptBecause}>
-                  <input
-                    type="checkbox"
-                    disabled={!!c.keptBecause}
-                    checked={!c.keptBecause && !unticked.has(c.threadId)}
-                    onChange={(e) => {
-                      const next = new Set(unticked);
-                      if (e.target.checked) next.delete(c.threadId);
-                      else next.add(c.threadId);
-                      setUnticked(next);
-                    }}
-                  />
-                  <span className="grow col">
-                    <span>{c.name}</span>
-                    <span className="small muted">{c.keptBecause ? `Kept: ${c.keptBecause}` : c.reason}</span>
-                  </span>
-                  <span className="mono small">{formatBytes(c.bytes)}</span>
-                </label>
-              </li>
-            ))}
-          </ul>
+          <>
+            <p>Removing a thread's copy of the repo frees its space and keeps the thread. The copy comes back if you use the thread again.</p>
+            <ul className="cards">
+              {candidates.map((c) => (
+                <li key={c.threadId} className="card">
+                  {c.keptBecause ? (
+                    <div className="check">
+                      <span className="grow">
+                        {c.name}
+                        <span className="muted small block">
+                          Kept: {c.keptBecause}.{" "}
+                          <button type="button" className="link" onClick={() => go({ at: "thread", id: c.threadId })}>
+                            Open thread
+                          </button>
+                        </span>
+                      </span>
+                      <span className="muted count">{formatBytes(c.bytes)}</span>
+                    </div>
+                  ) : (
+                    <label className="check">
+                      <input type="checkbox" disabled={removing} checked={!unticked.has(c.threadId)} onChange={() => toggle(c.threadId)} />
+                      <span className="grow">
+                        {c.name}
+                        <span className="muted small block">{c.reason}</span>
+                      </span>
+                      <span className="muted count">{formatBytes(c.bytes)}</span>
+                    </label>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </>
         )}
-        <p className="hint">
-          <Icon name="shield" size={12} />
-          Running threads are never listed. Removing a worktree keeps the thread, and it comes back when you use the thread again.
+        {removable.length > 0 && (
+          <div className="row">
+            <button
+              type="button"
+              className="btn"
+              disabled={!chosen.length || removing}
+              onClick={() => {
+                remove();
+                send({ type: "cleanUp", ids: chosen.map((c) => c.threadId) });
+              }}
+            >
+              {removing ? "Removing…" : `Remove ${chosen.length}${frees ? ` and free ${formatBytes(frees)}` : ""}`}
+            </button>
+          </div>
+        )}
+        <p className="muted small">
+          {u && `${u.count} of ${u.maxCount} copies in use, ${formatBytes(u.bytes)} of ${formatBytes(u.maxBytes)}. `}
+          {policy(settings)}{" "}
+          <button type="button" className="link" onClick={() => send({ type: "openWorktreeSettings" })}>
+            Change when they are removed
+          </button>
         </p>
-        <div className="row">
-          <button
-            type="button"
-            className="btn"
-            disabled={chosen.length === 0 || !!busy}
-            onClick={() => send({ type: "cleanUp", ids: chosen.map((c) => c.threadId) })}
-          >
-            Remove {chosen.length}
-            {frees > 0 && ` · frees ${formatBytes(frees)}`}
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={() => go({ cleanup: false })}>
-            Done
-          </button>
-        </div>
-      </section>
+      </div>
     </div>
   );
 }
 
-export function Meter({ value, max }: { value: number; max: number }) {
-  const pct = Math.min(100, Math.round((value / max) * 100));
-  return (
-    <div className="meter" data-warn={pct >= 80} role="meter" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-      <span style={{ width: `${pct}%` }} />
-    </div>
-  );
+function policy(s: WorktreeSettings): string {
+  switch (s.cleanup) {
+    case "onMerge":
+      return "They are removed when you merge.";
+    case "idle":
+      return `They are removed when you merge, or after ${s.idleDays} idle days.`;
+    default:
+      return "They are only removed when you do it here.";
+  }
 }

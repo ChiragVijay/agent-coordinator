@@ -1,283 +1,447 @@
-import { useEffect, useState } from "react";
-import { count, type DiffFile, diffStats, type MergeStrategy, type Thread } from "@agent-coordinator/core";
+import { lazy, memo, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { count, type DiffFile, diffStats, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
+import { ErrorBar } from "../components/ErrorBar";
+import { FilePath } from "../components/FilePath";
+import { placeFocus } from "../components/focus";
+import { listed } from "../components/format";
 import { Icon } from "../components/Icon";
+import { Merging, Notice, Problem } from "../components/notices";
+import { PageHead } from "../components/PageHead";
+import { DiffCount } from "../components/ThreadRow";
+import { markOf, useNow } from "../components/threads";
+import { usePending } from "../components/usePending";
 import { send } from "../host";
-import { useStore } from "../store";
+import { back, type Screen } from "../screen";
+import { mergeBox, threadBox, useStore } from "../store";
+
+/** Drawing code takes a large library, so it is loaded with the first diff. */
+const FileChanges = lazy(() => import("../components/Diff").then((m) => ({ default: m.FileChanges })));
+
+/** Files after this many changed lines start folded, so a large review opens fast. */
+const OPEN_LINES = 400;
 
 /** A thread's changes against its base branch, file by file, with the merge sheet. */
-export function ReviewView({ id }: { id: string }) {
+export function ReviewView({ screen }: { screen: Extract<Screen, { at: "thread" | "review" }> }) {
+  const { id } = screen;
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
   const entry = useStore((s) => s.diffs[id]);
-  const clearPreflight = useStore((s) => s.clearPreflight);
-  // The sidebar can reopen straight onto this page (VS Code rebuilds hidden views).
-  useEffect(() => {
-    if (!useStore.getState().diffs[id]) send({ type: "loadDiff", id });
-  }, [id]);
-  const result = useStore((s) => s.mergeResults[id]);
+  const failure = useStore((s) => s.app?.mergeFailed[id]);
+  const stats = useStore((s) => s.app?.stats[id]);
+  const now = useNow();
   const go = useStore((s) => s.go);
-  const [merging, setMerging] = useState(false);
+  const startMerge = useStore((s) => s.startMerge);
+  const [sheet, setSheet] = useState(false);
+  const mergeButton = useRef<HTMLButtonElement>(null);
+  const running = now.app.merging.includes(id);
+  const [ran, setRan] = useState(running);
+  if (ran !== running) {
+    setRan(running);
+    // The merge its sheet asked for is over, and this page says how it went.
+    if (failure) setSheet(false);
+  }
+  // Read again whenever the thread's changes do, so the review is never of an older version.
+  const version = stats && `${stats.files} ${stats.added} ${stats.removed}`;
+  useEffect(() => {
+    send({ type: "loadDiff", id });
+  }, [id, version]);
 
-  if (!thread) return null;
+  if (!thread) return <p className="muted pad">Loading…</p>;
   const files = entry?.diff?.files ?? [];
-  const stats = diffStats(files);
+  const total = diffStats(files);
   const canMerge = !thread.merged && thread.status !== "archived" && files.length > 0;
+  // Also when this page was built after the merge began, and there is no sheet to say so.
+  const merging = running && !thread.merged;
+  const toThread = () => go(back(screen));
+  let lines = 0;
 
   return (
-    <div className="thread">
-      <header className="thread-head">
-        <button type="button" className="icon-btn" aria-label="Back to the thread" onClick={() => go({ review: false })}>
-          <Icon name="back" />
-        </button>
-        <h1 className="thread-name">Review: {thread.name}</h1>
-        <button type="button" className="icon-btn" aria-label="Reload changes" onClick={() => send({ type: "loadDiff", id })}>
-          <Icon name="refresh" />
-        </button>
-      </header>
-      <section className="timeline">
-        {result && <MergeOutcome thread={thread} />}
-        {!entry ? (
-          <p className="muted">Reading changes…</p>
-        ) : entry.error ? (
-          <p className="notice">{entry.error}</p>
-        ) : files.length === 0 ? (
-          <p className="muted">No changes against {thread.baseBranch} yet.</p>
-        ) : (
-          <>
-            <p className="review-summary">
-              <strong>What changed:</strong> {count(stats.files, "file")}{" "}
-              <span className="mono">
-                <span className="add">+{stats.added}</span> <span className="del">−{stats.removed}</span>
-              </span>{" "}
-              <span className="muted">against {thread.baseBranch}</span>
-            </p>
-            {files.map((f) => (
-              <FileDiff key={f.path} thread={thread} file={f} />
-            ))}
-          </>
-        )}
-      </section>
-      <footer className="thread-foot">
-        <div className="actions">
-          {canMerge && (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                clearPreflight(id);
-                send({ type: "mergePreflight", id });
-                setMerging(true);
-              }}
-            >
-              <Icon name="branch" />
-              Merge…
-            </button>
-          )}
-          <button type="button" className="btn btn-secondary" onClick={() => go({ review: false })}>
-            <Icon name="chat" />
-            Ask for changes
+    <div className="screen">
+      <PageHead
+        back="Back to the thread"
+        onBack={toThread}
+        mark={markOf(now, thread)}
+        title={thread.name}
+        sub={
+          files.length > 0 && (
+            <>
+              {count(total.files, "file")} changed <DiffCount {...total} />
+            </>
+          )
+        }
+      >
+        {files.length > 0 && (
+          <button type="button" className="icon-btn" aria-label="Open all changes in the editor" title="Open all changes in the editor" onClick={() => send({ type: "openDiff", id })}>
+            <Icon name="open" />
           </button>
+        )}
+      </PageHead>
+      <section className="scroll" aria-label="Changes">
+        {/* The keyboard starts inside, where the arrow keys scroll. */}
+        <div tabIndex={-1} data-autofocus="">
+          {thread.merged ? (
+            <Merged thread={thread}>
+              {thread.status === "archived" && (
+                <div className="row">
+                  <button type="button" className="btn btn-secondary" onClick={() => go({ at: screen.from ?? "threads" })}>
+                    {screen.from === "chat" ? "Back to the chat" : "Back to threads"}
+                  </button>
+                </div>
+              )}
+            </Merged>
+          ) : (
+            failure && !merging && <MergeFailed thread={thread} failure={failure} />
+          )}
+          {!entry ? (
+            <p className="muted pad">Reading changes…</p>
+          ) : entry.error ? (
+            <div className="pad">
+              <Notice>{entry.error}</Notice>
+            </div>
+          ) : files.length === 0 ? (
+            !thread.merged && <p className="muted pad">No changes yet.</p>
+          ) : (
+            files.map((f) => {
+              const open = lines < OPEN_LINES;
+              lines += f.added + f.removed;
+              return <FileSection key={f.path} threadId={id} file={f} startOpen={open} />;
+            })
+          )}
         </div>
-      </footer>
-      {merging && <MergeSheet thread={thread} onClose={() => setMerging(false)} />}
+      </section>
+      {merging ? (
+        <footer className="foot bar">
+          <Merging />
+        </footer>
+      ) : files.length > 0 && thread.status !== "archived" ? (
+        <footer className="foot bar">
+          <div className="row">
+            {canMerge && (
+              <button
+                type="button"
+                // When Codex can fix it, that is the way on, not the same merge again.
+                className={failure && fixable(failure) ? "btn btn-secondary" : "btn"}
+                ref={mergeButton}
+                onClick={() => {
+                  startMerge(id);
+                  setSheet(true);
+                }}
+              >
+                Merge…
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary" onClick={toThread}>
+              Ask for changes
+            </button>
+          </div>
+        </footer>
+      ) : null}
+      {sheet && canMerge && (
+        <MergeSheet
+          thread={thread}
+          onClose={() => {
+            setSheet(false);
+            mergeButton.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function FileDiff({ thread, file: f }: { thread: Thread; file: DiffFile }) {
-  const [open, setOpen] = useState(true);
+const FileSection = memo(function FileSection({ threadId, file: f, startOpen }: { threadId: string; file: DiffFile; startOpen: boolean }) {
+  const [open, setOpen] = useState(startOpen);
+  const kind = { add: "new", delete: "deleted", rename: "renamed", update: null }[f.kind];
+  const show = (line?: number) => send({ type: "openDiffFile", id: threadId, path: f.path, ...(line && { line }) });
   return (
-    <section className="file-diff">
+    <section className="file" aria-label={f.path}>
       <div className="file-head">
-        <button type="button" className="steps-head grow" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span className={open ? "chev open" : "chev"}>
-            <Icon name="chevron" size={12} />
-          </span>
-          <code className="grow">
-            {f.oldPath ? `${f.oldPath} → ` : ""}
-            {f.path}
-          </code>
-          {f.kind !== "update" && <span className="pill">{f.kind === "add" ? "new" : f.kind === "delete" ? "deleted" : "renamed"}</span>}
-          <span className="mono small">
-            <span className="add">+{f.added}</span> <span className="del">−{f.removed}</span>
-          </span>
+        <button type="button" className="icon-btn" aria-expanded={open} aria-label={`Changes in ${f.path}`} onClick={() => setOpen(!open)}>
+          <Icon name="chevron" />
         </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={`Open ${f.path} in the diff editor`}
-          title="Open in editor"
-          onClick={() => send({ type: "openDiffFile", id: thread.id, path: f.path })}
-        >
-          <Icon name="window" size={12} />
+        <button type="button" className="line-btn grow" aria-label={`Open ${f.path} in the diff editor`} onClick={() => show()}>
+          <FilePath path={f.path} title={`${f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}\nOpen in the diff editor`} />
+          {kind && <span className="muted">{kind}</span>}
+          <DiffCount added={f.added} removed={f.removed} />
         </button>
       </div>
       {open &&
         (f.binary ? (
-          <p className="muted small">Binary file; open it in the editor to compare.</p>
+          <p className="hunk-head">Not a text file. Open it in the editor to compare.</p>
         ) : (
-          <div className="diff mono">
-            {f.hunks.map((h, i) => (
-              <div key={i} className="hunk">
-                <div className="hunk-head">{h.header}</div>
-                {h.lines.map((l, j) => (
-                  <div key={j} className={l.op === "+" ? "diff-add" : l.op === "-" ? "diff-del" : undefined}>
-                    <span className="diff-sign">{l.op}</span>
-                    <span className="diff-text">{l.text}</span>
-                  </div>
-                ))}
-              </div>
-            ))}
-            {f.truncated && <div className="muted">Cut short here; open the file in the editor for the rest.</div>}
-          </div>
+          <>
+            {f.hunks.length > 0 && (
+              <Suspense fallback={<p className="hunk-head">Reading changes…</p>}>
+                <FileChanges file={f} onLine={show} />
+              </Suspense>
+            )}
+            {f.truncated && <p className="hunk-head">Cut short here. Open it in the editor for the rest.</p>}
+          </>
         ))}
     </section>
   );
-}
+});
 
+/**
+ * The last step before a merge. A native modal dialog, so it takes the focus, keeps it, closes
+ * on Escape and gives it back. Once the merge runs there is no way back, so there is no way out
+ * either: it stays, and says that it is merging, until the host says how it went.
+ */
 function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => void }) {
   const pre = useStore((s) => s.preflight[t.id]);
   const settings = useStore((s) => s.app?.worktreeSettings);
-  const busy = useStore((s) => s.busy);
-  const [strategy, setStrategy] = useState<MergeStrategy>("squash");
-  const [message, setMessage] = useState<string | null>(null);
-  const [removeWorktree, setRemoveWorktree] = useState(settings?.cleanup !== "never");
-  const [deleteBranch, setDeleteBranch] = useState(settings?.deleteMergedBranches ?? true);
-  const [archive, setArchive] = useState(true);
+  const typed = useStore((s) => s.drafts[mergeBox(t.id)]);
+  const setDraft = useStore((s) => s.setDraft);
+  const startMerge = useStore((s) => s.startMerge);
+  const [separate, setSeparate] = useState(false);
+  const [tidy, setTidy] = useState(settings?.cleanup !== "never");
+  // Until the host reports an error; however else it ends, this sheet is gone.
+  const [asked, merge] = usePending();
+  const merging = useStore((s) => s.app?.merging.includes(t.id) ?? false) || asked;
+  const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    if (pre && message === null) setMessage(pre.message);
-  }, [pre, message]);
+    if (!dialog.current?.open) dialog.current?.showModal();
+  }, []);
+  // The button that was pressed goes away, so the keyboard goes to the sheet. Escape is stopped
+  // before the browser hears of it: a page may refuse only the first of two attempts to close.
+  useEffect(() => {
+    if (!merging) return;
+    // It is in sight already. Scrolling to it would move the frames VS Code puts around this page.
+    dialog.current?.focus({ preventScroll: true });
+    const stay = (e: KeyboardEvent) => {
+      if (e.key === "Escape") e.preventDefault();
+    };
+    window.addEventListener("keydown", stay);
+    return () => window.removeEventListener("keydown", stay);
+  }, [merging]);
 
-  const blocked = !pre || pre.checks.some((c) => !c.ok);
-  const merge = () => {
-    if (blocked || !message?.trim()) return;
+  const deletesBranch = settings?.deleteMergedBranches ?? true;
+  const message = typed ?? pre?.message ?? "";
+  const failed = pre?.checks.filter((c) => !c.ok) ?? [];
+  const conflict = isConflict(failed);
+  // An old git cannot look ahead for conflicts; the check passes and says so.
+  const uncertain = pre?.checks.find((c) => c.ok && c.detail)?.detail;
+  const ready = !!pre && failed.length === 0 && message.trim().length > 0 && !merging;
+  const submit = () => {
+    if (!ready) return;
+    merge();
     send({
       type: "mergeThread",
       id: t.id,
-      strategy,
+      strategy: separate ? "merge" : "squash",
       message: message.trim(),
-      removeWorktree,
-      deleteBranch: removeWorktree && deleteBranch,
-      archive,
+      removeWorktree: tidy,
+      deleteBranch: tidy && deletesBranch,
+      archive: tidy,
     });
-    onClose();
   };
 
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet" role="dialog" aria-label={`Merge ${t.name}`} onClick={(e) => e.stopPropagation()}>
-        <h2>
-          Merge into <span className="mono">{t.baseBranch}</span>
-        </h2>
-        <fieldset className="field">
-          <legend className="field-label">HOW</legend>
-          <div className="choice-grid">
-            {(
-              [
-                ["squash", "Squash", "One commit on " + t.baseBranch],
-                ["merge", "Merge commit", "Keeps the thread's commits"],
-              ] as const
-            ).map(([value, title, sub]) => (
-              <label key={value} className="choice" data-selected={strategy === value}>
-                <input type="radio" name="strategy" checked={strategy === value} onChange={() => setStrategy(value)} />
-                <span className="choice-title">{title}</span>
-                <span className="choice-sub">{sub}</span>
-              </label>
-            ))}
+    <dialog
+      ref={dialog}
+      className="sheet"
+      aria-labelledby="merge-title"
+      tabIndex={-1}
+      onClose={onClose}
+      onClick={(e) => e.target === dialog.current && !merging && onClose()}
+    >
+      <form
+        className="stack pad"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <div>
+          <h2 id="merge-title">Merge into {t.baseBranch}</h2>
+          <div className="muted small" role="status">
+            {merging ? <Merging /> : !pre ? "Checking that it can merge…" : conflict ? `It conflicts with ${t.baseBranch}.` : failed.length ? "Something is in the way." : `Ready. ${uncertain ?? `No conflicts with ${t.baseBranch}.`}`}
           </div>
-        </fieldset>
-        <label className="field">
-          <span className="field-label">COMMIT MESSAGE</span>
-          <textarea className="text-input" rows={3} value={message ?? ""} onChange={(e) => setMessage(e.target.value)} />
-          <span className="field-help">Uncommitted work in the worktree is committed to the thread's branch with this message first.</span>
-        </label>
-        <fieldset className="field">
-          <legend className="field-label">AFTER MERGE</legend>
-          <label className="check">
-            <input type="checkbox" checked={removeWorktree} onChange={(e) => setRemoveWorktree(e.target.checked)} />
-            Remove the worktree
-          </label>
-          <label className="check" data-disabled={!removeWorktree}>
-            <input type="checkbox" checked={removeWorktree && deleteBranch} disabled={!removeWorktree} onChange={(e) => setDeleteBranch(e.target.checked)} />
-            Delete the branch
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={archive} onChange={(e) => setArchive(e.target.checked)} />
-            Archive the thread
-          </label>
-        </fieldset>
-        <ul className="checks" aria-label="Before merging">
-          {!pre ? (
-            <li className="muted">Checking…</li>
-          ) : (
-            pre.checks.map((c) => (
-              <li key={c.label} data-ok={c.ok}>
-                <Icon name={c.ok ? "check" : "close"} size={12} />
-                <span className="grow">
-                  {c.label}
-                  {c.detail && <span className="muted small"> · {c.detail}</span>}
-                </span>
-              </li>
-            ))
-          )}
-        </ul>
-        <div className="row">
-          <button type="button" className="btn" disabled={blocked || !message?.trim() || !!busy} onClick={merge}>
-            Merge
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
-            Cancel
-          </button>
         </div>
-      </div>
+        {!merging && (
+          <>
+            {failed.length > 0 ? (
+              <>
+                <ul className="stack" aria-label="Before you can merge">
+                  {failed.map((c) => (
+                    <li key={c.label} className="card-head problem">
+                      <Icon name="alert" />
+                      <span className="grow wrap">{c.detail ?? c.label}</span>
+                    </li>
+                  ))}
+                </ul>
+                {conflict && <ConflictHelp thread={t} />}
+              </>
+            ) : (
+              <>
+                <label className="field">
+                  <span className="label">Commit message</span>
+                  <textarea
+                    className="input"
+                    rows={2}
+                    maxLength={10_000}
+                    value={message}
+                    onChange={(e) => setDraft(mergeBox(t.id), e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
+                    }}
+                  />
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={tidy} onChange={(e) => setTidy(e.target.checked)} />
+                  <span className="grow">
+                    Clean up after merge
+                    <span className="muted small block">
+                      {deletesBranch ? "Removes the thread's copy and branch, and archives the thread." : "Removes the thread's copy and archives the thread. The branch stays."}
+                    </span>
+                  </span>
+                </label>
+                <details>
+                  <summary className="line-btn">
+                    <Icon name="chevron" />
+                    Options
+                  </summary>
+                  <label className="check">
+                    <input type="checkbox" checked={separate} onChange={(e) => setSeparate(e.target.checked)} />
+                    <span className="grow">
+                      Keep the thread's own commits
+                      <span className="muted small block">Adds a merge commit instead of one combined commit.</span>
+                    </span>
+                  </label>
+                </details>
+              </>
+            )}
+            <div className="row">
+              {conflict ? (
+                <AskToFix thread={t} ask={resolve(t, [])} />
+              ) : failed.length > 0 ? (
+                <button type="button" className="btn" onClick={() => startMerge(t.id)}>
+                  Check again
+                </button>
+              ) : (
+                // The sheet puts this where "Merge…" was: the second half of a double click is not a yes.
+                <button type="submit" className="btn" disabled={!ready} onClick={(e) => e.detail > 1 && e.preventDefault()}>
+                  {tidy ? "Merge and clean up" : "Merge"}
+                </button>
+              )}
+              <button type="button" className="btn btn-quiet" onClick={onClose}>
+                Cancel
+              </button>
+            </div>
+          </>
+        )}
+        <ErrorBar />
+      </form>
+    </dialog>
+  );
+}
+
+/** Conflicts alone are something the agent can sort out; the rest is up to the user. */
+const isConflict = (checks: readonly MergeCheck[]) => checks.length === 1 && !!checks[0]?.label.startsWith("No conflicts");
+
+const ConflictHelp = ({ thread: t }: { thread: Thread }) => (
+  <p>Codex can bring {t.baseBranch} into this thread and sort the conflicts out.</p>
+);
+
+/** The most output that goes into a message. */
+const MAX_OUTPUT = 10_000;
+
+/** The end of what git or a hook printed, from the start of a line. That is where it says what is wrong. */
+function ending(output: string): string {
+  if (output.length <= MAX_OUTPUT) return output;
+  const end = output.slice(-MAX_OUTPUT);
+  return `…\n${end.slice(end.indexOf("\n") + 1)}`;
+}
+
+/** A failure that is in the thread's own work. The rest, such as changes in the user's folder, is up to the user. */
+const fixable = (f: MergeFailure) => f.conflicts.length > 0 || f.output !== null;
+
+const resolve = (t: Thread, files: readonly string[]) =>
+  `Merge ${t.baseBranch} into this branch and resolve the conflicts${files.length ? ` in ${files.join(", ")}` : ""}.`;
+
+const fix = (t: Thread, f: MergeFailure) =>
+  f.conflicts.length > 0
+    ? resolve(t, f.conflicts)
+    : `This branch could not be merged into ${t.baseBranch}. ${f.message} Fix what caused it. The output:\n\n${ending(f.output ?? "")}`;
+
+/** Hands a failed merge to the agent: this writes the message, and the user reads it and sends it. */
+function AskToFix({ thread: t, ask }: { thread: Thread; ask: string }) {
+  const go = useStore((s) => s.go);
+  const setDraft = useStore((s) => s.setDraft);
+  return (
+    <button
+      type="button"
+      className="btn"
+      onClick={() => {
+        const box = threadBox(t.id);
+        const typed = useStore.getState().drafts[box] ?? "";
+        if (!typed.includes(ask)) setDraft(box, typed ? `${typed}\n${ask}` : ask);
+        go(back(useStore.getState().screen));
+      }}
+    >
+      Ask Codex to fix it
+    </button>
+  );
+}
+
+/** For the card that says what came of a merge. The sheet that asked for it is gone, and the keyboard with it. */
+function useOutcome() {
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // It is above the changes, which may have been scrolled away from it.
+    card.current?.closest(".scroll")?.scrollTo({ top: 0 });
+    return placeFocus(() => card.current);
+  }, []);
+  return card;
+}
+
+function Merged({ thread: t, children }: { thread: Thread; children: ReactNode }) {
+  const result = useStore((s) => s.mergeResults[t.id]);
+  const card = useOutcome();
+  if (!t.merged) return null;
+  const tidied = result?.ok
+    ? [result.worktreeRemoved && "removed its copy", result.branchDeleted && "deleted the branch", result.archived && "archived the thread"].filter((x) => x !== false)
+    : [];
+  return (
+    <div className="pad">
+      <section className="card merged" role="status" ref={card} tabIndex={-1}>
+        <div className="card-head">
+          <Icon name="check" />
+          <p className="grow">
+            Merged into {t.merged.into} as <code>{t.merged.commit.slice(0, 7)}</code>.{tidied.length > 0 && ` Also ${listed(tidied)}.`}
+          </p>
+        </div>
+        {children}
+      </section>
     </div>
   );
 }
 
-function MergeOutcome({ thread: t }: { thread: Thread }) {
-  const result = useStore((s) => s.mergeResults[t.id]);
-  if (!result) return null;
-  if (result.ok) {
-    return (
-      <section className="card merged">
-        <div className="card-title">
-          <Icon name="check" />
-          Merged into {result.into}
-        </div>
-        <p className="small mono">
-          {result.commit.slice(0, 7)} · {result.strategy === "squash" ? "squash" : "merge commit"} · just now
-        </p>
-        <ul className="digest small">
-          {result.worktreeRemoved && <li>Worktree removed</li>}
-          {result.branchDeleted && <li>Branch deleted</li>}
-          {result.archived && <li>Thread archived</li>}
-        </ul>
-      </section>
-    );
-  }
+function MergeFailed({ thread: t, failure: f }: { thread: Thread; failure: MergeFailure }) {
+  const card = useOutcome();
+  // What went wrong, and then what to do about it, when that is for the user to do.
+  const [, title = f.message, advice] = /^(.+?\.)\s+([A-Z].*)$/s.exec(f.message) ?? [];
   return (
-    <section className="stopped">
-      <div className="approval-title">
-        <Icon name="info" />
-        {result.message}
-      </div>
-      <p className="small muted">{t.baseBranch} is untouched; nothing was committed there.</p>
-      {result.conflicts.length > 0 && (
-        <ul className="digest small">
-          {result.conflicts.map((f) => (
-            <li key={f}>
-              <code>{f}</code>
-            </li>
-          ))}
-        </ul>
-      )}
-      {t.worktreePath && (
-        <div className="row">
-          <button type="button" className="btn btn-secondary" onClick={() => send({ type: "openWorktree", id: t.id, newWindow: true })}>
-            <Icon name="window" />
-            Open worktree
-          </button>
-        </div>
-      )}
-    </section>
+    <div className="pad" role="alert">
+      <Problem title={title} ref={card}>
+        <p>Nothing was merged. {t.baseBranch} is as it was.</p>
+        {advice && <p>{advice}</p>}
+        {f.output && <code className="well">{f.output}</code>}
+        {f.conflicts.length > 0 && (
+          <>
+            <ul className="small">
+              {f.conflicts.map((path) => (
+                <li key={path}>{path}</li>
+              ))}
+            </ul>
+            <ConflictHelp thread={t} />
+          </>
+        )}
+        {fixable(f) && (
+          <div className="row">
+            <AskToFix thread={t} ask={fix(t, f)} />
+          </div>
+        )}
+      </Problem>
+    </div>
   );
 }

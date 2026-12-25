@@ -26,7 +26,11 @@ export const AgentId = z.union([
 ]);
 export type AgentId = z.infer<typeof AgentId>;
 
-export const ThreadStatus = z.enum(["idle", "running", "awaiting-approval", "paused", "archived"]);
+/** `paused` was a status in earlier builds; a thread that still has it reads as idle. */
+export const ThreadStatus = z.preprocess(
+  (s) => (s === "paused" ? "idle" : s),
+  z.enum(["idle", "running", "awaiting-approval", "archived"]),
+);
 export type ThreadStatus = z.infer<typeof ThreadStatus>;
 
 /** Token counts for one turn or a whole thread, as the agent reports them. */
@@ -200,7 +204,6 @@ export const ThreadEvent = z.discriminatedUnion("type", [
   agentEvent("error"),
 ]);
 export type ThreadEvent = z.infer<typeof ThreadEvent>;
-export type ThreadEventType = ThreadEvent["type"];
 
 export const Editor = z.enum(["user", "coordinator"]);
 export type Editor = z.infer<typeof Editor>;
@@ -247,13 +250,3 @@ export const MemoryView = z.object({
   proposals: z.array(MemoryProposal),
 });
 export type MemoryView = z.infer<typeof MemoryView>;
-
-export const Handoff = z.object({
-  id: z.string(),
-  from: z.string(),
-  to: z.string(),
-  body: z.string(),
-  createdAt: z.string(),
-  consumedAt: z.string().nullable(),
-});
-export type Handoff = z.infer<typeof Handoff>;

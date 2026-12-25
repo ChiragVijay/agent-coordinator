@@ -3,12 +3,15 @@
  * every incoming message with these schemas, so drift between the two builds fails loudly.
  */
 import { z } from "zod";
+import { ChatEvent, ChatState } from "./chat";
 import { DiffStats, ThreadDiff } from "./diff";
 import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, StorageMode, Thread, ThreadEvent } from "./schema";
 
 export const RepoState = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), root: z.string(), branch: z.string() }),
-  z.object({ ok: z.literal(false), reason: z.string() }),
+  /** `empty`: it has no commit yet, and threads start from one. The `openSourceControl` message leads to it. */
+  z.object({ ok: z.literal(true), root: z.string(), branch: z.string(), empty: z.boolean().default(false) }),
+  /** `fix` is what the page offers to do about it: the `openFolder` or `initRepository` message. */
+  z.object({ ok: z.literal(false), reason: z.string(), fix: z.enum(["open-folder", "init-repository"]).nullable().default(null) }),
 ]);
 export type RepoState = z.infer<typeof RepoState>;
 
@@ -19,7 +22,7 @@ export type WorktreeFolder = z.infer<typeof WorktreeFolder>;
 /** Whether an agent can run here, found by looking on PATH and asking the agent itself. */
 export const AgentStatus = z.object({
   agent: AgentId,
-  state: z.enum(["ready", "signed-out", "not-found", "error", "coming-later"]),
+  state: z.enum(["ready", "signed-out", "not-found", "error"]),
   /** The executable that will run, and its version, when found. */
   path: z.string().nullable(),
   version: z.string().nullable(),
@@ -68,6 +71,15 @@ export type CleanupCandidate = z.infer<typeof CleanupCandidate>;
 export const MergeCheck = z.object({ label: z.string(), ok: z.boolean(), detail: z.string().nullable() });
 export type MergeCheck = z.infer<typeof MergeCheck>;
 
+/** Why nothing was merged: in a sentence, with what git or a commit hook printed about it, if anything. */
+export const MergeFailure = z.object({
+  ok: z.literal(false),
+  message: z.string(),
+  output: z.string().nullable(),
+  conflicts: z.array(z.string()),
+});
+export type MergeFailure = z.infer<typeof MergeFailure>;
+
 export const MergeResult = z.discriminatedUnion("ok", [
   z.object({
     ok: z.literal(true),
@@ -78,7 +90,7 @@ export const MergeResult = z.discriminatedUnion("ok", [
     branchDeleted: z.boolean(),
     archived: z.boolean(),
   }),
-  z.object({ ok: z.literal(false), message: z.string(), conflicts: z.array(z.string()) }),
+  MergeFailure,
 ]);
 export type MergeResult = z.infer<typeof MergeResult>;
 
@@ -94,7 +106,6 @@ export const AppState = z.object({
     .nullable(),
   repo: RepoState,
   threads: z.array(Thread),
-  summaries: z.record(z.string(), z.string()),
   memory: MemoryView,
   agents: z.array(AgentStatus),
   /** When agents were last looked for; null while the first scan runs. */
@@ -105,6 +116,11 @@ export const AppState = z.object({
   worktreeSettings: WorktreeSettings,
   /** Threads whose turn another VS Code window on the same repository is running now. */
   elsewhere: z.array(z.string()).default([]),
+  chat: ChatState.default({ running: false, elsewhere: false, previous: false }),
+  /** Threads being merged right now. A merge cannot be called back once it has started. */
+  merging: z.array(z.string()).default([]),
+  /** Threads whose last merge failed, until they are merged, sent a message or archived. */
+  mergeFailed: z.record(z.string(), MergeFailure).default({}),
 });
 export type AppState = z.infer<typeof AppState>;
 
@@ -114,7 +130,8 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("busy"), busy: z.boolean(), label: z.string().optional() }),
   z.object({ type: z.literal("error"), message: z.string() }),
   z.object({ type: z.literal("navigate"), view: z.enum(["chat", "threads", "memory", "new-thread"]) }),
-  z.object({ type: z.literal("openThread"), id: z.string() }),
+  /** `review` opens its changes, which also say why a merge failed. */
+  z.object({ type: z.literal("openThread"), id: z.string(), review: z.boolean().optional() }),
   /** New events for a thread whose log the webview already has. */
   z.object({ type: z.literal("appendEvents"), threadId: z.string(), events: z.array(ThreadEvent) }),
   /** Agent text as it streams; replaced by the stored message when the item completes. */
@@ -131,19 +148,25 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mergeResult"), threadId: z.string(), result: MergeResult }),
   z.object({ type: z.literal("cleanup"), candidates: z.array(CleanupCandidate) }),
   z.object({ type: z.literal("openCleanup") }),
+  /** The coordinator chat's whole log, in answer to `loadChat` and after `newChat`. */
+  z.object({ type: z.literal("chat"), events: z.array(ChatEvent) }),
+  z.object({ type: z.literal("appendChat"), events: z.array(ChatEvent) }),
+  /** The coordinator's reply as it streams, action block included (see `splitReply`). */
+  z.object({ type: z.literal("chatDelta"), itemId: z.string(), text: z.string() }),
+  z.object({ type: z.literal("chatActivity"), text: z.string().nullable() }),
 ]);
 export type HostMessage = z.infer<typeof HostMessage>;
 
 const id = z.string().min(1);
 const name = z.string().trim().min(1).max(80);
+const message = z.string().trim().min(1).max(100_000);
 
 export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready") }),
   z.object({ type: z.literal("refresh") }),
-  z.object({ type: z.literal("createThread"), name, agent: AgentId }),
+  /** Starts a thread. With a `task`, it is the agent's first message and names the thread unless `name` does. */
+  z.object({ type: z.literal("createThread"), agent: AgentId, name: name.optional(), task: message.optional() }),
   z.object({ type: z.literal("renameThread"), id, name }),
-  z.object({ type: z.literal("pauseThread"), id }),
-  z.object({ type: z.literal("resumeThread"), id }),
   z.object({ type: z.literal("archiveThread"), id }),
   z.object({ type: z.literal("restoreThread"), id }),
   z.object({ type: z.literal("discardThread"), id }),
@@ -156,14 +179,17 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("openMemoryFile") }),
   z.object({ type: z.literal("switchStorage") }),
   z.object({ type: z.literal("openWorktreeSettings") }),
-  z.object({ type: z.literal("sendMessage"), id, text: z.string().trim().min(1).max(100_000) }),
+  z.object({ type: z.literal("sendMessage"), id, text: message }),
   z.object({ type: z.literal("interruptTurn"), id }),
   z.object({ type: z.literal("respondApproval"), id, requestId: z.string().min(1), decision: ApprovalDecision }),
   z.object({ type: z.literal("restartSession"), id }),
   z.object({ type: z.literal("openLogs") }),
   z.object({ type: z.literal("rescanAgents") }),
   z.object({ type: z.literal("loadDiff"), id }),
-  z.object({ type: z.literal("openDiffFile"), id, path: z.string().min(1) }),
+  /** Opens a file's changes in VS Code's diff editor, at a line of the file as it is now. */
+  z.object({ type: z.literal("openDiffFile"), id, path: z.string().min(1), line: z.number().int().positive().optional() }),
+  /** Opens all of a thread's changes in one editor. */
+  z.object({ type: z.literal("openDiff"), id }),
   z.object({ type: z.literal("mergePreflight"), id }),
   z.object({
     type: z.literal("mergeThread"),
@@ -176,5 +202,18 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("listCleanup") }),
   z.object({ type: z.literal("cleanUp"), ids: z.array(id).min(1) }),
+  z.object({ type: z.literal("openFolder") }),
+  z.object({ type: z.literal("openSourceControl") }),
+  /** Makes the open folder a git repository. */
+  z.object({ type: z.literal("initRepository") }),
+  z.object({ type: z.literal("loadChat") }),
+  z.object({ type: z.literal("askCoordinator"), text: message }),
+  z.object({ type: z.literal("stopCoordinator") }),
+  /** Starts the conversation over; memory and threads stay. */
+  z.object({ type: z.literal("newChat") }),
+  /** Brings back the chat that the last `newChat` set aside, while the new one is still empty. */
+  z.object({ type: z.literal("previousChat") }),
+  z.object({ type: z.literal("takeSuggestion"), id }),
+  z.object({ type: z.literal("dismissSuggestion"), id }),
 ]);
 export type WebviewMessage = z.infer<typeof WebviewMessage>;

@@ -8,3 +8,4 @@ out/
 packages/extension/LICENSE
 packages/extension/media/webview/
 .vscode-test/
+.pnpm-store/

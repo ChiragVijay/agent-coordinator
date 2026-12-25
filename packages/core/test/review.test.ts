@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cleanupCandidates, folderSize, whyRemovable } from "../src/node/cleanup";
 import { exists } from "../src/node/fsutil";
 import { Git } from "../src/node/git";
@@ -79,6 +79,35 @@ describe("merge", () => {
     expect(threads.get(t.id).merged?.into).toBe("main");
   });
 
+  it("keeps saying that merged work was merged, whatever is thrown away afterwards", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "feature.txt"), "feature\n");
+    await threads.merge(t.id, opts);
+    await expect(threads.discard(t.id)).rejects.toThrow(/nothing left to discard/);
+    expect(threads.get(t.id)).toMatchObject({ discarded: false, merged: { into: "main" } });
+
+    // Merged, with its worktree kept: that can go, and the merge still stands.
+    const kept = await threads.create({ name: "Kept", agent: "codex" });
+    writeFileSync(path.join(kept.worktreePath!, "kept.txt"), "kept\n");
+    await threads.merge(kept.id, { ...opts, removeWorktree: false, deleteBranch: false, archive: false });
+    expect(await threads.discard(kept.id)).toMatchObject({ discarded: false, worktreePath: null, branch: null, merged: { into: "main" } });
+    expect(existsSync(path.join(repo, "kept.txt"))).toBe(true);
+  });
+
+  it("merges once when Merge is pressed twice", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "feature.txt"), "feature\n");
+    // Its own commit, so the squashed one on main is never the very same commit.
+    git(wt, "add", ".");
+    git(wt, "commit", "-qm", "By the thread");
+    const keep = { ...opts, removeWorktree: false, deleteBranch: false, archive: false };
+    const [first, second] = await Promise.all([threads.merge(t.id, keep), threads.merge(t.id, keep)]);
+    expect(first.result.ok).toBe(true);
+    expect(second.result).toMatchObject({ ok: false, message: expect.stringMatching(/no changes that main does not already have/) });
+    expect(git(repo, "rev-list", "--count", "HEAD").trim()).toBe("2");
+    expect(git(repo, "status", "--short")).toBe("");
+  });
+
   it("makes a merge commit and keeps the worktree when asked", async () => {
     const { repo, threads, t, wt } = await setup();
     writeFileSync(path.join(wt, "f.txt"), "f\n");
@@ -102,7 +131,7 @@ describe("merge", () => {
     const pre = await mergePreflight(new Git(), repo, threads.get(t.id));
     expect(pre.conflicts).toEqual(["README.md"]);
     const { result } = await threads.merge(t.id, opts);
-    expect(result).toEqual({ ok: false, message: "Merge stopped: 1 conflict with main.", conflicts: ["README.md"] });
+    expect(result).toEqual({ ok: false, message: "Merge stopped: 1 conflict with main.", output: null, conflicts: ["README.md"] });
     expect(git(repo, "rev-parse", "HEAD").trim()).toBe(head);
     expect(git(repo, "status", "--porcelain").trim()).toBe("");
     expect(existsSync(wt)).toBe(true);
@@ -164,6 +193,41 @@ describe("merge", () => {
     git(repo, "checkout", "-q", "-b", "elsewhere");
     r = await threads.merge(t.id, opts);
     expect(r.result.ok ? "" : r.result.message).toMatch(/No folder has main checked out/);
+  });
+
+  it("says what a commit hook printed when it refuses, on the thread's side and on main's, and leaves main as it was", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "x.txt"), "x\n");
+    const hook = path.join(repo, ".git", "hooks", "pre-commit");
+    mkdirSync(path.dirname(hook), { recursive: true });
+    const refuse = (when: string) => writeFileSync(hook, `#!/bin/sh\n${when} || exit 0\necho 'src/a.ts:1 no-var'\necho '1 problem' >&2\nexit 1\n`, { mode: 0o755 });
+    refuse("true");
+    const onThread = (await threads.merge(t.id, opts)).result;
+    expect(onThread).toEqual({ ok: false, message: "The thread's changes could not be committed.", output: "src/a.ts:1 no-var\n1 problem", conflicts: [] });
+    refuse('[ "$(git branch --show-current)" = main ]');
+    const onMain = (await threads.merge(t.id, opts)).result;
+    expect(onMain).toEqual({ ok: false, message: "The merge could not be committed.", output: "src/a.ts:1 no-var\n1 problem", conflicts: [] });
+    expect(git(repo, "status", "--porcelain")).toBe("");
+    expect(git(repo, "rev-list", "--count", "HEAD").trim()).toBe("1");
+    // Once the hook lets it, the same thread merges.
+    refuse("false");
+    expect((await threads.merge(t.id, opts)).result.ok).toBe(true);
+  });
+
+  it("asks for a name and an email when git has none, which is not for the agent to fix", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "x.txt"), "x\n");
+    git(repo, "config", "--unset", "user.email");
+    // Git makes no email up from the machine's name, and takes none from this machine's own settings.
+    git(repo, "config", "user.useConfigOnly", "true");
+    for (const name of ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL", "EMAIL"]) vi.stubEnv(name, undefined);
+    // An empty file: git on Windows cannot read Node's name for the null device.
+    const none = path.join(tempDir(), "gitconfig");
+    writeFileSync(none, "");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", none);
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    const { result } = await threads.merge(t.id, opts).finally(() => vi.unstubAllEnvs());
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/^Git needs your name and email/), output: null });
   });
 
   it("refuses when there is nothing to merge", async () => {

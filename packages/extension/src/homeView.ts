@@ -18,8 +18,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
       enableScripts: true,
       localResourceRoots: [webviewRoot],
     };
-    const attachment = this.controller.attach(view.webview);
-    view.onDidDispose(() => attachment.dispose());
+    this.controller.attach(view);
     view.webview.html = this.html(view.webview, webviewRoot);
   }
 
@@ -29,7 +28,8 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
     const nonce = makeNonce();
     const csp = [
       "default-src 'none'",
-      `style-src ${webview.cspSource}`,
+      // The diffs colour their code with inline styles. Scripts stay with the nonce.
+      `style-src ${webview.cspSource} 'unsafe-inline'`,
       `font-src ${webview.cspSource}`,
       `img-src ${webview.cspSource} data:`,
       `script-src 'nonce-${nonce}'`,

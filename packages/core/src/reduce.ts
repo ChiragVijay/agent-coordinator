@@ -1,3 +1,4 @@
+import { count } from "./ids";
 import type { Thread, ThreadEvent, ThreadStatus } from "./schema";
 
 /**
@@ -23,7 +24,8 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
         worktreePath: null,
         keptReason: null,
         branch: event.payload.branchDeleted ? null : t.branch,
-        discarded: t.discarded || event.payload.discarded,
+        // What was merged stays merged, whatever happens to the thread's own copy afterwards.
+        discarded: t.discarded || (event.payload.discarded && !t.merged),
       };
     case "worktree-kept":
       return { ...t, keptReason: event.payload.reason };
@@ -39,14 +41,14 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
       return {
         ...t,
         status: live(t, "awaiting-approval"),
-        note: event.payload.kind === "command" ? `Wants to run ${event.payload.title}` : event.payload.title,
+        note: event.payload.kind === "command" ? `Wants to run ${event.payload.title}` : `Wants to ${lowerFirst(event.payload.title)}`,
         pendingApprovals: [...t.pendingApprovals.filter((id) => id !== event.payload.requestId), event.payload.requestId],
       };
     case "approval-decision": {
       // The agent can ask several things at once; the thread waits until every one is answered.
       const pendingApprovals = t.pendingApprovals.filter((id) => id !== event.payload.requestId);
       return pendingApprovals.length
-        ? { ...t, pendingApprovals }
+        ? { ...t, note: `${count(pendingApprovals.length, "approval")} waiting`, pendingApprovals }
         : { ...t, status: live(t, "running"), note: null, pendingApprovals };
     }
     case "usage":
@@ -66,6 +68,10 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
       // Steps (messages, commands, file changes) live in the log, not the snapshot.
       return t;
   }
+}
+
+function lowerFirst(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
 /** Agent activity moves a thread between idle, running and waiting, but never out of the archive. */

@@ -18,3 +18,5 @@ export function formatTokens(n: number): string {
   return `${(n / 1_000_000).toFixed(1)}M`;
 }
 
+/** "a", "a and b", "a, b and c". */
+export const listed = (words: readonly string[]): string => new Intl.ListFormat("en-GB").format(words);
