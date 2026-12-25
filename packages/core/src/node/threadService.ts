@@ -400,6 +400,11 @@ export class ThreadService {
         result: { ok: false as const, message, output: output.trim() || null, conflicts },
         events: [] as ThreadEvent[],
       });
+      /** Git said no. Only the user can tell it who they are, so that has its own words and no output to hand on. */
+      const refused = async (message: string, output: string, conflicts: string[] = []) =>
+        (await this.git.knowsUser(this.repoRoot))
+          ? fail(message, conflicts, output)
+          : fail("Git needs your name and email to commit. Set user.name and user.email with git config, then merge again.");
       const pre = await this.preflight(id);
       if (pre.blocking) return fail(pre.blocking.detail ?? pre.blocking.label);
       const into = pre.target as string; // Set whenever nothing blocks: a missing target fails a check.
@@ -411,7 +416,7 @@ export class ThreadService {
         try {
           await this.git.commitAll(t.worktreePath, opts.message);
         } catch (err) {
-          return fail("The thread's changes could not be committed.", [], gitMessage(err));
+          return refused("The thread's changes could not be committed.", gitMessage(err));
         }
         const again = await this.git.mergeConflicts(this.repoRoot, t.baseBranch, branch);
         if (again?.length) return fail(`Merge stopped: ${count(again.length, "conflict")} with ${t.baseBranch}.`, again);
@@ -429,13 +434,13 @@ export class ThreadService {
           .filter((l) => /^(UU|AA|DD|AU|UA|DU|UD) /.test(l))
           .map((l) => l.slice(3));
         await this.git.exec(into, opts.strategy === "squash" ? ["reset", "--merge"] : ["merge", "--abort"]);
-        return fail("Git stopped the merge.", conflicts, merged.stderr || merged.stdout);
+        return refused("Git stopped the merge.", merged.stderr || merged.stdout, conflicts);
       }
       if (opts.strategy === "squash") {
         const committed = await this.git.exec(into, ["commit", "-q", "-m", opts.message]);
         if (committed.code !== 0) {
           await this.git.exec(into, ["reset", "--merge"]);
-          return fail("The merge could not be committed.", [], committed.stderr || committed.stdout);
+          return refused("The merge could not be committed.", committed.stderr || committed.stdout);
         }
       }
       const commit = await this.git.revParse(into, "HEAD");

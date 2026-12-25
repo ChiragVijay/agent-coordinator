@@ -12,6 +12,8 @@
 - **New chat** can be undone: the empty chat offers the previous one until you ask something.
 - A folder without git, or a window without a folder, offers the button that fixes it.
 - A merge that has started says so everywhere and cannot look cancelled, and merged work always reads as merged.
+- A merge that fails says why and shows what git or the commit hook printed, stays marked on the thread, and can be handed to Codex with one click.
+- A repository without a commit says that threads need one before you write a task.
 - Pause and Resume are gone; they only disabled the message box.
 - Review a thread's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
 - Each thread shows how full its conversation is.

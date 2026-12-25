@@ -91,6 +91,11 @@ export class Git {
     return r.code === 0 ? r.stdout.trim() || null : null;
   }
 
+  /** Whether git knows who commits here. Without a name and an email it refuses to. */
+  async knowsUser(cwd: string): Promise<boolean> {
+    return (await this.exec(cwd, ["var", "GIT_COMMITTER_IDENT"])).code === 0;
+  }
+
   async hasCommits(cwd: string): Promise<boolean> {
     try {
       await this.run(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]);

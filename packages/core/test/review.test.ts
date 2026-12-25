@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cleanupCandidates, folderSize, whyRemovable } from "../src/node/cleanup";
 import { exists } from "../src/node/fsutil";
 import { Git } from "../src/node/git";
@@ -209,6 +210,19 @@ describe("merge", () => {
     // Once the hook lets it, the same thread merges.
     refuse("false");
     expect((await threads.merge(t.id, opts)).result.ok).toBe(true);
+  });
+
+  it("asks for a name and an email when git has none, which is not for the agent to fix", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "x.txt"), "x\n");
+    git(repo, "config", "--unset", "user.email");
+    // Git makes no email up from the machine's name, and takes none from this machine's own settings.
+    git(repo, "config", "user.useConfigOnly", "true");
+    for (const name of ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL", "EMAIL"]) vi.stubEnv(name, undefined);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    const { result } = await threads.merge(t.id, opts).finally(() => vi.unstubAllEnvs());
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/^Git needs your name and email/), output: null });
   });
 
   it("refuses when there is nothing to merge", async () => {
