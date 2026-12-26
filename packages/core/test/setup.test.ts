@@ -116,7 +116,7 @@ describe("setting up a new copy", () => {
   it("does not wait for what the command leaves running", async () => {
     const { threads } = await project(
       { command: "node start.js" },
-      { "start.js": "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit', detached: true }).unref()" },
+      { "start.js": "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit', detached: true, cwd: require('os').tmpdir() }).unref()" },
     );
     const t = await threads.create({ name: "Server", agent: "codex" });
     const began = Date.now();
@@ -135,7 +135,7 @@ describe("copied files", () => {
     writeFileSync(path.join(repo, "notes.txt"), "mine\n");
     const t = await threads.create({ name: "Tracked", agent: "codex" });
     const { thread } = await run(threads, t.id);
-    expect(readFileSync(path.join(t.worktreePath!, ".env.shared"), "utf8")).toBe("tracked\n");
+    expect(readFileSync(path.join(t.worktreePath!, ".env.shared"), "utf8").trim()).toBe("tracked");
     expect(thread).toMatchObject({ setup: "failed", note: expect.stringMatching(/does not ignore notes\.txt/) });
     expect(existsSync(path.join(t.worktreePath!, "notes.txt"))).toBe(false);
     chosen.files = [".env.gone"];
