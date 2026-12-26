@@ -33,7 +33,7 @@ export class Attention implements vscode.Disposable {
       this.soon(threadId, () => this.tell(threadId, status === "failed"));
     } else if (events.some((e) => e.type === "setup")) {
       const t = this.find(threadId);
-      if (t && setupWaits(t)) this.soon(threadId, () => this.show(`${plain(t.name)} could not be set up.`, true, { type: "openThread", id: threadId }));
+      if (t && setupWaits(t)) this.soon(threadId, () => this.show(`${plain(t.name)} needs you to finish its setup.`, true, { type: "openThread", id: threadId }));
     }
   }
 

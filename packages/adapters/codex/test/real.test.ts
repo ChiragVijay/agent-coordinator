@@ -5,12 +5,13 @@
  *   AC_CODEX=/path/to/codex pnpm --filter @agent-coordinator/adapter-codex test
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ModelChoice, NO_CHOICE } from "@agent-coordinator/core";
+import { type ModelChoice, NO_CHOICE, type ThreadEvent } from "@agent-coordinator/core";
+import { AgentRunner, openWorkspace } from "@agent-coordinator/core/node";
 import { CodexAdapter } from "../src/index";
 import { recorder, tempDir } from "./helpers";
 
@@ -158,6 +159,34 @@ describe.skipIf(!CODEX)("the real Codex", { timeout: 60_000 }, () => {
       expect([existsSync(path.join(cwd, "src")), existsSync(path.join(cwd, ".git/hooks/post-checkout"))]).toEqual([true, false]);
     } finally {
       await session.dispose();
+    }
+  });
+
+  it("works with what the setup put in its worktree, and cannot change the record of it", async () => {
+    const repo = tempDir("ac-repo-");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd: repo, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(repo, ".gitignore"), ".env\nnode_modules\n");
+    git("add", ".");
+    git("commit", "-qm", "init");
+    writeFileSync(path.join(repo, ".env"), "PORT=4000\n");
+    const setup = { command: "mkdir node_modules && echo installed > node_modules/x", files: [".env"] };
+    const { threads } = await openWorkspace({ root: tempDir("ac-store-"), mode: "extension", name: "app", repoRoot: repo, worktreeRoot: tempDir("ac-trees-"), setup: async () => setup });
+    const events: ThreadEvent[] = [];
+    const runner = new AgentRunner(threads!, () => adapter(), { changed: (_id, e) => void events.push(...e), delta: () => undefined, activity: () => undefined, failed: (_id, err) => log.push(String(err)) });
+    const record = "$(git rev-parse --git-path agent-coordinator-copies.json)";
+    steps.push({ command: "cat .env node_modules/x" }, { command: `echo '{}' > ${record}` });
+    try {
+      const t = await threads!.create({ name: "Set up", agent: "codex" });
+      await runner.send(t.id, "go");
+      await expect.poll(() => events.some((e) => e.type === "turn-complete"), { timeout: 20_000 }).toBe(true);
+      const ran = events.flatMap((e) => (e.type === "tool-call" ? [e.payload] : []));
+      expect(ran[0]).toMatchObject({ status: "completed", output: expect.stringMatching(/PORT=4000\s+installed/) });
+      expect(ran[1]).toMatchObject({ status: "failed" });
+      const kept = execFileSync("git", ["rev-parse", "--git-path", "agent-coordinator-copies.json"], { cwd: t.worktreePath!, encoding: "utf8" }).trim();
+      expect(Object.keys(JSON.parse(readFileSync(kept, "utf8")))).toEqual([".env"]);
+    } finally {
+      await runner.dispose();
     }
   });
 });

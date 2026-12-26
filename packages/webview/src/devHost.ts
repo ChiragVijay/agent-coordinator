@@ -329,7 +329,9 @@ export function installDevHost(search = location.search): void {
       case "startThread":
         if (thread(msg.id).setup) {
           active(msg.id, "Setting up");
+          if (!msg.skipSetup) record(msg.id, { type: "setup", payload: { result: "due", note: null } });
           await wait(msg.skipSetup ? 0 : 900);
+          if (!msg.skipSetup && thread(msg.id).setup !== "due") return;
           record(msg.id, { type: "setup", payload: { result: msg.skipSetup ? "skipped" : "done", note: null } });
         }
         return work(msg.id, thread(msg.id).queued?.text ?? "", thread(msg.id).queued?.by);

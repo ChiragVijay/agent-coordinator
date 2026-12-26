@@ -114,6 +114,9 @@ export function read(events: readonly ThreadEvent[]): Reading {
       case "turn-started":
         out.stoppedAt = -1;
         return;
+      case "worktree-restored":
+        out.stoppedAt = -1;
+        break;
       case "approval-decision":
         if (asked.delete(e.payload.requestId) && !asked.size) turn.waited += Math.max(0, Date.parse(e.ts) - Date.parse(askedAt));
         return;

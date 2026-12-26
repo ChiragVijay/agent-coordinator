@@ -152,18 +152,20 @@ describe("setting up before the agent starts", () => {
     expect(w.threads.get(a.id)).toMatchObject({ setup: "failed", note: "Setup was stopped." });
 
     const again = w.runner.start(a.id);
+    // While it runs again, it does not ask for the user any more.
+    await expect.poll(() => w.threads.get(a.id)).toMatchObject({ setup: "due", note: null });
     const b = await w.threads.create({ name: "B", agent: "codex", queued: queued("go") });
     const starting = w.runner.start(b.id);
     await expect.poll(() => w.activity.filter((x) => x === "Setting up").length).toBe(3);
     await w.runner.dispose("closed");
     await Promise.all([again, starting]);
+    expect(w.threads.get(a.id)).toMatchObject({ setup: "due", queued: { text: "hello" } });
     expect(w.threads.get(b.id)).toMatchObject({ setup: "due", queued: { text: "go" } });
 
     go(0);
     const next = await windowOn(root, repo, 5, setup);
     next.runner.startQueued(5);
-    await expect.poll(() => next.sent).toEqual(["go"]);
-    expect(next.threads.get(a.id).setup).toBe("failed");
+    await expect.poll(() => next.sent.toSorted()).toEqual(["go", "hello"]);
     await next.runner.dispose();
   });
 });

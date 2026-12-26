@@ -131,6 +131,11 @@ describe("the whole way through", () => {
     expect(text()).toContain("Setup was stopped.");
     await type("Message Codex", "More");
     expect((control("Send") as HTMLButtonElement).disabled).toBe(true);
+    await click("Try again");
+    expect(text()).toContain("Codex starts once its copy is set up");
+    expect(text()).not.toContain("Setup was stopped.");
+    await click("Stop");
+    expect(text()).toContain("Setup was stopped.");
     await click("Start anyway");
     await pass(200);
     expect(text()).toContain("Started without setting up its copy.");

@@ -190,7 +190,7 @@ export class Git {
     const files: string[] = [];
     const copies = await this.copies(dir);
     for (const f of await this.ignoredEntries(dir)) {
-      if ((await holdsWork(dir, f.replace(/\/$/, ""), f.endsWith("/"), copies))) files.push(f);
+      if (await holdsWork(dir, f.replace(/\/$/, ""), f.endsWith("/"), copies)) files.push(f);
     }
     if (!files.length) return null;
     return `${files.slice(0, 3).join(", ")}${files.length > 3 ? ` and ${files.length - 3} more` : ""}`;

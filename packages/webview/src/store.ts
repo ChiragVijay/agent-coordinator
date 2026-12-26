@@ -189,6 +189,8 @@ export const useStore = create<UiStore>((set, get) => ({
         });
         // One that waits for its copy to be set up is safe in the log too.
         const asked = msg.events.find((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user"));
+        // Its first message is in the log from the start, and waits there for as long as the setup needs the user.
+        if (s.firstTask?.id === id && msg.events.some((e) => e.type === "setup")) set({ firstTask: null });
         if (asked && "text" in asked.payload) {
           if (s.firstTask?.id === id) set({ firstTask: null });
           set(delivered(get(), threadBox(id), asked.payload.text));

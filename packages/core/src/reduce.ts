@@ -37,7 +37,7 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
       return { ...t, ...event.payload };
     case "setup": {
       const { result, note } = event.payload;
-      return { ...t, setup: result === "asks" || result === "failed" ? result : null, note, markedDone: false };
+      return { ...t, setup: result === "done" || result === "skipped" ? null : result, note, markedDone: false };
     }
     case "queued":
       return { ...t, queued: event.payload, markedDone: false };

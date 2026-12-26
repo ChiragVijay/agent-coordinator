@@ -247,11 +247,11 @@ export const ThreadEvent = z.discriminatedUnion("type", [
     type: z.literal("worktree-created"),
     payload: z.object({ worktreePath: z.string(), branch: z.string(), baseBranch: z.string(), setup: SetupState.nullable().default(null) }),
   }),
-  /** How setting up the copy went. What the command printed is never kept, as it can hold secrets. */
+  /** How setting up the copy went, or that the user has it run again (`due`). What the command printed is never kept, as it can hold secrets. */
   z.object({
     ...base,
     type: z.literal("setup"),
-    payload: z.object({ result: z.enum(["done", "skipped", "asks", "failed"]), note: z.string().nullable() }),
+    payload: z.object({ result: z.enum([...SetupState.options, "done", "skipped"]), note: z.string().nullable() }),
   }),
   z.object({ ...base, type: z.literal("queued"), payload: Queued }),
   z.object({ ...base, type: z.literal("marked-done"), payload: z.object({ done: z.boolean() }) }),

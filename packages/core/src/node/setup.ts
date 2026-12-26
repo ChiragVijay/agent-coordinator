@@ -96,7 +96,7 @@ async function copyInto(git: Git, from: string, to: string, file: string, output
   let there = folder;
   while (!(await exists(there))) there = path.dirname(there);
   if (!(await isInside(there, to))) throw new Error(`${name} would land outside the task's copy, so it was not copied.`);
-  if (!(await git.ignores(to, name))) throw new Error(`Git does not ignore ${name} on this branch, so a merge would commit it. It was not copied.`);
+  if (!(await git.ignores(to, name))) throw new Error(`Git does not ignore ${name} on this branch, so a merge would commit it. Add it to .gitignore there, or take it off the list in Settings.`);
   await fs.mkdir(folder, { recursive: true });
   const data = await fs.readFile(source);
   await git.noteCopy(to, name, data);
@@ -129,8 +129,10 @@ const DRAIN_MS = 500;
 
 function runCommand(command: string, cwd: string, output: (text: string) => void, signal: AbortSignal): Promise<string | null> {
   return new Promise((resolve) => {
+    // Without what VS Code sets for its own programs, as in its terminals.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ELECTRON|VSCODE)_/i.test(name)));
     // Its own process group, except on Windows, so that stopping it stops everything it started.
-    const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, { cwd, env, shell: true, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     let force: NodeJS.Timeout | undefined;
     const stop = () => {
       endTree(child, "SIGTERM");

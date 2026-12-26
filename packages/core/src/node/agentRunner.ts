@@ -243,7 +243,13 @@ export class AgentRunner {
     if (this.disposed) return false;
     const stop = new AbortController();
     this.hooks.activity(threadId, "Setting up");
-    const over = this.threads.setUp(threadId, { how, signal: stop.signal, output: this.hooks.setupStarts?.(threadId) ?? (() => undefined) });
+    const output = this.hooks.setupStarts?.(threadId) ?? (() => undefined);
+    const run = async () => {
+      // It waited for the user, and does not any more: every window should see that.
+      if (how === "confirmed") await this.store(threadId, [{ type: "setup", payload: { result: "due", note: null } }]);
+      return this.threads.setUp(threadId, { how, signal: stop.signal, output });
+    };
+    const over = run();
     this.settingUp.set(threadId, { stop, over });
     try {
       const { thread, events } = await over;
