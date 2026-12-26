@@ -28,18 +28,21 @@ export async function cleanupCandidates(
     if (!(await opts.exists(t.worktreePath))) continue;
     const reason = whyRemovable(t, opts.now);
     if (!reason) continue;
-    const changes = await git.status(t.worktreePath, true).catch(() => null);
+    let keptBecause: string | null = null;
+    try {
+      const changes = await git.status(t.worktreePath, true);
+      const work = changes.length ? null : await git.ignoredWork(t.worktreePath);
+      if (changes.length) keptBecause = count(changes.length, "uncommitted file");
+      else if (work) keptBecause = `it has ignored files that may be yours: ${work}`;
+    } catch {
+      keptBecause = "git could not read this worktree";
+    }
     out.push({
       threadId: t.id,
       name: t.name,
       bytes: opts.sizes[t.id] ?? null,
       reason,
-      keptBecause:
-        changes === null
-          ? "git could not read this worktree"
-          : changes.length
-            ? `${count(changes.length, "uncommitted file")}`
-            : null,
+      keptBecause,
     });
   }
   return out;

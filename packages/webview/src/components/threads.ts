@@ -31,8 +31,8 @@ export function wants(now: Now, t: Thread): Want | null {
   if (now.app.elsewhere.includes(t.id) || busy(now, t)) return null;
   if (t.status === "awaiting-approval") return "Needs approval";
   if (t.status !== "idle" || t.merged || t.queued) return null;
-  if (now.app.mergeFailed[t.id]) return "Merge failed";
   if (t.markedDone) return null;
+  if (now.app.mergeFailed[t.id]) return "Merge failed";
   if (t.note) return "Stopped";
   return now.app.stats[t.id] ? "Ready to review" : null;
 }

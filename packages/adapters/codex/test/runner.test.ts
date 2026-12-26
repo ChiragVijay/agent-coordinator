@@ -313,6 +313,35 @@ describe("threads that wait their turn", () => {
     }
   });
 
+  it("excludes a different folder task in a window with a stale task list", async () => {
+    const { threads, runner, repo, root, until } = await setup();
+    const a = await threads.create({ name: "A", agent: "codex", place: "folder" });
+    const b = await threads.create({ name: "B", agent: "codex", place: "folder", queued: queued("hello") });
+    const other = (await openWorkspace({ root, mode: "extension", name: "app", repoRoot: repo })).threads!;
+    const second = new AgentRunner(other, () => null, {
+      changed: () => undefined,
+      delta: () => undefined,
+      activity: () => undefined,
+      failed: (_id, err) => {
+        throw err;
+      },
+    });
+    try {
+      await runner.send(a.id, "please wait");
+      await until(a.id, (t) => t.status === "running");
+      await expect(second.send(b.id, "now")).rejects.toThrow(/working in your folder/);
+      await second.start(b.id);
+      expect(other.get(b.id).queued?.text).toBe("hello");
+      await runner.interrupt(a.id);
+      await free(runner, a.id);
+      await second.start(b.id);
+      expect(other.get(b.id).queued).toBeNull();
+    } finally {
+      await runner.dispose();
+      await second.dispose();
+    }
+  });
+
   it("work in the user's folder one at a time, and only read when that is all they may do", async () => {
     const { repo, threads, runner, until } = await setup();
     try {

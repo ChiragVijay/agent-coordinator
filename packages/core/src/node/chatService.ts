@@ -160,7 +160,8 @@ export class ChatService {
   }
 
   private async tellFinished(): Promise<void> {
-    if (this.turn || this.waiting || this.disposed || !this.finished.size) return;
+    // If another window owns an open turn, sync() wakes us when it ends.
+    if (this.turn || this.log.open || this.waiting || this.disposed || !this.finished.size) return;
     const threads = [...this.finished.values()];
     this.finished.clear();
     try {
@@ -393,7 +394,13 @@ export class ChatService {
     const threads = new Map<string, string>();
     for (const s of suggestions) {
       // Work in the user's own folder has no review, so it takes their word: a message, or a click.
-      if (turn.report && s.type === "start-thread" && s.place === "folder") continue;
+      if (turn.report) {
+        if (s.type === "start-thread" && s.place === "folder") continue;
+        if (s.type === "message-thread") {
+          const target = this.ws.threads?.get(s.threadId);
+          if (!target || target.place === "folder" || target.markedDone) continue;
+        }
+      }
       try {
         const event = await this.carryOut(s, "coordinator", (id) => {
           const thread = threads.get(id);

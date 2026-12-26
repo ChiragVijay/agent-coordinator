@@ -44,6 +44,8 @@ const LOCK_STALE_MS = 10_000;
  * count, so a crash never leaves a thread locked.
  */
 export class TurnLeases {
+  /** Outside the thread id alphabet so no task can share this project-wide lease. */
+  static readonly folder = "_folder";
   private readonly machine = machineKey();
   /** This window's id, unique per extension host. */
   readonly window: string;
@@ -185,7 +187,7 @@ export class TurnLeases {
   }
 
   private file(threadId: string): string {
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(threadId)) throw new Error(`Not a thread id: ${threadId}`);
+    if (threadId !== TurnLeases.folder && !/^[a-z0-9][a-z0-9-]*$/.test(threadId)) throw new Error(`Not a thread id: ${threadId}`);
     return path.join(this.dir, `${threadId}.json`);
   }
 

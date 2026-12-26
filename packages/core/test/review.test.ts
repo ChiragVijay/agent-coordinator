@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { cleanupCandidates, folderSize, unneededCopies, whyRemovable } from "../src/node/cleanup";
@@ -94,6 +94,103 @@ describe("merge", () => {
     expect(existsSync(path.join(repo, "kept.txt"))).toBe(true);
   });
 
+  it("protects ignored files in the destination from incoming tracked files", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(repo, ".git/info/exclude"), "local.txt\n");
+    writeFileSync(path.join(repo, "local.txt"), "local");
+    writeFileSync(path.join(wt, "local.txt"), "incoming");
+    git(wt, "add", "-f", "local.txt");
+    git(wt, "commit", "-qm", "feature");
+    const { result } = await threads.merge(t.id, opts);
+    expect(result.ok).toBe(false);
+    expect(readFileSync(path.join(repo, "local.txt"), "utf8")).toBe("local");
+  });
+
+  it("protects an ignored file that is in the way of an incoming folder", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(repo, ".git/info/exclude"), "/local\n");
+    writeFileSync(path.join(repo, "local"), "mine");
+    mkdirSync(path.join(wt, "local", "deep"), { recursive: true });
+    writeFileSync(path.join(wt, "local", "deep", "x.txt"), "incoming");
+    git(wt, "add", "-f", "local/deep/x.txt");
+    git(wt, "commit", "-qm", "feature");
+    const { result } = await threads.merge(t.id, opts);
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/would overwrite: local\./) });
+    expect(readFileSync(path.join(repo, "local"), "utf8")).toBe("mine");
+  });
+
+  it("merges a folder into the place of a file git tracks, and next to ignored files", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(repo, ".git/info/exclude"), "node_modules/\n");
+    mkdirSync(path.join(repo, "src", "node_modules"), { recursive: true });
+    writeFileSync(path.join(repo, "src", "node_modules", "a.js"), "a");
+    git(wt, "rm", "-q", "README.md");
+    for (const dir of ["README.md", "src"]) {
+      mkdirSync(path.join(wt, dir));
+      writeFileSync(path.join(wt, dir, "new.txt"), "new");
+    }
+    const { result } = await threads.merge(t.id, opts);
+    expect(result.ok).toBe(true);
+    expect(existsSync(path.join(repo, "README.md", "new.txt"))).toBe(true);
+    expect(existsSync(path.join(repo, "src", "node_modules", "a.js"))).toBe(true);
+  });
+
+  it("cleans up a copy with installed packages and build output, and names what it keeps one for", async () => {
+    const { repo, threads, t, wt, gitc } = await setup();
+    writeFileSync(path.join(repo, ".git/info/exclude"), "node_modules/\ndist/\n*.tsbuildinfo\n.env\n");
+    const fill = (dir: string) => {
+      for (const d of ["node_modules/a", "pkg/node_modules/b", "dist"]) {
+        mkdirSync(path.join(dir, d), { recursive: true });
+        writeFileSync(path.join(dir, d, "index.js"), "x");
+      }
+      writeFileSync(path.join(dir, "app.tsbuildinfo"), "{}");
+    };
+    fill(wt);
+    writeFileSync(path.join(wt, "feature.txt"), "feature");
+    expect((await threads.merge(t.id, opts)).result).toMatchObject({ ok: true, worktreeRemoved: true, branchDeleted: true });
+    expect(existsSync(wt)).toBe(false);
+
+    const other = await threads.create({ name: "Other", agent: "codex" });
+    fill(other.worktreePath!);
+    writeFileSync(path.join(other.worktreePath!, ".env"), "KEY=1");
+    const kept = await threads.archive(other.id);
+    expect(kept.keptReason).toMatch(/ignored files that may be yours: \.env\./);
+    const candidates = () => cleanupCandidates(gitc, threads.list(), { now: new Date(), sizes: {}, exists });
+    expect((await candidates()).map((c) => c.keptBecause)).toEqual(["it has ignored files that may be yours: .env"]);
+    rmSync(path.join(other.worktreePath!, ".env"));
+    expect((await candidates()).map((c) => c.keptBecause)).toEqual([null]);
+    await threads.removeWorktree(other.id, "cleanup");
+    expect(existsSync(other.worktreePath!)).toBe(false);
+  });
+
+  it("keeps ignored files through archive, restore and cleanup", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(repo, ".git/info/exclude"), "local.txt\n");
+    const local = path.join(wt, "local.txt");
+    writeFileSync(local, "local");
+    expect((await threads.archive(t.id)).keptReason).toMatch(/ignored files/);
+    await threads.restore(t.id);
+    await expect(threads.removeWorktree(t.id, "cleanup")).rejects.toThrow(/ignored files/);
+    writeFileSync(path.join(wt, "feature.txt"), "feature");
+    const { result } = await threads.merge(t.id, opts);
+    expect(result).toMatchObject({ ok: true, worktreeRemoved: false, branchDeleted: false });
+    expect(threads.get(t.id).keptReason).toMatch(/ignored files/);
+    expect(readFileSync(local, "utf8")).toBe("local");
+  });
+
+  it.each(["other", "--detach"])("refuses a task checkout on %s before committing", async (checkout) => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "a.txt"), "old");
+    git(wt, "add", ".");
+    git(wt, "commit", "-qm", "first");
+    git(wt, "checkout", ...(checkout === "other" ? ["-b", checkout] : [checkout]));
+    writeFileSync(path.join(wt, "a.txt"), "reviewed");
+    const { result } = await threads.merge(t.id, opts);
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining(t.branch!) });
+    expect(git(wt, "show", "HEAD:a.txt")).toBe("old");
+    expect(existsSync(path.join(repo, "a.txt"))).toBe(false);
+  });
+
   it("merges once when Merge is pressed twice", async () => {
     const { repo, threads, t, wt } = await setup();
     writeFileSync(path.join(wt, "feature.txt"), "feature\n");
@@ -103,7 +200,8 @@ describe("merge", () => {
     const keep = { ...opts, removeWorktree: false, deleteBranch: false, archive: false };
     const [first, second] = await Promise.all([threads.merge(t.id, keep), threads.merge(t.id, keep)]);
     expect(first.result.ok).toBe(true);
-    expect(second.result).toMatchObject({ ok: false, message: expect.stringMatching(/no changes that main does not already have/) });
+    expect(second.result).toMatchObject({ ok: false, message: "This task was already merged." });
+    await expect(threads.queue(t.id, { text: "More", after: null, by: "coordinator" })).rejects.toThrow(/merged/);
     expect(git(repo, "rev-list", "--count", "HEAD").trim()).toBe("2");
     expect(git(repo, "status", "--short")).toBe("");
   });

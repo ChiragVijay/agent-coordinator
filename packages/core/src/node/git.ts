@@ -1,8 +1,27 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFile, rm } from "node:fs/promises";
+import { copyFile, lstat, readdir, rm } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+
+/** Folders and files that tools make and can make again, by name. Losing one loses no work. */
+const REBUILDABLE = new Set(
+  (
+    "node_modules bower_components vendor pods dist build out bin obj target deriveddata coverage __pycache__ venv " +
+    ".venv .tox .next .nuxt .output .svelte-kit .turbo .cache .parcel-cache .vite .gradle .dart_tool .nyc_output " +
+    ".pytest_cache .mypy_cache .ruff_cache .eslintcache .ds_store thumbs.db"
+  ).split(" "),
+);
+const rebuildable = (file: string): boolean =>
+  /\.(tsbuildinfo|pyc)$/i.test(file) || file.split("/").some((part) => REBUILDABLE.has(part.toLowerCase()));
+
+/** Whether a folder has any file in it that cannot be made again. Stops at the first one. */
+async function holdsWork(dir: string): Promise<boolean> {
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    if (!rebuildable(e.name) && (!e.isDirectory() || (await holdsWork(path.join(dir, e.name))))) return true;
+  }
+  return false;
+}
 
 export class GitError extends Error {
   constructor(
@@ -147,8 +166,26 @@ export class Git {
     await this.run(cwd, ["worktree", "add", dir, branch]);
   }
 
-  /** Removes a worktree. Without `force`, git refuses when it has changes, which is what we want. */
+  /**
+   * Ignored files in a worktree that may be someone's work, such as `.env`, or null when there are
+   * none. Installed packages, build output and caches do not count.
+   */
+  async ignoredWork(dir: string): Promise<string | null> {
+    const out = await this.run(dir, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"]);
+    const files: string[] = [];
+    for (const f of out.split("\0")) {
+      if (!f || rebuildable(f)) continue;
+      // Git names only the folder when it tracks nothing in there, so what is inside still has to be looked at.
+      if (!f.endsWith("/") || (await holdsWork(path.join(dir, f)))) files.push(f);
+    }
+    if (!files.length) return null;
+    return `${files.slice(0, 3).join(", ")}${files.length > 3 ? ` and ${files.length - 3} more` : ""}`;
+  }
+
+  /** Without `force`, keeps a worktree that has work in ignored files, which git would remove without a word. */
   async removeWorktree(cwd: string, dir: string, force = false): Promise<void> {
+    const work = force ? null : await this.ignoredWork(dir);
+    if (work) throw new Error(`It has ignored files that may be yours: ${work}. Move them out, or use Discard to delete them.`);
     await this.run(cwd, ["worktree", "remove", ...(force ? ["--force", "--force"] : []), dir]);
   }
 
@@ -265,12 +302,33 @@ export class Git {
     return out.split("\0").filter(Boolean);
   }
 
-  /** Which of `files` sit in the checkout untracked (and not ignored), where a merge would refuse to overwrite them. */
+  /**
+   * What git does not track in the places where `files` would go: at the path itself, or a file
+   * where one of its folders has to be. Ignored files count too, as a merge overwrites them silently.
+   */
   async untrackedAmong(cwd: string, files: readonly string[]): Promise<string[]> {
+    /** Whether each folder on the way is something else than a folder now. A link to one counts: git replaces it. */
+    const taken = new Map<string, Promise<boolean>>();
+    const blocked = (dir: string): Promise<boolean> => {
+      let is = taken.get(dir);
+      if (!is) taken.set(dir, (is = lstat(path.join(cwd, dir)).then((s) => !s.isDirectory(), () => false)));
+      return is;
+    };
+    const places = new Set<string>();
+    for (const file of files) {
+      let place = file;
+      for (let at = file.indexOf("/"); at > 0; at = file.indexOf("/", at + 1)) {
+        if (!(await blocked(file.slice(0, at)))) continue;
+        place = file.slice(0, at);
+        break;
+      }
+      places.add(place);
+    }
+    const all = [...places];
     const found: string[] = [];
-    for (let i = 0; i < files.length; i += 200) {
-      const chunk = files.slice(i, i + 200);
-      const out = await this.run(cwd, ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", ...chunk]);
+    for (let i = 0; i < all.length; i += 200) {
+      const chunk = all.slice(i, i + 200);
+      const out = await this.run(cwd, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", ...chunk]);
       found.push(...out.split("\0").filter(Boolean));
     }
     return found;

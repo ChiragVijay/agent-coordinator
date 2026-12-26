@@ -5,6 +5,7 @@ import { hasTurnInProgress } from "../reduce";
 import type { AgentEvent, AgentId, ApprovalDecision, Editor, Thread, ThreadEvent } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
 import { KeyedQueue } from "./fsutil";
+import { TurnLeases } from "./lease";
 import { type NewEvent, ThreadError, type ThreadService } from "./threadService";
 
 export interface RunnerHooks {
@@ -54,14 +55,17 @@ export class AgentRunner {
     await this.deliver(threadId, text);
   }
 
-  /** Starts the thread's queued message now. Does nothing when it has none, or another window was first. */
-  async start(threadId: string): Promise<void> {
-    if (!this.busy.has(threadId)) await this.deliver(threadId, null);
+  /**
+   * Starts the thread's queued message now. Does nothing when it has none, or another window was
+   * first. False when it goes on waiting, because another window's task has the user's folder.
+   */
+  async start(threadId: string): Promise<boolean> {
+    return this.busy.has(threadId) || (await this.deliver(threadId, null));
   }
 
   /** Starts what is queued and need not wait any longer, oldest first, for as long as fewer than `limit` threads work. */
   startQueued(limit: number): void {
-    const waiting = this.threads.list().filter((t) => t.queued && t.status === "idle").reverse();
+    const waiting = this.threads.list().filter((t) => t.queued && !t.merged && t.status === "idle").reverse();
     for (const t of waiting) {
       const all = this.threads.list();
       if (this.busy.has(t.id) || waitsFor(t, all) || this.editing(t)) continue;
@@ -78,28 +82,56 @@ export class AgentRunner {
     return this.threads.list().find((x) => x.id !== t.id && x.place === "folder" && (hasTurnInProgress(x) || this.busy.has(x.id)));
   }
 
-  private async deliver(threadId: string, text: string | null): Promise<void> {
+  // A thread lease alone cannot exclude a different task in another window.
+  private folderOwner: string | null = null;
+  private readonly folderLock = new KeyedQueue();
+
+  private claimFolder(id: string): Promise<boolean> {
+    if (this.threads.get(id).place !== "folder") return Promise.resolve(true);
+    return this.folderLock.run(TurnLeases.folder, async () => {
+      if (this.folderOwner) return this.folderOwner === id;
+      if (await this.threads.leases.acquire(TurnLeases.folder)) return false;
+      this.folderOwner = id;
+      return true;
+    });
+  }
+
+  /** False when a queued message has to wait for the user's folder. */
+  private async deliver(threadId: string, text: string | null): Promise<boolean> {
     const editing = this.editing(this.threads.get(threadId));
     if (editing) throw new ThreadError(`${editing.name} is working in your folder. Wait for it to finish, or stop it.`);
     // The turn's own events reach the log a moment after the agent accepts the message, so the
     // thread's status alone cannot tell that a turn is under way.
     this.busy.add(threadId);
     let started = false;
+    let blocked = false;
     try {
       // One window runs a thread's turn at a time; the lease tells the others.
       if (await this.threads.leases.acquire(threadId)) {
-        if (text === null) return;
+        blocked = true;
+        if (text === null) return true;
         throw new ThreadError(ELSEWHERE);
+      }
+      if (!(await this.claimFolder(threadId))) {
+        blocked = true;
+        if (text === null) return false;
+        throw new ThreadError("Another task is working in your folder. Wait for it to finish.");
       }
       // Another window may have run a turn since this one last looked; this window's agent
       // process has not seen it, so start afresh from the agent's own record.
       if ((await this.threads.sync(threadId)).length) await this.close(threadId);
       const { queued } = this.threads.get(threadId);
-      if (text === null && !queued) return;
+      if (text === null && !queued) return true;
       const message = [queued?.text, text].filter(Boolean).join("\n\n");
       started = await this.sendNow(threadId, message, queued?.by ?? "user", text === null);
+      return true;
     } finally {
-      if (!started) await this.free(threadId);
+      if (!started) {
+        // It may have been shown as starting.
+        this.hooks.activity(threadId, null);
+        // The other window's events wake the queue when its turn finishes.
+        await this.free(threadId, !blocked);
+      }
     }
   }
 
@@ -107,11 +139,20 @@ export class AgentRunner {
    * The turn is over (or never started): let any window run the next one. Not when the agent
    * has already gone on to another turn by itself, as Codex does while working toward a goal.
    */
-  private async free(threadId: string): Promise<void> {
+  private async free(threadId: string, notify = true): Promise<void> {
+    if (this.live.get(threadId)?.turn) return;
+    if (this.folderOwner === threadId) {
+      await this.folderLock.run(TurnLeases.folder, async () => {
+        if (this.folderOwner !== threadId) return;
+        await this.threads.leases.release(TurnLeases.folder);
+        this.folderOwner = null;
+      });
+    }
+    await this.threads.leases.release(threadId).catch(() => undefined);
+    // It went on by itself just now. It takes the leases again before that turn is stored, and is still busy.
     if (this.live.get(threadId)?.turn) return;
     this.busy.delete(threadId);
-    await this.threads.leases.release(threadId).catch(() => undefined);
-    this.hooks.freed?.(threadId);
+    if (notify) this.hooks.freed?.(threadId);
   }
 
   /**
@@ -134,6 +175,7 @@ export class AgentRunner {
   /** True once the agent has accepted the message and a turn is under way. */
   private async sendNow(threadId: string, text: string, by: Editor, wasQueued: boolean): Promise<boolean> {
     const t = this.threads.get(threadId);
+    if (t.merged) throw new ThreadError("This task was merged. Start a new task to keep going.");
     if (t.status === "archived") throw new ThreadError("Restore the task before sending it a message.");
     if (t.status !== "idle") throw new ThreadError("The agent is still working on the last message.");
     let ready: Awaited<ReturnType<ThreadService["prepare"]>>;
@@ -339,10 +381,13 @@ export class AgentRunner {
   private async storeNow(threadId: string, events: NewEvent[]): Promise<void> {
     try {
       // Held already for a turn this window sent; a turn the agent started by itself takes it here.
-      if (events.some((e) => e.type === "turn-started") && (await this.threads.leases.acquire(threadId))) {
+      if (
+        events.some((e) => e.type === "turn-started") &&
+        ((await this.threads.leases.acquire(threadId)) || !(await this.claimFolder(threadId)))
+      ) {
         // Another window took the thread between two such turns: that one goes on, this one ends.
         await this.close(threadId);
-        return void this.busy.delete(threadId);
+        return this.free(threadId, false);
       }
       const done = await this.threads.record(threadId, events);
       // Free the thread before anyone hears the turn is over, so a reply to that news goes through.

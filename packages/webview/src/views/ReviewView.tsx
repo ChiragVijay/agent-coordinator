@@ -25,7 +25,7 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "review" 
   const { id } = screen;
   const thread = useStore((s) => s.app?.threads.find((t) => t.id === id));
   const entry = useStore((s) => s.diffs[id]);
-  const failure = useStore((s) => s.app?.mergeFailed[id]);
+  const failure = useStore((s) => thread?.markedDone ? undefined : s.app?.mergeFailed[id]);
   const stats = useStore((s) => s.app?.stats[id]);
   const now = useNow();
   const go = useStore((s) => s.go);
@@ -104,23 +104,21 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "review" 
         <footer className="foot bar">
           <Merging />
         </footer>
-      ) : files.length > 0 && thread.status !== "archived" ? (
+      ) : canMerge ? (
         <footer className="foot bar">
           <div className="row">
-            {canMerge && (
-              <button
-                type="button"
-                // When Codex can fix it, that is the way on, not the same merge again.
-                className={failure && fixable(failure) ? "btn btn-secondary" : "btn"}
-                ref={mergeButton}
-                onClick={() => {
-                  startMerge(id);
-                  setSheet(true);
-                }}
-              >
-                Merge…
-              </button>
-            )}
+            <button
+              type="button"
+              // When Codex can fix it, that is the way on, not the same merge again.
+              className={failure && fixable(failure) ? "btn btn-secondary" : "btn"}
+              ref={mergeButton}
+              onClick={() => {
+                startMerge(id);
+                setSheet(true);
+              }}
+            >
+              Merge…
+            </button>
             <button type="button" className="btn btn-secondary" onClick={toThread}>
               Ask for changes
             </button>
@@ -398,6 +396,7 @@ function Merged({ thread: t }: { thread: Thread }) {
           <Icon name="check" />
           <p className="grow">
             Merged into {t.merged.into} as <code>{t.merged.commit.slice(0, 7)}</code>.{tidied.length > 0 && ` Also ${listed(tidied)}.`}
+            {t.keptReason && ` ${t.keptReason}`}
           </p>
         </div>
       </section>

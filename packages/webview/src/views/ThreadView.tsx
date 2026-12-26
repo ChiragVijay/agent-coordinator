@@ -185,6 +185,13 @@ function Footer({
             </button>
           )}
         </div>
+      ) : t.merged ? (
+        <div className="row">
+          <span className="grow muted">This task has been merged.</span>
+          <button type="button" className="btn" onClick={() => go({ at: "new-thread", from: screen })}>
+            New task
+          </button>
+        </div>
       ) : (
         <>
           {waits && (

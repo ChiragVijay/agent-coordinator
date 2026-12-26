@@ -482,6 +482,22 @@ describe("the chat after a restart", () => {
 });
 
 describe("two windows on one project", () => {
+  it("waits for sync instead of retrying a report while another window answers", async () => {
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, null, new FakeAgent(), "one");
+    const two = await windowOn(root, null, new FakeAgent(), "two");
+    one.agent.onSend = () => undefined;
+    await one.chat.ask("hold");
+    await two.chat.sync();
+    await two.chat.report({ id: "a", name: "A", status: "completed" });
+    expect(two.seen.logged).toEqual([]);
+    one.agent.last.end();
+    await one.idle();
+    await two.chat.sync();
+    await two.idle();
+    expect(two.types().filter((type) => type === "threads-finished")).toHaveLength(1);
+  });
+
   it("answers in one at a time, and shows it in both", async () => {
     const root = tempDir("ac-store-");
     const one = await windowOn(root, null, new FakeAgent(), "one");
@@ -695,6 +711,17 @@ describe("work the coordinator starts", () => {
     await w.until(() => w.types().includes("threads-finished"));
     await w.idle();
     expect(lastOf(w.heard, "threads-finished").payload.threads.map((t) => t.name)).toEqual(["A", "B"]);
+  });
+
+  it("waits for a click before following up in an existing folder task", async () => {
+    const w = await working();
+    const t = await w.ws.threads!.create({ name: "Direct", agent: "codex", place: "folder" });
+    w.agent.onSend = wants({ type: "message-task", taskId: t.id, text: "Edit again" });
+    await w.chat.report({ id: t.id, name: t.name, status: "completed" });
+    await w.idle();
+    expect(w.seen.messages).toEqual([]);
+    await w.chat.take(suggestions(w.heard)[0]!.id);
+    expect(w.seen.messages).toEqual([[t.id, "Edit again"]]);
   });
 
   it("checks with the user after three follow-ups in a row, and never edits their folder on its own", async () => {

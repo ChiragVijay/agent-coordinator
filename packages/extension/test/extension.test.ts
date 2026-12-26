@@ -62,6 +62,31 @@ describe("Agent Coordinator in VS Code", () => {
     assert.ok(existsSync(path.join(thread.worktreePath!, "README.md")), "the worktree should hold the repository's files");
   });
 
+  it("says why a task that is started now has to wait for another window", async () => {
+    const ac = await api();
+    const live = path.join((await ac.snapshot()).project!.root, "live");
+    mkdirSync(live, { recursive: true });
+    const lease = path.join(live, "_folder.json");
+    writeFileSync(lease, JSON.stringify({ pid: 1, host: "another-machine", window: "another", at: new Date().toISOString() }));
+    const posted: HostMessage[] = [];
+    const sub = ac.onDidPost((m) => void posted.push(m));
+    try {
+      await ac.receive({ type: "createThread", name: "Edit here", agent: "codex", place: "folder", task: "hello" });
+      const id = (await ac.snapshot()).threads.find((t) => t.name === "Edit here")!.id;
+      posted.length = 0;
+      await ac.receive({ type: "startThread", id });
+      await new Promise((r) => setTimeout(r, 200));
+      const errors = posted.flatMap((m) => (m.type === "error" ? [m.message] : []));
+      assert.deepEqual(errors, ["A task in another VS Code window is working in your folder. This one starts when that is done."]);
+      assert.equal(posted.flatMap((m) => (m.type === "activity" && m.threadId === id ? [m.text] : [])).at(-1), null);
+      assert.ok((await ac.snapshot()).threads.find((t) => t.id === id)!.queued, "it should still be waiting");
+      await ac.receive({ type: "archiveThread", id });
+    } finally {
+      sub.dispose();
+      rmSync(lease, { force: true });
+    }
+  });
+
   it("opens a thread's changes in the diff editor, one file at a line or all of them", async () => {
     const ac = await api();
     const thread = (await ac.snapshot()).threads.find((t) => t.name === "Try the new parser");
@@ -185,6 +210,8 @@ describe("Agent Coordinator in VS Code", () => {
     const settled = await ac.snapshot();
     assert.equal(settled.mergeFailed[t.id], undefined);
     assert.equal(settled.threads.find((x) => x.id === t.id)?.markedDone, true);
+    await ac.receive({ type: "markDone", id: t.id, done: false });
+    assert.deepEqual((await ac.snapshot()).mergeFailed[t.id], mergeFailed[t.id]);
     await ac.receive({ type: "archiveThread", id: t.id });
   });
 

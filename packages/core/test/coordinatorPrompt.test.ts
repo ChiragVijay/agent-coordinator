@@ -188,8 +188,16 @@ describe("what agents are told", () => {
       { place: "read-only", after: null },
       { place: "auto", after: look!.id },
       { place: "auto", after: "fix-login" },
-      { place: "auto", after: null },
     ]);
+    expect(r.garbled).toBe(true);
+    expect(r.dropped[0]).toContain("nothing I know");
+  });
+
+  it("starts a task whose \"after\" is left empty", () => {
+    const start = (after: unknown) => readReply(block({ do: [{ type: "start-task", name: "A", task: "a", after }] }), threads);
+    for (const none of ["", "  ", null, undefined]) expect(start(none)).toMatchObject({ garbled: false, suggestions: [{ name: "A", after: null }] });
+    // It names something, though not in a way that can be read: not safe to start without it.
+    expect(start(["fix-login"])).toMatchObject({ garbled: true, suggestions: [] });
   });
 
   it("carries the end of the chat over to a session that does not know it", () => {
