@@ -198,7 +198,11 @@ export class Git {
 
   /** Whether git ignores a file, there or not. False for one it tracks. */
   async ignores(dir: string, file: string): Promise<boolean> {
-    return (await this.exec(dir, ["--literal-pathspecs", "check-ignore", "-q", "--", file])).code === 0;
+    // The dot keeps a name that starts with a colon from being read as an instruction to git.
+    const args = ["check-ignore", "-q", "--", `./${file}`];
+    const r = await this.exec(dir, args);
+    if (r.code !== 0 && r.code !== 1) throw new GitError(args, r.stderr, r.code);
+    return r.code === 0;
   }
 
   /**

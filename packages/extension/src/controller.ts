@@ -464,8 +464,7 @@ export class Controller implements vscode.Disposable {
   private async postSetup(): Promise<void> {
     if (!this.git || !this.repo.ok) return;
     const { root } = this.repo;
-    const [setup, suggested] = await Promise.all([readSetup(await this.setupFile(root)), suggestSetup(this.git, root)]);
-    this.post({ type: "setup", setup, suggested });
+    this.post({ type: "setup", setup: await readSetup(await this.setupFile(root)), suggested: await suggestSetup(this.git, root) });
   }
 
   /**

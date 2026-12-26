@@ -375,7 +375,7 @@ export function installDevHost(search = location.search): void {
         await wait(500);
         return record(
           msg.id,
-          { type: "worktree-restored", payload: { worktreePath: `${WORKTREES}/${msg.id}` } },
+          { type: "worktree-restored", payload: { worktreePath: `${WORKTREES}/${msg.id}`, setup: null } },
           { type: "status-changed", payload: { status: "idle" } },
         );
       case "sendMessage":

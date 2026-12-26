@@ -11,7 +11,7 @@ const canLink = process.platform !== "win32";
 /** A project whose git ignores `.env` files, with one in its main folder. */
 async function project(setup: Partial<Setup>, files: Record<string, string> = {}) {
   const repo = tempRepo();
-  for (const [name, text] of Object.entries({ ".gitignore": ".env*\nnode_modules\nout.txt\n", ...files })) {
+  for (const [name, text] of Object.entries({ ".gitignore": ".env*\n!.env.example\nnode_modules\nout.txt\n", ...files })) {
     mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
     writeFileSync(path.join(repo, name), text);
   }
