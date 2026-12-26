@@ -877,12 +877,14 @@ export class Controller implements vscode.Disposable {
     const threads = requireThreads(await this.workspace());
     if (!threads.get(id).queued) return;
     this.live.activityNow(id, STARTING);
+    let started: boolean;
     try {
-      await this.agentRunner().start(id);
+      started = await this.agentRunner().start(id);
     } catch (err) {
       this.live.activity(id, null);
       throw err;
     }
+    if (!started) throw new Error("A task in another VS Code window is working in your folder. This one starts when that is done.");
   }
 
   /** Hands a thread a message from the coordinator, which it gets once it can take it. */

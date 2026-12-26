@@ -31,8 +31,9 @@ export async function cleanupCandidates(
     let keptBecause: string | null = null;
     try {
       const changes = await git.status(t.worktreePath, true);
+      const work = changes.length ? null : await git.ignoredWork(t.worktreePath);
       if (changes.length) keptBecause = count(changes.length, "uncommitted file");
-      else if (await git.hasIgnoredFiles(t.worktreePath)) keptBecause = "Ignored files may contain local work";
+      else if (work) keptBecause = `it has ignored files that may be yours: ${work}`;
     } catch {
       keptBecause = "git could not read this worktree";
     }

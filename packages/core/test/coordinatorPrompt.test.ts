@@ -193,6 +193,13 @@ describe("what agents are told", () => {
     expect(r.dropped[0]).toContain("nothing I know");
   });
 
+  it("starts a task whose \"after\" is left empty", () => {
+    const start = (after: unknown) => readReply(block({ do: [{ type: "start-task", name: "A", task: "a", after }] }), threads);
+    for (const none of ["", "  ", null, undefined]) expect(start(none)).toMatchObject({ garbled: false, suggestions: [{ name: "A", after: null }] });
+    // It names something, though not in a way that can be read: not safe to start without it.
+    expect(start(["fix-login"])).toMatchObject({ garbled: true, suggestions: [] });
+  });
+
   it("carries the end of the chat over to a session that does not know it", () => {
     const e = (type: string, payload: unknown) => ({ v: 1, ts: "", type, payload }) as never;
     expect(earlierChat([])).toBeNull();

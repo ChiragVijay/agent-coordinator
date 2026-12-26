@@ -55,9 +55,12 @@ export class AgentRunner {
     await this.deliver(threadId, text);
   }
 
-  /** Starts the thread's queued message now. Does nothing when it has none, or another window was first. */
-  async start(threadId: string): Promise<void> {
-    if (!this.busy.has(threadId)) await this.deliver(threadId, null);
+  /**
+   * Starts the thread's queued message now. Does nothing when it has none, or another window was
+   * first. False when it goes on waiting, because another window's task has the user's folder.
+   */
+  async start(threadId: string): Promise<boolean> {
+    return this.busy.has(threadId) || (await this.deliver(threadId, null));
   }
 
   /** Starts what is queued and need not wait any longer, oldest first, for as long as fewer than `limit` threads work. */
@@ -93,7 +96,8 @@ export class AgentRunner {
     });
   }
 
-  private async deliver(threadId: string, text: string | null): Promise<void> {
+  /** False when a queued message has to wait for the user's folder. */
+  private async deliver(threadId: string, text: string | null): Promise<boolean> {
     const editing = this.editing(this.threads.get(threadId));
     if (editing) throw new ThreadError(`${editing.name} is working in your folder. Wait for it to finish, or stop it.`);
     // The turn's own events reach the log a moment after the agent accepts the message, so the
@@ -105,24 +109,29 @@ export class AgentRunner {
       // One window runs a thread's turn at a time; the lease tells the others.
       if (await this.threads.leases.acquire(threadId)) {
         blocked = true;
-        if (text === null) return;
+        if (text === null) return true;
         throw new ThreadError(ELSEWHERE);
       }
       if (!(await this.claimFolder(threadId))) {
         blocked = true;
-        if (text === null) return;
+        if (text === null) return false;
         throw new ThreadError("Another task is working in your folder. Wait for it to finish.");
       }
       // Another window may have run a turn since this one last looked; this window's agent
       // process has not seen it, so start afresh from the agent's own record.
       if ((await this.threads.sync(threadId)).length) await this.close(threadId);
       const { queued } = this.threads.get(threadId);
-      if (text === null && !queued) return;
+      if (text === null && !queued) return true;
       const message = [queued?.text, text].filter(Boolean).join("\n\n");
       started = await this.sendNow(threadId, message, queued?.by ?? "user", text === null);
+      return true;
     } finally {
-      // The other window's events wake the queue when its turn finishes.
-      if (!started) await this.free(threadId, !blocked);
+      if (!started) {
+        // It may have been shown as starting.
+        this.hooks.activity(threadId, null);
+        // The other window's events wake the queue when its turn finishes.
+        await this.free(threadId, !blocked);
+      }
     }
   }
 
@@ -140,6 +149,8 @@ export class AgentRunner {
       });
     }
     await this.threads.leases.release(threadId).catch(() => undefined);
+    // It went on by itself just now. It takes the leases again before that turn is stored, and is still busy.
+    if (this.live.get(threadId)?.turn) return;
     this.busy.delete(threadId);
     if (notify) this.hooks.freed?.(threadId);
   }

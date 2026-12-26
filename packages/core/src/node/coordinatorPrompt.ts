@@ -193,7 +193,8 @@ const StartTask = z.object({
   task: words,
   /** Anything else than these two gets a copy, which is always safe. */
   where: z.enum(["read-only", "folder"]).optional().catch(undefined),
-  after: line.nullish(),
+  /** Left empty is the same as left out. */
+  after: z.string().trim().max(500).nullish(),
 });
 const MessageTask = z.object({ type: z.literal("message-task"), taskId: line, text: words });
 const MemoryEdit = z
