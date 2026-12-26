@@ -532,6 +532,9 @@ function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null 
       return e.payload.reason;
     case "worktree-restored":
       return "Its copy was created again from the branch.";
+    case "setup":
+      // The foot of the page has what the user can still do something about.
+      return e.payload.result === "skipped" ? "Started without setting up its copy." : null;
     case "session-started":
       return fresh ? `${agent} started over here and does not remember the messages above.` : null;
     case "merged":

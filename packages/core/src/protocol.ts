@@ -7,7 +7,7 @@ import { z } from "zod";
 import { ChatEvent, ChatState } from "./chat";
 import { DiffStats, ThreadDiff } from "./diff";
 import { DEFAULT_LIMIT, MAX_LIMIT } from "./queue";
-import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, Place, StorageMode, Thread, ThreadEvent } from "./schema";
+import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, Place, Setup, StorageMode, Thread, ThreadEvent } from "./schema";
 
 export const RepoState = z.discriminatedUnion("ok", [
   /** `empty`: it has no commit yet, and threads start from one. The `openSourceControl` message leads to it. */
@@ -170,6 +170,8 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mergeResult"), threadId: z.string(), result: MergeResult }),
   z.object({ type: z.literal("cleanup"), candidates: z.array(CleanupCandidate) }),
   z.object({ type: z.literal("openCleanup") }),
+  /** How new worktrees are set up, in answer to `loadSetup` and `saveSetup`, and what would suit this project. */
+  z.object({ type: z.literal("setup"), setup: Setup, suggested: Setup }),
   /** The coordinator chat's whole log, in answer to `loadChat`. */
   z.object({ type: z.literal("chat"), events: z.array(ChatEvent) }),
   z.object({ type: z.literal("appendChat"), events: z.array(ChatEvent) }),
@@ -195,8 +197,10 @@ export const WebviewMessage = z.discriminatedUnion("type", [
     model: ModelChoice.nullable().optional(),
     place: Place.optional(),
   }),
-  /** Starts a queued thread now, whatever it was waiting for. */
-  z.object({ type: z.literal("startThread"), id }),
+  /** Starts a queued thread now, whatever it was waiting for. `skipSetup`: with its copy as it is. */
+  z.object({ type: z.literal("startThread"), id, skipSetup: z.boolean().optional() }),
+  /** Opens what the setup of a thread's copy printed. */
+  z.object({ type: z.literal("showSetup"), id }),
   /** From its next message on. Null goes back to the settings. */
   z.object({ type: z.literal("setThreadModel"), id, model: ModelChoice.nullable() }),
   /** Saved in VS Code's settings, so it holds for every project. */
@@ -216,6 +220,8 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("openMemoryFile") }),
   z.object({ type: z.literal("switchStorage") }),
   z.object({ type: z.literal("chooseWorktreeFolder") }),
+  z.object({ type: z.literal("loadSetup") }),
+  z.object({ type: z.literal("saveSetup"), setup: Setup.partial() }),
   z.object({ type: z.literal("sendMessage"), id, text: message }),
   z.object({ type: z.literal("interruptTurn"), id }),
   z.object({ type: z.literal("respondApproval"), id, requestId: z.string().min(1), decision: ApprovalDecision }),

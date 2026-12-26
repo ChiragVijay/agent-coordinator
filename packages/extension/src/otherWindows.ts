@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { hasTurnInProgress } from "@agent-coordinator/core";
+import { hasTurnInProgress, startsWithSetup } from "@agent-coordinator/core";
 import type { ThreadService } from "@agent-coordinator/core/node";
 import type { Host } from "./host";
 
@@ -99,9 +99,10 @@ export class OtherWindows implements vscode.Disposable {
     // until every turn that is not this window's has ended. The leases cannot tell: a window may
     // have let go of one since its log was read above.
     clearTimeout(this.poll);
-    const open = threads.list().some((t) => hasTurnInProgress(t) && !threads.leases.holds(t.id));
+    const open = threads.list().some((t) => (hasTurnInProgress(t) || startsWithSetup(t)) && !threads.leases.holds(t.id));
     if (open) this.poll = setTimeout(() => this.schedule(0), ELSEWHERE_POLL_MS);
-    if (touched.length) this.touched(touched);
+    // A window that closed in the middle of a setup leaves the task to the others.
+    if (changed) this.touched(touched);
     if (changed) this.host.schedulePush();
   }
 

@@ -1,5 +1,5 @@
-import { type ReactNode, useId, useState } from "react";
-import { MAX_LIMIT, type StorageMode, type Theme } from "@agent-coordinator/core";
+import { type ReactNode, useEffect, useId, useState } from "react";
+import { hasSetup, MAX_LIMIT, type Setup, type StorageMode, type Theme } from "@agent-coordinator/core";
 import { Icon } from "../components/Icon";
 import { ModelPicker } from "../components/ModelPicker";
 import { PageHead } from "../components/PageHead";
@@ -69,6 +69,7 @@ export function SettingsPage({ screen }: { screen: Screen }) {
           )}
         </Group>
         <Group name="Worktrees">
+          {project?.worktrees && <SetupRows />}
           {project?.worktrees && (
             <Row name="Folder" hint={project.worktrees.label} title={project.worktrees.path}>
               <button type="button" className="btn btn-secondary" aria-label="Change the worktrees folder" onClick={() => send({ type: "chooseWorktreeFolder" })}>
@@ -86,6 +87,71 @@ export function SettingsPage({ screen }: { screen: Screen }) {
           </Group>
         )}
       </div>
+    </div>
+  );
+}
+
+const list = (files: readonly string[]) => files.join(", ");
+
+/** What each new worktree gets before Codex starts in it. */
+function SetupRows() {
+  const now = useStore((s) => s.setup);
+  useEffect(() => {
+    send({ type: "loadSetup" });
+  }, []);
+  if (!now) return null;
+  const { setup, suggested } = now;
+  const save = (change: Partial<Setup>) => send({ type: "saveSetup", setup: change });
+  return (
+    <>
+      <TextRow
+        name="Setup command"
+        hint="Runs in each new worktree before Codex starts, with your permissions"
+        placeholder="None"
+        value={setup.command}
+        onSave={(command) => save({ command })}
+      />
+      <TextRow
+        name="Files to copy"
+        hint="From your folder, with commas between them. For files git ignores"
+        placeholder="None"
+        value={list(setup.files)}
+        onSave={(files) => save({ files: files.split(",").map((f) => f.trim()).filter(Boolean) })}
+      />
+      {!hasSetup(setup) && hasSetup(suggested) && (
+        <div className="set">
+          <span className="grow muted small wrap">Suggested: {[suggested.command, list(suggested.files)].filter(Boolean).join(" and ")}</span>
+          <button type="button" className="btn btn-secondary" aria-label="Use the suggested setup" onClick={() => save(suggested)}>
+            Use
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Text that is saved when the user is done with it. What the host refuses stays, to be put right. */
+function TextRow({ name, hint, placeholder, value, onSave }: { name: string; hint: string; placeholder: string; value: string; onSave: (text: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  useEffect(() => setDraft(null), [value]);
+  const done = () => {
+    if (draft !== null && draft.trim() !== value) onSave(draft.trim());
+  };
+  return (
+    <div className="set">
+      <Words name={name} hint={hint} />
+      <input
+        className="input code"
+        aria-label={name}
+        placeholder={placeholder}
+        spellCheck={false}
+        value={draft ?? value}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={done}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) done();
+        }}
+      />
     </div>
   );
 }

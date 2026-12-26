@@ -32,7 +32,7 @@ const thread = (id: string): Thread => ({
   said: null,
   worktreePath: `/wt/${id}`,
   branch: `ac/${id}`,
-  baseBranch: "main",
+  baseBranch: "main", setup: null,
   agentSessionId: null,
   keptReason: null,
   discarded: false,

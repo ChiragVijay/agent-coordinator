@@ -13,7 +13,7 @@ const thread: Thread = {
   said: null,
   worktreePath: "/w/t",
   branch: "ac/t",
-  baseBranch: "main",
+  baseBranch: "main", setup: null,
   agentSessionId: null,
   keptReason: null,
   discarded: false,

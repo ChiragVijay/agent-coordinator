@@ -14,6 +14,7 @@ import {
   nameFromTask,
   type RepoState,
   type Settings,
+  type Setup,
   type StorageMode,
   type Suggestion,
   type Thread,
@@ -31,6 +32,9 @@ import {
   GitError,
   openWorkspace,
   projectFolderName,
+  readSetup,
+  saveSetup,
+  suggestSetup,
   threadDiff,
   threadInstructions,
   withInstructions,
@@ -46,6 +50,7 @@ import type { Host } from "./host";
 import { LiveStream } from "./liveStream";
 import { OtherWindows, runningElsewhere } from "./otherWindows";
 import { configuration, readSettings, saveSettings } from "./settings";
+import { SetupOutput } from "./setupOutput";
 import { WorktreeCare } from "./worktreeCare";
 
 const EMPTY_MEMORY: MemoryView = { preamble: "", sections: [], proposals: [] };
@@ -107,6 +112,7 @@ export class Controller implements vscode.Disposable {
   private readonly postListeners = new Set<(m: HostMessage) => void>();
   private readonly worktrees: WorktreeCare;
   private readonly others: OtherWindows;
+  private readonly setupOutput = new SetupOutput();
   private readonly live = new LiveStream((m) => this.post(m));
   private readonly attention = new Attention(
     (id) => (this.ws?.threads?.has(id) ? this.ws.threads.get(id) : null),
@@ -289,6 +295,7 @@ export class Controller implements vscode.Disposable {
       worktreeRoot: worktrees,
       git,
       window: this.windowId,
+      ...(repoRoot && { setup: async () => readSetup(await this.setupFile(repoRoot)) }),
     });
     await this.readBranch();
     this.wsKey = key;
@@ -303,6 +310,7 @@ export class Controller implements vscode.Disposable {
         failed: (_id, err) => this.notifyError(err),
         finished: (id, status) => void this.onFinished(threads, id, status),
         freed: () => this.runQueue(),
+        setupStarts: (id) => this.setupOutput.start(id),
         defaultModel: () => readSettings().taskModel,
       });
       // Background work: none of it holds up the first render.
@@ -405,7 +413,7 @@ export class Controller implements vscode.Disposable {
     if (events.some((e) => e.type === "approval-request")) this.runQueue();
     // A step (a message, a command, an edit) adds to the log alone; the state stays as it was sent.
     if (events.some((e) => !STEPS.has(e.type))) this.schedulePush();
-    const ended = events.some((e) => e.type === "turn-complete" || e.type === "worktree-restored");
+    const ended = events.some((e) => e.type === "turn-complete" || e.type === "worktree-restored" || e.type === "setup");
     // Counted at once at the end, so the thread does not say "No changes yet" first.
     if (ended) this.worktrees.refreshStats([threadId], 0);
     else if (events.some((e) => e.type === "file-change")) this.worktrees.refreshStats([threadId]);
@@ -443,6 +451,21 @@ export class Controller implements vscode.Disposable {
     if (mode === "repo") return path.join(folder, ".coordinator");
     if (!isRepo) return this.context.storageUri?.fsPath ?? null;
     return path.join(this.context.globalStorageUri.fsPath, "projects", await projectFolderName(folder));
+  }
+
+  /**
+   * How this repository's new worktrees are set up. Always on this computer, and never in VS Code's
+   * settings, which a repository can bring along: the command runs outside the agents' sandbox.
+   */
+  private async setupFile(repoRoot: string): Promise<string> {
+    return path.join(this.context.globalStorageUri.fsPath, "setup", `${await projectFolderName(repoRoot)}.json`);
+  }
+
+  private async postSetup(): Promise<void> {
+    if (!this.git || !this.repo.ok) return;
+    const { root } = this.repo;
+    const [setup, suggested] = await Promise.all([readSetup(await this.setupFile(root)), suggestSetup(this.git, root)]);
+    this.post({ type: "setup", setup, suggested });
   }
 
   /**
@@ -689,7 +712,16 @@ export class Controller implements vscode.Disposable {
       case "sendMessage":
         return this.agentRunner().send(msg.id, msg.text);
       case "startThread":
-        return this.startNow(msg.id);
+        return this.startNow(msg.id, msg.skipSetup);
+      case "showSetup":
+        return this.setupOutput.show(msg.id, requireThreads(ws).get(msg.id).name);
+      case "loadSetup":
+        return this.postSetup();
+      case "saveSetup": {
+        if (!this.git || !this.repo.ok) throw new Error("Tasks need a git repository.");
+        await saveSetup(await this.setupFile(this.repo.root), msg.setup as Partial<Setup>, this.git, this.repo.root);
+        return this.postSetup();
+      }
       case "interruptTurn":
         return this.agentRunner().interrupt(msg.id);
       case "respondApproval":
@@ -873,13 +905,13 @@ export class Controller implements vscode.Disposable {
   }
 
   /** Starts a thread's queued message now. */
-  private async startNow(id: string): Promise<void> {
+  private async startNow(id: string, skipSetup = false): Promise<void> {
     const threads = requireThreads(await this.workspace());
     if (!threads.get(id).queued) return;
     this.live.activityNow(id, STARTING);
     let started: boolean;
     try {
-      started = await this.agentRunner().start(id);
+      started = await this.agentRunner().start(id, skipSetup);
     } catch (err) {
       this.live.activity(id, null);
       throw err;
@@ -1000,6 +1032,7 @@ export class Controller implements vscode.Disposable {
     clearTimeout(this.pushTimer);
     clearTimeout(this.queueTimer);
     this.live.dispose();
+    this.setupOutput.dispose();
     this.attention.dispose();
     this.worktrees.dispose();
     this.others.dispose();

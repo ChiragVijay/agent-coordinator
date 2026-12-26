@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { copyFile, lstat, readdir, rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, lstat, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -15,12 +15,22 @@ const REBUILDABLE = new Set(
 const rebuildable = (file: string): boolean =>
   /\.(tsbuildinfo|pyc)$/i.test(file) || file.split("/").some((part) => REBUILDABLE.has(part.toLowerCase()));
 
-/** Whether a folder has any file in it that cannot be made again. Stops at the first one. */
-async function holdsWork(dir: string): Promise<boolean> {
-  for (const e of await readdir(dir, { withFileTypes: true })) {
-    if (!rebuildable(e.name) && (!e.isDirectory() || (await holdsWork(path.join(dir, e.name))))) return true;
+/** The files that setup copied into a worktree, by path, with a hash of what was in them. */
+type Copies = Record<string, string>;
+const COPIES = "agent-coordinator-copies.json";
+const hash = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
+
+/** Whether a file, or a folder with one in it, cannot be made again. Stops at the first one. `file` is its path in `root`. */
+async function holdsWork(root: string, file: string, isFolder: boolean, copies: Copies): Promise<boolean> {
+  if (rebuildable(file)) return false;
+  if (isFolder) {
+    for (const e of await readdir(path.join(root, file), { withFileTypes: true })) {
+      if (await holdsWork(root, `${file}/${e.name}`, e.isDirectory(), copies)) return true;
+    }
+    return false;
   }
-  return false;
+  // The user has the original of a copy that is still as it was made.
+  return !Object.hasOwn(copies, file) || (await readFile(path.join(root, file)).then(hash, () => null)) !== copies[file];
 }
 
 export class GitError extends Error {
@@ -166,20 +176,50 @@ export class Git {
     await this.run(cwd, ["worktree", "add", dir, branch]);
   }
 
+  /** What git ignores in a folder. One where it tracks nothing comes as a whole, with a slash at the end. */
+  async ignoredEntries(dir: string): Promise<string[]> {
+    const out = await this.run(dir, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"]);
+    return out.split("\0").filter(Boolean);
+  }
+
   /**
    * Ignored files in a worktree that may be someone's work, such as `.env`, or null when there are
-   * none. Installed packages, build output and caches do not count.
+   * none. Installed packages, build output, caches and unchanged copies from the setup do not count.
    */
   async ignoredWork(dir: string): Promise<string | null> {
-    const out = await this.run(dir, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"]);
     const files: string[] = [];
-    for (const f of out.split("\0")) {
-      if (!f || rebuildable(f)) continue;
-      // Git names only the folder when it tracks nothing in there, so what is inside still has to be looked at.
-      if (!f.endsWith("/") || (await holdsWork(path.join(dir, f)))) files.push(f);
+    const copies = await this.copies(dir);
+    for (const f of await this.ignoredEntries(dir)) {
+      if ((await holdsWork(dir, f.replace(/\/$/, ""), f.endsWith("/"), copies))) files.push(f);
     }
     if (!files.length) return null;
     return `${files.slice(0, 3).join(", ")}${files.length > 3 ? ` and ${files.length - 3} more` : ""}`;
+  }
+
+  /** Whether git ignores a file, there or not. False for one it tracks. */
+  async ignores(dir: string, file: string): Promise<boolean> {
+    return (await this.exec(dir, ["--literal-pathspecs", "check-ignore", "-q", "--", file])).code === 0;
+  }
+
+  /**
+   * Remembers a file as copied into a worktree, to tell later whether it was changed there. Kept in
+   * the worktree's part of the `.git` folder: agents cannot write there, and it goes with the worktree.
+   */
+  async noteCopy(dir: string, file: string, data: Buffer): Promise<void> {
+    const copies = { ...(await this.copies(dir)), [file]: hash(data) };
+    await writeFile(await this.copiesFile(dir), JSON.stringify(copies));
+  }
+
+  private async copies(dir: string): Promise<Copies> {
+    try {
+      return JSON.parse(await readFile(await this.copiesFile(dir), "utf8")) as Copies;
+    } catch {
+      return {};
+    }
+  }
+
+  private async copiesFile(dir: string): Promise<string> {
+    return path.resolve(dir, (await this.run(dir, ["rev-parse", "--git-path", COPIES])).trim());
   }
 
   /** Without `force`, keeps a worktree that has work in ignored files, which git would remove without a word. */

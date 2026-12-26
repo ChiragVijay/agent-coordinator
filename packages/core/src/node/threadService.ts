@@ -3,11 +3,13 @@ import { count, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
-import { type AgentId, hasCopy, type MergeStrategy, type Place, type Queued, type Thread, type ThreadEvent } from "../schema";
+import { startsWithSetup } from "../queue";
+import { type AgentId, hasCopy, hasSetup, type MergeStrategy, NO_SETUP, type Place, type Queued, type Setup, type SetupState, type Thread, type ThreadEvent } from "../schema";
 import { exists, isAmongFolders, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
 import { TurnLeases } from "./lease";
 import { mergePreflight, type Preflight } from "./review";
+import { setUpWorktree } from "./setup";
 import type { Store } from "./store";
 
 /** `Omit` applied to each member of a union, so the result stays a discriminated union. */
@@ -23,6 +25,9 @@ export interface MergeOptions {
   deleteBranch: boolean;
   archive: boolean;
 }
+
+/** Why a setup is cut short: the window closes, and it starts over when the project is open again. */
+export const CLOSING = "closing";
 
 /** Lock key for thread creation. Contains a colon, so it can never collide with a thread id. */
 const CREATE_LOCK = ":create";
@@ -46,6 +51,7 @@ export class ThreadService {
   readonly worktreeRoot: string;
   private readonly git: Git;
   private readonly now: () => Date;
+  private readonly setup: () => Promise<Setup>;
   /** Which window runs each thread's turn, shared by every window on this project. */
   readonly leases: TurnLeases;
   /** How far into each log this window has read, in bytes, to pick up other windows' writes. */
@@ -61,6 +67,7 @@ export class ThreadService {
       git?: Git;
       now?: () => Date;
       leases?: TurnLeases;
+      setup?: () => Promise<Setup>;
     },
   ) {
     this.repoRoot = opts.repoRoot;
@@ -68,6 +75,7 @@ export class ThreadService {
     this.worktreeRoot = opts.worktreeRoot;
     this.git = opts.git ?? new Git();
     this.now = opts.now ?? (() => new Date());
+    this.setup = opts.setup ?? (async () => NO_SETUP);
     this.leases = opts.leases ?? new TurnLeases(path.join(store.root, "live"));
   }
 
@@ -139,10 +147,10 @@ export class ThreadService {
     return found;
   }
 
-  /** The other window running this thread's turn, when it is one. */
+  /** Whether another window is running this thread's turn, or setting up its copy for one. */
   async runningElsewhere(id: string): Promise<boolean> {
     const t = this.threads.get(id);
-    if (!t || !hasTurnInProgress(t)) return false;
+    if (!t || !(hasTurnInProgress(t) || startsWithSetup(t))) return false;
     return (await this.leases.elsewhere(id)) !== null;
   }
 
@@ -213,6 +221,7 @@ export class ThreadService {
         worktreePath: copy?.worktreePath ?? null,
         branch: copy?.branch ?? null,
         baseBranch: base,
+        setup: copy?.setup ?? null,
         agentSessionId: null,
         keptReason: null,
         discarded: false,
@@ -240,7 +249,7 @@ export class ThreadService {
     return base;
   }
 
-  private async newCopy(id: string, baseBranch: string): Promise<{ worktreePath: string; branch: string; baseBranch: string }> {
+  private async newCopy(id: string, baseBranch: string): Promise<{ worktreePath: string; branch: string; baseBranch: string; setup: SetupState | null }> {
     const branch = `ac/${id}`;
     const worktreePath = path.join(this.worktreeRoot, id);
     try {
@@ -248,7 +257,36 @@ export class ThreadService {
     } catch (err) {
       throw new ThreadError(`Could not create the worktree: ${gitMessage(err)}`);
     }
-    return { worktreePath, branch, baseBranch };
+    return { worktreePath, branch, baseBranch, setup: await this.setupDue() };
+  }
+
+  /** Decided when a copy is made: a setup the user chooses later does not run where an agent has worked. */
+  private async setupDue(): Promise<SetupState | null> {
+    return hasSetup(await this.setup()) ? "due" : null;
+  }
+
+  /**
+   * Sets up the thread's copy, which takes as long as the user's command does, and keeps how it
+   * went. The thread's `setup` is null afterwards when it can go on. When `signal` is aborted with
+   * `CLOSING`, nothing is kept, and the setup is still due.
+   */
+  async setUp(
+    id: string,
+    opts: { how: "auto" | "confirmed" | "skip"; signal: AbortSignal; output(text: string): void },
+  ): Promise<{ thread: Thread; events: ThreadEvent[] }> {
+    const { how, signal, output } = opts;
+    const t = this.get(id);
+    if (how === "skip") return this.record(id, [{ type: "setup", payload: { result: "skipped", note: null } }]);
+    const setup = await this.setup();
+    // Its commits can change what the command runs, such as an install script, and that is outside the agent's sandbox.
+    if (setup.command && how === "auto" && (await this.git.commitsAhead(this.repoRoot, t.baseBranch, t.branch as string).catch(() => 1))) {
+      return this.record(id, [{ type: "setup", payload: { result: "asks", note: "This task has commits of its own, and the setup command could run code from them." } }]);
+    }
+    const problem = await setUpWorktree({ git: this.git, from: this.repoRoot, to: t.worktreePath as string, setup, signal, output });
+    if (signal.reason === CLOSING) return { thread: t, events: [] };
+    const note = signal.aborted ? "Setup was stopped." : problem;
+    output(`${note ?? "Setup is done."}\n`);
+    return this.record(id, [{ type: "setup", payload: { result: note ? "failed" : "done", note } }]);
   }
 
   /** Keeps a message until the thread can take it. One that waits already goes first. */
@@ -339,7 +377,7 @@ export class ThreadService {
         } catch (err) {
           throw new ThreadError(`Could not recreate the worktree: ${gitMessage(err)}`);
         }
-        events.push({ type: "worktree-restored", payload: { worktreePath: dir } });
+        events.push({ type: "worktree-restored", payload: { worktreePath: dir, setup: await this.setupDue() } });
       }
       events.push({ type: "status-changed", payload: { status: "idle" } });
       return this.commit(id, events);
@@ -425,7 +463,7 @@ export class ThreadService {
       } catch (err) {
         throw new ThreadError(`Could not recreate the worktree: ${gitMessage(err)}`);
       }
-      return this.commitAll(id, [{ type: "worktree-restored", payload: { worktreePath: dir } }]);
+      return this.commitAll(id, [{ type: "worktree-restored", payload: { worktreePath: dir, setup: await this.setupDue() } }]);
     });
   }
 

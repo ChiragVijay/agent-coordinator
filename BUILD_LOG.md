@@ -97,3 +97,9 @@ One dated line per decision or surprise.
   - One menu holds both lists and stays open, so both can be set in one go. It lines up with the box, not the button, so it fits a 220 px sidebar.
   - The ring always shows once an answer has come (it used to be a line of text from 60%). The coordinator's log keeps a `usage` event for its own.
 - 2026-12-25: Chirag ran the checks on Windows by hand: one Codex adapter test ran out of its 5 s while git worked. The adapter tests now have the 30 s limit the core tests have.
+- 2026-12-26: New worktrees can be set up: files are copied into them and a command runs there before Codex starts (`core/src/node/setup.ts`).
+  - The extension runs it, because Codex's sandbox has no network. So what runs must be out of a task's reach: the choice is a file per repository in the extension's global storage, not a VS Code setting, which a repository can carry in `.vscode/settings.json`.
+  - The command itself can still run scripts from the worktree. A new one has only what its base branch has. One made again from a branch with commits of the task's own asks the user first.
+  - The message stays queued until the copy is ready, so closing the window in the middle loses nothing: the setup starts over when the project opens again. The task's lease is held meanwhile, as for a turn.
+  - The log keeps how it went, never what the command printed, which can hold secrets. That is in memory, and shows in a terminal on request.
+  - Hashes of the copied files are in the worktree's own part of `.git`, out of the agent's reach and gone with the worktree. Cleanup compares with those, not with the originals, which the user may have changed since.

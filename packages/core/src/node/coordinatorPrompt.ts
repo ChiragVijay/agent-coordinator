@@ -5,7 +5,7 @@ import type { DiffStats } from "../diff";
 import { count, nameFromTask } from "../ids";
 import { parseMemory, serializeMemory } from "../memory";
 import type { MemoryView, Place, Thread } from "../schema";
-import { waitsFor } from "../queue";
+import { setupWaits, waitsFor } from "../queue";
 
 /** The most memory an agent is given up front, in characters; past it, it is told where the rest is. */
 const MEMORY_LIMIT = 16_000;
@@ -138,7 +138,7 @@ function threadLine({ thread: t, changes }: ThreadBrief, all: readonly Thread[])
   return JSON.stringify({
     id: t.id,
     name: t.name,
-    status: t.queued && t.status === "idle" ? "queued" : t.status,
+    status: setupWaits(t) && !archived ? "waits for the user to finish setting up its copy" : t.queued && t.status === "idle" ? "queued" : t.status,
     ...(t.discarded ? { discarded: true } : {}),
     ...(wait ? { waitsFor: `${wait.for.id} to be ${wait.until === "merged" ? "merged" : "done"}` } : {}),
     ...(t.place === "read-only" || t.place === "folder" ? { where: t.place } : {}),

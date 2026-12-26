@@ -12,12 +12,13 @@ A VS Code extension that gives any repository a project coordinator: one convers
 - **When a task it gave out is done**, the coordinator is told, reads the result, and reports or takes the next step. After 3 follow-ups in a row it asks before it starts more.
 - **Tasks at once:** 5 by default (`agentCoordinator.tasks.atOnce`, 1 to 10). Only tasks that are working count. The rest are queued. A task that builds on another starts once that one is merged. Tasks you start yourself do not wait.
 - **Settling a task:** right-click it, or point at its row, to mark it as done or archive it. A task marked as done keeps its changes, and is no longer in "Needs you" until something happens in it. The coordinator leaves it alone.
-- **After merging** you can review the task's history and start a new task for further work. Archive and cleanup remove a copy along with its installed packages, build output and caches, but keep one with other ignored files, such as `.env`. Move those out, or use Discard, which deletes the copy and everything in it.
+- **After merging** you can review the task's history and start a new task for further work. Archive and cleanup remove a copy along with its installed packages, build output and caches, but keep one with other ignored files, such as a `.env` that was changed there. Move those out, or use Discard, which deletes the copy and everything in it.
 - **Where a task works:** in its own worktree when it changes code, in your folder without write access when it only looks, or in your folder with it when you ask for that (one at a time, nothing to merge).
+- **Setting up worktrees:** on the Settings page, give a command such as `pnpm install` and the ignored files to copy, such as `.env`. Each new worktree gets both before Codex starts in it. If that fails, the task waits for **Try again** or **Start anyway**.
 - **Memory** keeps itself up to date from the conversation and from finished tasks. Each change shows on Home with **Undo**.
 - **Theme:** the sidebar follows VS Code, or uses one of its own eight themes (`agentCoordinator.theme`, colors in `packages/webview/src/themes.css`). High contrast in VS Code always comes first.
 
-All of this can be changed on the **Settings** page, in the sidebar's three-dot menu. It is saved in VS Code's own settings.
+All of this can be changed on the **Settings** page, in the sidebar's three-dot menu. It is saved in VS Code's own settings, except how worktrees are set up (see below).
 
 In the code and on disk a task is called a *thread*, its name in earlier versions, and Home is the *chat*.
 
@@ -44,6 +45,16 @@ Worktrees live outside the store and outside the repository, in a folder next to
 ```
 
 The setting `agentCoordinator.worktreesFolder` picks another folder (relative paths start from the repository, `~` is your home folder). Existing worktrees stay where they are. When a task was free to choose and changed nothing, its copy is removed after an hour, and comes back if the task goes on.
+
+### Setting up a worktree
+
+A new worktree has only what is in git, and Codex's sandbox has no network to install the rest. So the extension does it, when a worktree is made or made again, right before Codex starts:
+
+- **The files** are copied from the main folder. Only files git ignores are, so a merge cannot commit them, and nothing the branch has is replaced. Links that lead out of the project or out of the worktree are refused. A copy that was not changed does not keep a worktree on disk.
+- **The command** runs in the worktree with the system's shell (`cmd.exe` on Windows, `/bin/sh` elsewhere), outside Codex's sandbox and with your own permissions.
+- **Only you can change either.** They are kept per repository in VS Code's storage for the extension, not in the repository or in its `.vscode/settings.json`, where a task or a merge could change them.
+- **Its scripts are your branch's.** The command can run scripts from the worktree (an install script in `package.json`, say), which are those of the branch the task starts from. When a task's own commits are in there, because its worktree was removed and made again, it asks you first.
+- **What it prints** stays out of the task's log, since it can hold secrets. **Show output** opens it in a terminal, for as long as the window is open.
 
 The menu in each message box picks the model and how hard it thinks, from what Codex offers on your account. The coordinator's choice is saved in your settings (`agentCoordinator.coordinator.model` and `.reasoning`); a task's stays with that task. `agentCoordinator.tasks.model` and `.reasoning` are the default for tasks. Left empty, both follow your Codex config.
 

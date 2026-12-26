@@ -22,7 +22,7 @@ const thread = (over: Partial<Thread> = {}): Thread => ({
   said: null,
   worktreePath: "/w",
   branch: "ac/fix-login",
-  baseBranch: "main",
+  baseBranch: "main", setup: null,
   agentSessionId: null,
   keptReason: null,
   discarded: false,

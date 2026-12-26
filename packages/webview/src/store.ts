@@ -10,6 +10,7 @@ import {
   type ModelChoice,
   type Place,
   type Settings,
+  type Setup,
   startsTurn,
   type ThreadDiff,
   type ThreadEvent,
@@ -68,6 +69,8 @@ interface UiStore {
   /** How merges went that went through. One that failed is in the state, as `mergeFailed`. */
   mergeResults: Record<string, Extract<MergeResult, { ok: true }>>;
   cleanup: CleanupCandidate[] | null;
+  /** How new worktrees are set up, once the Settings page has asked. */
+  setup: { setup: Setup; suggested: Setup } | null;
   busy: string | null;
   error: string | null;
   /** Good news about something that is not on this page any more, and what takes it back. */
@@ -104,6 +107,7 @@ const emptyProject = () => ({
   preflight: {},
   mergeResults: {},
   cleanup: null,
+  setup: null,
 });
 
 export const useStore = create<UiStore>((set, get) => ({
@@ -183,8 +187,9 @@ export const useStore = create<UiStore>((set, get) => ({
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
           live: { ...s.live, [id]: settle(s.live[id] ?? QUIET, msg.events) },
         });
-        const asked = msg.events.find((e) => e.type === "user-message");
-        if (asked) {
+        // One that waits for its copy to be set up is safe in the log too.
+        const asked = msg.events.find((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user"));
+        if (asked && "text" in asked.payload) {
           if (s.firstTask?.id === id) set({ firstTask: null });
           set(delivered(get(), threadBox(id), asked.payload.text));
         }
@@ -245,6 +250,9 @@ export const useStore = create<UiStore>((set, get) => ({
         return;
       case "cleanup":
         set({ cleanup: msg.candidates });
+        return;
+      case "setup":
+        set({ setup: { setup: msg.setup, suggested: msg.suggested } });
         return;
       case "openCleanup":
         s.go(over("cleanup", s.screen));

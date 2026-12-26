@@ -459,6 +459,10 @@ pre {
   color: var(--vscode-input-foreground, var(--fg));
 }
 
+.input.code {
+  font: 12px/18px var(--mono);
+}
+
 textarea.input {
   field-sizing: content;
   max-height: 50vh;

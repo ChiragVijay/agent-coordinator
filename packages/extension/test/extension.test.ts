@@ -410,6 +410,40 @@ describe("Agent Coordinator in VS Code", () => {
       }
     });
 
+    it("sets up a new worktree as the user chose, before the agent starts, and says so when that fails", async () => {
+      const ac = await api();
+      writeFileSync(path.join(repo(), ".git", "info", "exclude"), ".env\n");
+      writeFileSync(path.join(repo(), ".env"), "TOKEN=1\n");
+      const posted: HostMessage[] = [];
+      const sub = ac.onDidPost((m) => void posted.push(m));
+      const events = (id: string) => ac.events(id).then((all) => all.map((e) => e.type));
+      try {
+        await ac.receive({ type: "loadSetup" });
+        assert.deepEqual(posted.find((m) => m.type === "setup"), { type: "setup", setup: { command: "", files: [] }, suggested: { command: "", files: [".env"] } });
+        await ac.receive({ type: "saveSetup", setup: { command: "echo ready", files: [".env"] } });
+        await ac.receive({ type: "createThread", name: "Set up", agent: "codex", task: "hello" });
+        const state = await waitFor(ac, (s) => thread(s, "Set up")?.said !== null && thread(s, "Set up")?.status === "idle", (s) => thread(s, "Set up"));
+        const t = thread(state, "Set up")!;
+        assert.equal(readFileSync(path.join(t.worktreePath!, ".env"), "utf8"), "TOKEN=1\n");
+        const types = await events(t.id);
+        assert.ok(types.indexOf("setup") < types.indexOf("session-started"), types.join(", "));
+        await ac.receive({ type: "showSetup", id: t.id });
+        assert.ok(vscode.window.terminals.some((x) => x.name === "Setup: Set up"));
+
+        await ac.receive({ type: "saveSetup", setup: { command: "exit 7" } });
+        await ac.receive({ type: "createThread", name: "Not set up", agent: "codex", task: "hello" });
+        const failed = thread(await waitFor(ac, (s) => thread(s, "Not set up")?.setup === "failed", (s) => thread(s, "Not set up")), "Not set up")!;
+        assert.equal(failed.note, "The setup command failed (exit 7).");
+        assert.ok(!(await events(failed.id)).includes("session-started"), "the agent should not have started");
+        await ac.receive({ type: "startThread", id: failed.id, skipSetup: true });
+        await waitFor(ac, (s) => thread(s, "Not set up")?.said !== null && thread(s, "Not set up")?.status === "idle", (s) => thread(s, "Not set up"));
+      } finally {
+        sub.dispose();
+        await ac.receive({ type: "saveSetup", setup: { command: "", files: [] } });
+        for (const terminal of vscode.window.terminals) terminal.dispose();
+      }
+    });
+
     it("keeps a working agent through a refresh, and refuses to archive it mid-turn", async () => {
       const ac = await api();
       const name = "Codex takes its time";
