@@ -188,8 +188,9 @@ describe("what agents are told", () => {
       { place: "read-only", after: null },
       { place: "auto", after: look!.id },
       { place: "auto", after: "fix-login" },
-      { place: "auto", after: null },
     ]);
+    expect(r.garbled).toBe(true);
+    expect(r.dropped[0]).toContain("nothing I know");
   });
 
   it("carries the end of the chat over to a session that does not know it", () => {

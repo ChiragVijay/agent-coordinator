@@ -70,8 +70,16 @@ export async function mergePreflight(
   const base = thread.baseBranch;
   const live = thread.worktreePath !== null && (await exists(thread.worktreePath));
 
-  const idle = thread.status === "idle";
-  checks.push({ label: "The task is idle", ok: idle, detail: idle ? null : "Wait for it to finish, or stop it." });
+  const idle = thread.status === "idle" && !thread.queued && !thread.merged;
+  checks.push({
+    label: "The task is idle",
+    ok: idle,
+    detail: idle ? null : thread.merged ? "This task was already merged." : "Wait for it to finish, or stop it.",
+  });
+  if (live && thread.worktreePath && thread.branch) {
+    const ok = (await git.branchName(thread.worktreePath)) === thread.branch;
+    checks.push({ label: "The task's branch is checked out", ok, detail: ok ? null : `Check out ${thread.branch} in the task's copy before merging.` });
+  }
 
   const branchOk = thread.branch !== null && (await git.branchExists(repoRoot, thread.branch));
   checks.push({
@@ -102,7 +110,7 @@ export async function mergePreflight(
     detail: target ? null : missing,
   });
 
-  const targetChanges = target ? await git.status(target, false).catch(() => []) : [];
+  const targetChanges = target ? await git.status(target, false) : [];
   checks.push({
     label: `${base} has no uncommitted changes`,
     ok: targetChanges.length === 0,
@@ -123,8 +131,8 @@ export async function mergePreflight(
   if (rev && dirty && thread.worktreePath) rev = await git.snapshotCommit(thread.worktreePath).catch(() => rev);
 
   if (rev && target) {
-    const added = await git.addedFiles(repoRoot, base, rev).catch(() => []);
-    const inTheWay = added.length ? await git.untrackedAmong(target, added).catch(() => []) : [];
+    const added = await git.addedFiles(repoRoot, base, rev);
+    const inTheWay = added.length ? await git.untrackedAmong(target, added) : [];
     checks.push({
       label: "No untracked files in the way",
       ok: inTheWay.length === 0,

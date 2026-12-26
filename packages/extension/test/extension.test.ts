@@ -185,6 +185,8 @@ describe("Agent Coordinator in VS Code", () => {
     const settled = await ac.snapshot();
     assert.equal(settled.mergeFailed[t.id], undefined);
     assert.equal(settled.threads.find((x) => x.id === t.id)?.markedDone, true);
+    await ac.receive({ type: "markDone", id: t.id, done: false });
+    assert.deepEqual((await ac.snapshot()).mergeFailed[t.id], mergeFailed[t.id]);
     await ac.receive({ type: "archiveThread", id: t.id });
   });
 

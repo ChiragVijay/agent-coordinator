@@ -283,6 +283,20 @@ describe("the whole way through", () => {
     return [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent);
   };
 
+  it("restores the merge diagnostic when marking a task done is undone", async () => {
+    await open("?view=threads&merge=failed");
+    await rightClick("memory-page-ui");
+    await click("Mark as done");
+    await pass(200);
+    expect(text()).not.toContain("Merge failed");
+    await click("Undo");
+    await pass(200);
+    expect(group("Needs you")).toContain("Merge failed");
+    await click(/^Memory page UI/);
+    await click("See why");
+    expect(text()).toContain("could not be committed");
+  });
+
   it("settles a task from the list, and takes it back", async () => {
     await open("?view=threads");
     expect(group("Needs you")).toContain("Memory page UI");
@@ -750,6 +764,20 @@ describe("what is left of a thread", () => {
     expect(text()).toContain("Discarded. Only its history is left.");
     expect(await menu()).toEqual(["Rename"]);
     check();
+  });
+
+  it("points to a new task when a merged copy was kept", async () => {
+    await open("?thread=memory-page-ui&review=1");
+    await click("Merge…");
+    await pass(500);
+    await click(/^Clean up after merge/);
+    await click("Merge");
+    await pass(900);
+    expect(controls()).not.toContain("Ask for changes");
+    await click("Back to the task");
+    expect(controls()).not.toContain("Message Codex");
+    await click("New task");
+    expect(text()).toContain("New task");
   });
 
   it("calls a merged thread merged, also after the rest of it was discarded", async () => {

@@ -193,7 +193,7 @@ const StartTask = z.object({
   task: words,
   /** Anything else than these two gets a copy, which is always safe. */
   where: z.enum(["read-only", "folder"]).optional().catch(undefined),
-  after: line.optional().catch(undefined),
+  after: line.nullish(),
 });
 const MessageTask = z.object({ type: z.literal("message-task"), taskId: line, text: words });
 const MemoryEdit = z
@@ -266,7 +266,13 @@ export function readReply(reply: string, threadIds: ReadonlySet<string>): ReadRe
         const { task, after } = s.data;
         const name = nameFromTask(s.data.name ?? task) || "New task";
         const place: Place = s.data.where ?? "auto";
-        out.suggestions.push({ type: "start-thread", id, name, task, place, after: (after && (named.get(after) ?? (threadIds.has(after) ? after : null))) || null });
+        const dependency = after ? named.get(after) ?? (threadIds.has(after) ? after : null) : null;
+        if (after && !dependency) {
+          // Never start dependent work against a base that is missing its prerequisite.
+          drop(JSON.stringify(raw));
+          continue;
+        }
+        out.suggestions.push({ type: "start-thread", id, name, task, place, after: dependency });
         named.set(s.data.name ?? name, id);
       } else if (s.success && s.data.type === "message-task") {
         const { taskId, text } = s.data;

@@ -617,7 +617,8 @@ export class Controller implements vscode.Disposable {
       elsewhere: ws.threads ? await runningElsewhere(ws.threads) : [],
       chat: this.coordinator.state(),
       merging: [...this.merging],
-      mergeFailed: Object.fromEntries(this.mergeFailed),
+      // Keep the diagnostic for Undo, but hide it while the task is settled.
+      mergeFailed: Object.fromEntries([...this.mergeFailed].filter(([id]) => !threads.some((t) => t.id === id && t.markedDone))),
       ...agentState,
     });
   }
@@ -792,6 +793,8 @@ export class Controller implements vscode.Disposable {
     try {
       // A page that opens meanwhile has to know that this cannot be called back.
       await this.pushState();
+      // A new merge attempt needs its own failure to be visible even on a settled task.
+      if (threads.get(msg.id).markedDone) await threads.markDone(msg.id, false);
       // The agent's process runs inside the worktree; it has to go before the worktree can,
       // and an archived thread has no use for it. A turn under way stops the merge instead.
       if (msg.tidy) {
@@ -848,7 +851,7 @@ export class Controller implements vscode.Disposable {
     } finally {
       if (msg.type !== "renameThread" && msg.type !== "markDone") this.worktrees.scheduleMeasure([]);
       const now = threadId && threads.has(threadId) ? threads.get(threadId) : null;
-      if (now && (now.status === "archived" || now.markedDone)) this.mergeFailed.delete(now.id);
+      if (now?.status === "archived") this.mergeFailed.delete(now.id);
       await this.pushState();
       if (threadId && threads.has(threadId)) await this.postEvents(threads, threadId);
     }

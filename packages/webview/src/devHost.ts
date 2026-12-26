@@ -335,7 +335,6 @@ export function installDevHost(search = location.search): void {
         return record(msg.id, { type: "thread-renamed", payload: { name: msg.name } });
       case "markDone":
         await wait(100);
-        if (msg.done) delete state.mergeFailed[msg.id];
         return record(msg.id, { type: "marked-done", payload: { done: msg.done } });
       case "archiveThread":
       case "discardThread": {
@@ -380,6 +379,7 @@ export function installDevHost(search = location.search): void {
         return post({ type: "mergePreflight", threadId: msg.id, checks: checks(is), message: thread(msg.id).name });
       case "mergeThread": {
         state.merging = [msg.id];
+        if (thread(msg.id).markedDone) record(msg.id, { type: "marked-done", payload: { done: false } });
         delete state.mergeFailed[msg.id];
         push();
         await wait(is("merge", "slow") ? 8000 : 700);

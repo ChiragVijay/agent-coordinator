@@ -147,8 +147,12 @@ export class Git {
     await this.run(cwd, ["worktree", "add", dir, branch]);
   }
 
-  /** Removes a worktree. Without `force`, git refuses when it has changes, which is what we want. */
+  /** Git silently removes ignored files even without --force. */
+  async hasIgnoredFiles(dir: string): Promise<boolean> {
+    return (await this.run(dir, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"])).length > 0;
+  }
   async removeWorktree(cwd: string, dir: string, force = false): Promise<void> {
+    if (!force && (await this.hasIgnoredFiles(dir))) throw new Error("The copy contains ignored files. Move them out or use Discard to delete them.");
     await this.run(cwd, ["worktree", "remove", ...(force ? ["--force", "--force"] : []), dir]);
   }
 
@@ -265,12 +269,12 @@ export class Git {
     return out.split("\0").filter(Boolean);
   }
 
-  /** Which of `files` sit in the checkout untracked (and not ignored), where a merge would refuse to overwrite them. */
+  /** Include ignored files too. Git can silently overwrite them during a merge. */
   async untrackedAmong(cwd: string, files: readonly string[]): Promise<string[]> {
     const found: string[] = [];
     for (let i = 0; i < files.length; i += 200) {
       const chunk = files.slice(i, i + 200);
-      const out = await this.run(cwd, ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", ...chunk]);
+      const out = await this.run(cwd, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", ...chunk]);
       found.push(...out.split("\0").filter(Boolean));
     }
     return found;

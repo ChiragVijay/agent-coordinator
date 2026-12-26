@@ -257,6 +257,7 @@ export class ThreadService {
       await this.catchUp(id);
       const t = this.get(id);
       if (t.status === "archived") throw new ThreadError(`${t.name} is archived. Restore it before sending it a message.`);
+      if (t.merged) throw new ThreadError("This task was merged. Start a new task to keep going.");
       const text = [t.queued?.text, message.text].filter(Boolean).join("\n\n");
       return this.commitAll(id, [{ type: "queued", payload: { ...message, text, after: message.after ?? t.queued?.after ?? null } }]);
     });
@@ -482,6 +483,9 @@ export class ThreadService {
       const branch = t.branch as string;
       const live = t.worktreePath !== null && (await exists(t.worktreePath));
 
+      if (live && t.worktreePath && (await this.git.branchName(t.worktreePath)) !== branch) {
+        return fail(`Check out ${branch} in the task's copy before merging.`);
+      }
       if (pre.dirty && t.worktreePath) {
         try {
           await this.git.commitAll(t.worktreePath, opts.message);
@@ -496,8 +500,8 @@ export class ThreadService {
       const files = (await this.git.run(this.repoRoot, ["diff", "--name-only", `${t.baseBranch}...${branch}`]))
         .split("\n")
         .filter(Boolean).length;
-      const args =
-        opts.strategy === "squash" ? ["merge", "--squash", branch] : ["merge", "--no-ff", "-m", opts.message, branch];
+      if ((await this.git.branchName(into)) !== t.baseBranch) return fail("The destination branch changed. Review the merge again.");
+      const args = ["merge", "--no-overwrite-ignore", ...(opts.strategy === "squash" ? ["--squash"] : ["--no-ff", "-m", opts.message]), branch];
       const merged = await this.git.exec(into, args);
       if (merged.code !== 0) {
         const conflicts = (await this.git.status(into, false).catch(() => []))
@@ -525,10 +529,12 @@ export class ThreadService {
       let worktreeRemoved = false;
       let branchDeleted = false;
       if (opts.removeWorktree && live && t.worktreePath) {
-        worktreeRemoved = await this.git
-          .removeWorktree(this.repoRoot, t.worktreePath)
-          .then(() => true)
-          .catch(() => false);
+        try {
+          await this.git.removeWorktree(this.repoRoot, t.worktreePath);
+          worktreeRemoved = true;
+        } catch (err) {
+          events.push({ type: "worktree-kept", payload: { reason: `Copy kept. ${gitMessage(err)}` } });
+        }
         if (worktreeRemoved && opts.deleteBranch) {
           // Squash merges leave the branch "unmerged" as far as git knows, but its tip is in the commit just made.
           branchDeleted = await this.git
