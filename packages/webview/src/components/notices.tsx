@@ -1,7 +1,8 @@
-import { type ReactNode, type Ref, useRef } from "react";
-import { type AgentStatus, type AppState } from "@agent-coordinator/core";
+import { Fragment, type ReactNode, type Ref, useEffect, useRef } from "react";
+import { type AgentStatus, type AppState, hasCopy, hasSetup, type Setup } from "@agent-coordinator/core";
 import { send } from "../host";
 import { useStore } from "../store";
+import { focusComposer } from "./Composer";
 import { unwrapped } from "./command";
 import { Icon } from "./Icon";
 import { Ring } from "./Ring";
@@ -101,6 +102,64 @@ export function CommitFirst() {
     >
       Tasks start from a commit, and this repository has none yet.
     </Notice>
+  );
+}
+
+/**
+ * Offers the suggested setup until the first task that gets its own copy, or until the user has
+ * answered, here or on the Settings page. What they accept is what this shows.
+ */
+export function OfferSetup() {
+  const root = useStore((s) => s.app?.project?.root);
+  const first = useStore((s) => !!s.app?.project?.worktrees && !s.app.threads.some(hasCopy));
+  const now = useStore((s) => s.setup);
+  const [answering, answer] = usePending(now);
+  useEffect(() => {
+    if (first) send({ type: "loadSetup" });
+  }, [root, first]);
+  if (!first || !now || now.answered || !hasSetup(now.suggested)) return null;
+  const { command, files } = now.suggested;
+  // Room for the message box has to stay, in a project with many of them.
+  const shown = files.length > 4 ? 3 : files.length;
+  const reply = (setup: Partial<Setup>, text: string) => {
+    answer();
+    useStore.getState().act({ type: "saveSetup", setup }, { text });
+    focusComposer();
+  };
+  return (
+    <section className="card" aria-label="Worktree setup">
+      <strong>Set up each new task?</strong>
+      <p>
+        Tasks change code in a fresh copy, which has only what is in git. This first{" "}
+        {files.length > 0 && (
+          <span title={files.join(", ")}>
+            copies in{" "}
+            {files.slice(0, shown).map((file, i) => (
+              <Fragment key={file}>
+                {i > 0 && ", "}
+                <code>{file}</code>
+              </Fragment>
+            ))}
+            {shown < files.length && ` and ${files.length - shown} more files`}
+          </span>
+        )}
+        {command && files.length > 0 && ", then "}
+        {command && (
+          <>
+            runs <code>{command}</code> there with your permissions
+          </>
+        )}
+        .
+      </p>
+      <div className="row">
+        <button type="button" className="btn btn-secondary" disabled={answering} onClick={() => reply(now.suggested, "New tasks get this setup. You can change it in Settings.")}>
+          Use this setup
+        </button>
+        <button type="button" className="btn btn-quiet" disabled={answering} onClick={() => reply({}, "New tasks get no setup. You can add one in Settings.")}>
+          No thanks
+        </button>
+      </div>
+    </section>
   );
 }
 

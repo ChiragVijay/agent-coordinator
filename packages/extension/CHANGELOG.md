@@ -6,7 +6,7 @@
 - Threads are called **tasks** now. The ones you have carry over.
 - Up to 5 tasks work at once, or 1 to 10 as you set it. More wait in a queue, and a task that builds on another starts once that one is merged.
 - A task gets a worktree only when it changes code. It can also read your folder without changing it, or edit your folder directly.
-- New worktrees can be **set up** before Codex starts in them: on the Settings page, give a command such as `pnpm install` and the files to copy, such as `.env`. Both are suggested from what is in your project. A setup that fails says so, and waits for **Try again** or **Start anyway**.
+- New worktrees can be **set up** before Codex starts in them: on the Settings page, give a command such as `pnpm install` and the files to copy, such as `.env`. Both are suggested from what is in your project, there and once before your first task. A setup that fails says so, and waits for **Try again** or **Start anyway**.
 - A copied `.env` that was not changed no longer keeps a finished task's worktree on disk, and on Windows the folder links that pnpm makes are not left behind.
 - **Ask Codex to fix it** resolves merge conflicts with one click and without questions: your branch is brought into the task, Codex edits the files, and nothing merges while a conflict is left.
 - A finished task's folder that Windows would not delete, because a program had a file in it open, no longer leaves the task stuck.

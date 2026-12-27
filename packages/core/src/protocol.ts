@@ -169,8 +169,11 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mergeResult"), threadId: z.string(), result: MergeResult }),
   z.object({ type: z.literal("cleanup"), candidates: z.array(CleanupCandidate) }),
   z.object({ type: z.literal("openCleanup") }),
-  /** How new worktrees are set up, in answer to `loadSetup` and `saveSetup`, and what would suit this project. */
-  z.object({ type: z.literal("setup"), setup: Setup, suggested: Setup }),
+  /**
+   * How new worktrees are set up, in answer to `loadSetup` and `saveSetup`, and what would suit this
+   * project. `answered`: the user has said how, or that they want none.
+   */
+  z.object({ type: z.literal("setup"), setup: Setup, suggested: Setup, answered: z.boolean() }),
   /** The coordinator chat's whole log, in answer to `loadChat`. */
   z.object({ type: z.literal("chat"), events: z.array(ChatEvent) }),
   z.object({ type: z.literal("appendChat"), events: z.array(ChatEvent) }),
@@ -220,6 +223,7 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("switchStorage") }),
   z.object({ type: z.literal("chooseWorktreeFolder") }),
   z.object({ type: z.literal("loadSetup") }),
+  /** With nothing in it, it stays as it is, and only counts as answered. */
   z.object({ type: z.literal("saveSetup"), setup: Setup.partial() }),
   z.object({ type: z.literal("sendMessage"), id, text: message }),
   z.object({ type: z.literal("interruptTurn"), id }),

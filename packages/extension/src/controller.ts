@@ -116,6 +116,8 @@ export class Controller implements vscode.Disposable {
   private readonly worktrees: WorktreeCare;
   private readonly others: OtherWindows;
   private readonly setupOutput = new SetupOutput();
+  /** Settles once what the user last chose for new worktrees is saved, or was refused. */
+  private setupSaved: Promise<void> = Promise.resolve();
   private readonly live = new LiveStream((m) => this.post(m));
   private readonly attention = new Attention(
     (id) => (this.ws?.threads?.has(id) ? this.ws.threads.get(id) : null),
@@ -298,7 +300,13 @@ export class Controller implements vscode.Disposable {
       worktreeRoot: worktrees,
       git,
       window: this.windowId,
-      ...(repoRoot && { setup: async () => readSetup(await this.setupFile(repoRoot)) }),
+      ...(repoRoot && {
+        setup: async () => {
+          // A task started right after the setup was chosen gets that setup.
+          await this.setupSaved;
+          return readSetup(await this.setupFile(repoRoot));
+        },
+      }),
     });
     await this.readBranch();
     this.wsKey = key;
@@ -467,7 +475,19 @@ export class Controller implements vscode.Disposable {
   private async postSetup(): Promise<void> {
     if (!this.git || !this.repo.ok) return;
     const { root } = this.repo;
-    this.post({ type: "setup", setup: await readSetup(await this.setupFile(root)), suggested: await suggestSetup(this.git, root) });
+    const file = await this.setupFile(root);
+    // Only the user's own answer makes the file.
+    this.post({ type: "setup", setup: await readSetup(file), suggested: await suggestSetup(this.git, root), answered: await exists(file) });
+  }
+
+  private async saveSetup(change: Partial<Setup>): Promise<void> {
+    if (!this.git || !this.repo.ok) throw new Error("Tasks need a git repository.");
+    const { git } = this;
+    const { root } = this.repo;
+    const saved = this.setupSaved.then(async () => saveSetup(await this.setupFile(root), change, git, root));
+    this.setupSaved = saved.catch(() => undefined);
+    await saved;
+    await this.postSetup();
   }
 
   /**
@@ -719,11 +739,8 @@ export class Controller implements vscode.Disposable {
         return this.setupOutput.show(msg.id, requireThreads(ws).get(msg.id).name);
       case "loadSetup":
         return this.postSetup();
-      case "saveSetup": {
-        if (!this.git || !this.repo.ok) throw new Error("Tasks need a git repository.");
-        await saveSetup(await this.setupFile(this.repo.root), msg.setup as Partial<Setup>, this.git, this.repo.root);
-        return this.postSetup();
-      }
+      case "saveSetup":
+        return this.saveSetup(msg.setup as Partial<Setup>);
       case "interruptTurn":
         return this.agentRunner().interrupt(msg.id);
       case "respondApproval":
