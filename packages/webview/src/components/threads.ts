@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { type AppState, count, hasCopy, setupWaits, type Thread, waitsFor } from "@agent-coordinator/core";
+import { type AppState, count, hasCopy, setupWaits, startsWithSetup, type Thread, waitsFor } from "@agent-coordinator/core";
 import { useStore } from "../store";
 import type { Mark } from "./Ring";
 import { unwrapped } from "./command";
@@ -27,7 +27,7 @@ export type Want = (typeof WANTS)[number];
 const busy = ({ app, starting }: Now, t: Thread): boolean => starting.includes(t.id) || app.merging.includes(t.id);
 
 /** Its copy is being set up in this window. */
-export const settingUp = (now: Now, t: Thread): boolean => t.setup === "due" && now.starting.includes(t.id);
+export const settingUp = (now: Now, t: Thread): boolean => startsWithSetup(t) && now.starting.includes(t.id);
 
 /** What a thread wants from the user here, or null when it can go on, or rest, without them. */
 export function wants(now: Now, t: Thread): Want | null {

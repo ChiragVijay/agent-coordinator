@@ -197,8 +197,8 @@ export const WebviewMessage = z.discriminatedUnion("type", [
     model: ModelChoice.nullable().optional(),
     place: Place.optional(),
   }),
-  /** Starts a queued thread now, whatever it was waiting for. `skipSetup`: with its copy as it is. */
-  z.object({ type: z.literal("startThread"), id, skipSetup: z.boolean().optional() }),
+  /** Starts a queued thread now, whatever it was waiting for. `setup`: the user's answer, when setting up its copy waits for them. */
+  z.object({ type: z.literal("startThread"), id, setup: z.enum(["confirmed", "skip"]).optional() }),
   /** Opens what the setup of a thread's copy printed. */
   z.object({ type: z.literal("showSetup"), id }),
   /** From its next message on. Null goes back to the settings. */

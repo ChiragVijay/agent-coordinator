@@ -96,9 +96,11 @@ const list = (files: readonly string[]) => files.join(", ");
 /** What each new worktree gets before Codex starts in it. */
 function SetupRows() {
   const now = useStore((s) => s.setup);
+  const root = useStore((s) => s.app?.project?.root);
+  // Asked for again when the project moves, as this page forgets it then.
   useEffect(() => {
     send({ type: "loadSetup" });
-  }, []);
+  }, [root]);
   if (!now) return null;
   const { setup, suggested } = now;
   const save = (change: Partial<Setup>) => send({ type: "saveSetup", setup: change });

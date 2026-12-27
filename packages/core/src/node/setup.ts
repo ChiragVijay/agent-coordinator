@@ -19,17 +19,17 @@ export async function readSetup(file: string): Promise<Setup> {
   }
 }
 
-/** Keeps what the user changed about it, after a check that each file can be copied. */
+/** Keeps what the user changed about it, after a check that each file they give can be copied. */
 export async function saveSetup(file: string, change: Partial<Setup>, git: Git, root: string): Promise<void> {
-  const setup = { ...(await readSetup(file)), ...change };
+  const old = await readSetup(file);
   const files: string[] = [];
-  for (const given of setup.files) {
+  for (const given of change.files ?? []) {
     const name = projectPath(given);
     if (!(await sourceOf(root, name))) throw new Error(`There is no ${name} in this project.`);
     if (!(await git.ignores(root, name))) throw new Error(`Git does not ignore ${name}. Worktrees get what is in git by themselves, so only ignored files are copied.`);
     if (!files.includes(name)) files.push(name);
   }
-  await writeFileAtomic(file, `${JSON.stringify({ ...setup, files }, null, 2)}\n`);
+  await writeFileAtomic(file, `${JSON.stringify({ ...old, ...change, files: change.files ? files : old.files }, null, 2)}\n`);
 }
 
 /** How to install a project's packages, by the lock file it has. The first one found counts. */

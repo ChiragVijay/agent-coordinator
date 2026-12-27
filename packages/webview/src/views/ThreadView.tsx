@@ -271,19 +271,19 @@ function ShowSetup({ id }: { id: string }) {
 /** Its copy is not set up, and only the user can say how to go on. */
 function SetupNotice({ thread: t, blocked }: { thread: Thread; blocked: boolean }) {
   const [starting, start] = usePending(t.setup);
-  const go = (skipSetup: boolean) => {
+  const go = (setup: "confirmed" | "skip") => {
     start();
-    send({ type: "startThread", id: t.id, skipSetup });
+    send({ type: "startThread", id: t.id, setup });
   };
   const asks = t.setup === "asks";
   return (
     <Problem title={asks ? "Set up this copy?" : "Setup did not finish"}>
       <p>{t.note}</p>
       <div className="row">
-        <button type="button" className="btn" disabled={starting || blocked} onClick={() => go(false)}>
+        <button type="button" className="btn" disabled={starting || blocked} onClick={() => go("confirmed")}>
           {asks ? "Run setup" : "Try again"}
         </button>
-        <button type="button" className="btn btn-secondary" disabled={starting || blocked} onClick={() => go(true)}>
+        <button type="button" className="btn btn-secondary" disabled={starting || blocked} onClick={() => go("skip")}>
           Start anyway
         </button>
         {!asks && <ShowSetup id={t.id} />}

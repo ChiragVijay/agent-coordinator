@@ -132,7 +132,7 @@ describe("setting up before the agent starts", () => {
     expect(w.sent).toEqual([]);
     await expect(w.runner.send(a.id, "second")).rejects.toThrow(/not set up yet/);
     const before = w.activity.length;
-    await w.runner.start(a.id, true);
+    await w.runner.start(a.id, "skip");
     expect(w.sent).toEqual(["first"]);
     // Starting anyway sets nothing up, so it neither says so nor clears what the failed setup printed.
     expect(w.activity.slice(before)).not.toContain("Setting up");
@@ -141,8 +141,63 @@ describe("setting up before the agent starts", () => {
     const b = await w.threads.create({ name: "B", agent: "codex", queued: queued("other") });
     await w.runner.start(b.id);
     go(0);
+    // Only the user's own answer runs it again.
     await w.runner.start(b.id);
+    expect(w.threads.get(b.id).setup).toBe("failed");
+    await w.runner.start(b.id, "confirmed");
     expect(w.sent).toEqual(["first", "other"]);
+    await w.runner.dispose();
+  });
+
+  it("does not take another window's look at the queue for the user's answer", async () => {
+    const { repo, root, setup, go } = slowSetup();
+    go(1);
+    const one = await windowOn(root, repo, 0, setup);
+    const t = await one.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    const two = await windowOn(root, repo, 0, setup);
+    await one.runner.start(t.id);
+    expect(one.threads.get(t.id).setup).toBe("failed");
+    // This window has not read that yet.
+    expect(two.threads.get(t.id).setup).toBeNull();
+    go(0);
+    two.runner.startQueued(5);
+    await expect.poll(() => two.threads.get(t.id).setup).toBe("failed");
+    await settled();
+    expect(two.setups).toEqual([]);
+    expect(two.sent).toEqual([]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("does not start the agent when it is stopped, or the window closes, just as the setup ends", async () => {
+    const { repo, root, setup, go } = slowSetup();
+    go(0);
+    for (const end of ["interrupt", "dispose"] as const) {
+      const w = await windowOn(root, repo, 5, setup);
+      const t = await w.threads.create({ name: end, agent: "codex", queued: queued("go") });
+      const record = w.threads.record.bind(w.threads);
+      let ending: Promise<void> | undefined;
+      w.threads.record = (id, events) => {
+        if (events.some((e) => e.type === "setup" && e.payload.result === "done")) ending = end === "interrupt" ? w.runner.interrupt(id) : w.runner.dispose();
+        return record(id, events);
+      };
+      await w.runner.start(t.id);
+      await ending;
+      await settled();
+      expect(w.sent).toEqual([]);
+      expect(w.threads.get(t.id)).toMatchObject({ setup: end === "interrupt" ? "failed" : null, queued: { text: "go" } });
+      await w.runner.dispose();
+    }
+  });
+
+  it("can leave the setup for a later message", async () => {
+    const { repo, root, setup, go } = slowSetup();
+    go(0);
+    const w = await windowOn(root, repo, 5, setup);
+    const t = await w.threads.create({ name: "A", agent: "codex" });
+    await w.runner.send(t.id, "resolve", "later");
+    expect(w.sent).toEqual(["resolve"]);
+    expect(w.setups).toEqual([]);
+    expect(w.threads.get(t.id).setup).toBe("due");
     await w.runner.dispose();
   });
 
@@ -156,7 +211,7 @@ describe("setting up before the agent starts", () => {
     await sending;
     expect(w.threads.get(a.id)).toMatchObject({ setup: "failed", note: "Setup was stopped." });
 
-    const again = w.runner.start(a.id);
+    const again = w.runner.start(a.id, "confirmed");
     // While it runs again, it does not ask for the user any more.
     await expect.poll(() => w.threads.get(a.id)).toMatchObject({ setup: "due", note: null });
     const b = await w.threads.create({ name: "B", agent: "codex", queued: queued("go") });

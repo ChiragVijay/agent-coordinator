@@ -346,6 +346,14 @@ describe("merge", () => {
     expect(git(wt, "status", "--porcelain").trim()).toBe("");
   });
 
+  it("says that the base branch is gone", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "new.txt"), "thread\n");
+    git(repo, "branch", "-m", "main", "trunk");
+    expect((await threads.preflight(t.id)).blocking).not.toBeNull();
+    expect((await threads.merge(t.id, opts)).result).toMatchObject({ ok: false, message: expect.stringContaining("main") });
+  });
+
   it("names untracked files in the main folder that the merge would overwrite", async () => {
     const { repo, threads, t, wt } = await setup();
     mkdirSync(path.join(wt, "config"));

@@ -713,7 +713,7 @@ export class Controller implements vscode.Disposable {
       case "sendMessage":
         return this.agentRunner().send(msg.id, msg.text);
       case "startThread":
-        return this.startNow(msg.id, msg.skipSetup);
+        return this.startNow(msg.id, msg.setup);
       case "showSetup":
         return this.setupOutput.show(msg.id, requireThreads(ws).get(msg.id).name);
       case "loadSetup":
@@ -839,7 +839,8 @@ export class Controller implements vscode.Disposable {
     this.mergeFailed.delete(id);
     this.worktrees.refreshStats([id]);
     this.schedulePush();
-    if (files.length) await runner.send(id, resolveConflicts(baseBranch, files));
+    // A copy that was made again just now is set up with a later message: an install could not read files with conflicts in them.
+    if (files.length) await runner.send(id, resolveConflicts(baseBranch, files), "later");
     else void vscode.window.showInformationMessage(`${threads.get(id).name} has no conflicts with ${baseBranch} any more. You can merge it now.`);
   }
 
@@ -904,7 +905,8 @@ export class Controller implements vscode.Disposable {
     try {
       const thread = await applyThreadAction(threads, msg);
       threadId = thread.id;
-      if (thread.queued && !waitsFor(thread, threads.list())) this.live.activityNow(threadId, STARTING);
+      // Only a new task starts right here. For any other, nothing would take this back.
+      if (msg.type === "createThread" && thread.queued && !waitsFor(thread, threads.list())) this.live.activityNow(threadId, STARTING);
       if (msg.type === "createThread") this.post({ type: "openThread", id: thread.id });
     } finally {
       if (msg.type !== "renameThread" && msg.type !== "markDone") this.worktrees.scheduleMeasure([]);
@@ -931,13 +933,13 @@ export class Controller implements vscode.Disposable {
   }
 
   /** Starts a thread's queued message now. */
-  private async startNow(id: string, skipSetup = false): Promise<void> {
+  private async startNow(id: string, setup?: "confirmed" | "skip"): Promise<void> {
     const threads = requireThreads(await this.workspace());
     if (!threads.get(id).queued) return;
     this.live.activityNow(id, STARTING);
     let started: boolean;
     try {
-      started = await this.agentRunner().start(id, skipSetup);
+      started = await this.agentRunner().start(id, setup);
     } catch (err) {
       this.live.activity(id, null);
       throw err;

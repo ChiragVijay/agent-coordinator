@@ -252,12 +252,14 @@ export class ThreadService {
   private async newCopy(id: string, baseBranch: string): Promise<{ worktreePath: string; branch: string; baseBranch: string; setup: SetupState | null }> {
     const branch = `ac/${id}`;
     const worktreePath = path.join(this.worktreeRoot, id);
+    // Before git makes anything: when this fails, nothing is left behind that the log does not know of.
+    const setup = await this.setupDue();
     try {
       await this.git.addWorktree(this.repoRoot, worktreePath, branch, baseBranch);
     } catch (err) {
       throw new ThreadError(`Could not create the worktree: ${gitMessage(err)}`);
     }
-    return { worktreePath, branch, baseBranch, setup: await this.setupDue() };
+    return { worktreePath, branch, baseBranch, setup };
   }
 
   /** Decided when a copy is made: a setup the user chooses later does not run where an agent has worked. */
@@ -277,12 +279,20 @@ export class ThreadService {
     const { how, signal, output } = opts;
     const t = this.get(id);
     if (how === "skip") return this.record(id, [{ type: "setup", payload: { result: "skipped", note: null } }]);
-    const setup = await this.setup();
-    // Its commits can change what the command runs, such as an install script, and that is outside the agent's sandbox.
-    if (setup.command && how === "auto" && (await this.git.commitsAhead(this.repoRoot, t.baseBranch, t.branch as string).catch(() => 1))) {
+    let asks = false;
+    let problem: string | null = null;
+    try {
+      const setup = await this.setup();
+      // Its commits can change what the command runs, such as an install script, and that is outside the agent's sandbox.
+      asks = !!setup.command && how === "auto" && !!(await this.git.commitsAhead(this.repoRoot, t.baseBranch, t.branch as string).catch(() => 1));
+      if (!asks) problem = await setUpWorktree({ git: this.git, from: this.repoRoot, to: t.worktreePath as string, setup, signal, output });
+    } catch (err) {
+      // Kept like any other failure. A setup that is still due would start over at once, and fail again.
+      problem = `The setup could not run: ${gitMessage(err)}`;
+    }
+    if (asks) {
       return this.record(id, [{ type: "setup", payload: { result: "asks", note: "This task has commits of its own, and the setup command could run code from them." } }]);
     }
-    const problem = await setUpWorktree({ git: this.git, from: this.repoRoot, to: t.worktreePath as string, setup, signal, output });
     if (signal.reason === CLOSING) return { thread: t, events: [] };
     const note = signal.aborted ? "Setup was stopped." : problem;
     output(`${note ?? "Setup is done."}\n`);
@@ -370,6 +380,7 @@ export class ThreadService {
         if (!(await this.git.branchExists(this.repoRoot, t.branch))) {
           throw new ThreadError(`Branch ${t.branch} no longer exists, so the worktree cannot be recreated.`);
         }
+        const setup = await this.setupDue();
         const dir = path.join(this.worktreeRoot, id);
         await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
         try {
@@ -377,7 +388,7 @@ export class ThreadService {
         } catch (err) {
           throw new ThreadError(`Could not recreate the worktree: ${gitMessage(err)}`);
         }
-        events.push({ type: "worktree-restored", payload: { worktreePath: dir, setup: await this.setupDue() } });
+        events.push({ type: "worktree-restored", payload: { worktreePath: dir, setup } });
       }
       events.push({ type: "status-changed", payload: { status: "idle" } });
       return this.commit(id, events);
@@ -456,6 +467,7 @@ export class ThreadService {
       if (!t.branch || !(await this.git.branchExists(this.repoRoot, t.branch))) {
         throw new ThreadError("This task's branch is gone, so it has nothing to work on. Start a new task to keep going.");
       }
+      const setup = await this.setupDue();
       const dir = path.join(this.worktreeRoot, id);
       await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
       try {
@@ -463,7 +475,7 @@ export class ThreadService {
       } catch (err) {
         throw new ThreadError(`Could not recreate the worktree: ${gitMessage(err)}`);
       }
-      return this.commitAll(id, [{ type: "worktree-restored", payload: { worktreePath: dir, setup: await this.setupDue() } }]);
+      return this.commitAll(id, [{ type: "worktree-restored", payload: { worktreePath: dir, setup } }]);
     });
   }
 

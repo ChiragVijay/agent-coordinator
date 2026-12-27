@@ -32,6 +32,12 @@ interface Live {
   turn: boolean;
 }
 
+/**
+ * What a message means for a copy that is not set up yet. `auto`: set it up first, unless that waits for the
+ * user. `confirmed` and `skip` are the user's word to run it, or to go on without. `later`: it stays due.
+ */
+type SetupChoice = "auto" | "confirmed" | "skip" | "later";
+
 /** The user (or the project closing) stopped the thread before its agent was up. */
 class StoppedStarting extends ThreadError {}
 
@@ -56,18 +62,18 @@ export class AgentRunner {
   ) {}
 
   /** Sends the user's message, after one that waited, and starts a turn. Resolves once the agent has accepted it. */
-  async send(threadId: string, text: string): Promise<void> {
+  async send(threadId: string, text: string, setup: "auto" | "later" = "auto"): Promise<void> {
     if (this.busy.has(threadId)) throw new ThreadError("The agent is still working on the last message.");
-    await this.deliver(threadId, text);
+    await this.deliver(threadId, text, setup);
   }
 
   /**
    * Starts the thread's queued message now. Does nothing when it has none, or another window was
    * first. False when it goes on waiting, because another window's task has the user's folder.
-   * For one whose setup waits for the user, this is their word to run it, or to skip it.
+   * One whose setup waits for the user goes on waiting, unless `setup` has their answer.
    */
-  async start(threadId: string, skipSetup = false): Promise<boolean> {
-    return this.busy.has(threadId) || (await this.deliver(threadId, null, skipSetup));
+  async start(threadId: string, setup: "auto" | "confirmed" | "skip" = "auto"): Promise<boolean> {
+    return this.busy.has(threadId) || (await this.deliver(threadId, null, setup));
   }
 
   /** Starts what is queued and need not wait any longer, oldest first, for as long as fewer than `limit` threads work. */
@@ -105,7 +111,7 @@ export class AgentRunner {
   }
 
   /** False when a queued message has to wait for the user's folder. */
-  private async deliver(threadId: string, text: string | null, skipSetup = false): Promise<boolean> {
+  private async deliver(threadId: string, text: string | null, setup: SetupChoice): Promise<boolean> {
     const editing = this.editing(this.threads.get(threadId));
     if (editing) throw new ThreadError(`${editing.name} is working in your folder. Wait for it to finish, or stop it.`);
     // The turn's own events reach the log a moment after the agent accepts the message, so the
@@ -131,8 +137,10 @@ export class AgentRunner {
       const { queued } = this.threads.get(threadId);
       if (text === null && !queued) return true;
       if (text !== null && setupWaits(this.threads.get(threadId))) throw new ThreadError("Its copy is not set up yet. Choose how to go on first.");
+      // The queue looked before the sync: another window may have found since that the user has to answer.
+      if (setup === "auto" && setupWaits(this.threads.get(threadId))) return true;
       const message = [queued?.text, text].filter(Boolean).join("\n\n");
-      started = await this.sendNow(threadId, message, queued?.by ?? "user", text === null, skipSetup);
+      started = await this.sendNow(threadId, message, queued?.by ?? "user", text === null, setup);
       return true;
     } finally {
       if (!started) {
@@ -182,7 +190,7 @@ export class AgentRunner {
   }
 
   /** True once the agent has accepted the message and a turn is under way. */
-  private async sendNow(threadId: string, text: string, by: Editor, wasQueued: boolean, skipSetup: boolean): Promise<boolean> {
+  private async sendNow(threadId: string, text: string, by: Editor, wasQueued: boolean, setup: SetupChoice): Promise<boolean> {
     const t = this.threads.get(threadId);
     if (t.merged) throw new ThreadError("This task was merged. Start a new task to keep going.");
     if (t.status === "archived") throw new ThreadError("Restore the task before sending it a message.");
@@ -201,10 +209,10 @@ export class AgentRunner {
       return false;
     }
     if (ready.events.length) this.hooks.changed(threadId, ready.events);
-    if (ready.thread.setup) {
+    if (ready.thread.setup && setup !== "later") {
       // The message waits in the log meanwhile, so it is not lost when VS Code closes or the setup fails.
       if (!wasQueued) await this.store(threadId, [{ type: "queued", payload: { text, by, after: null } }]);
-      if (!(await this.setUp(threadId, skipSetup ? "skip" : setupWaits(t) ? "confirmed" : "auto"))) return false;
+      if (!(await this.setUp(threadId, setup))) return false;
       // The coordinator may have added to it since.
       ({ text, by } = this.threads.get(threadId).queued ?? { text, by });
     }
@@ -248,14 +256,18 @@ export class AgentRunner {
     const run = async () => {
       // It waited for the user, and does not any more: every window should see that.
       if (how === "confirmed") await this.store(threadId, [{ type: "setup", payload: { result: "due", note: null } }]);
-      return this.threads.setUp(threadId, { how, signal: stop.signal, output });
+      const did = await this.threads.setUp(threadId, { how, signal: stop.signal, output });
+      if (did.thread.setup || !stop.signal.aborted || stop.signal.reason === CLOSING) return did;
+      // The user stopped it just as it ended. The message still must not go.
+      const late = await this.threads.record(threadId, [{ type: "setup", payload: { result: "failed", note: "Setup was stopped." } }]);
+      return { thread: late.thread, events: [...did.events, ...late.events] };
     };
     const over = run();
     this.settingUp.set(threadId, { stop, over });
     try {
       const { thread, events } = await over;
       if (events.length) this.hooks.changed(threadId, events);
-      return thread.setup === null;
+      return thread.setup === null && !this.disposed;
     } finally {
       this.settingUp.delete(threadId);
     }

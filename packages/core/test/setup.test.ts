@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { NO_SETUP, type Setup } from "../src/index";
@@ -87,6 +87,23 @@ describe("setting up a new copy", () => {
     expect(existsSync(path.join(back.worktreePath!, "out.txt"))).toBe(true);
   });
 
+  it("keeps an error as a failure, and makes no copy when it cannot tell whether to set it up", async () => {
+    const repo = tempRepo();
+    let broken = true;
+    const read = async () => {
+      if (broken) throw new Error("EBUSY: locked");
+      return { command: "echo hi", files: [] };
+    };
+    const threads = (await openWorkspace({ root: tempDir("ac-store-"), mode: "extension", name: "demo", repoRoot: repo, setup: read })).threads!;
+    const t = await threads.create({ name: "Locked", agent: "codex", queued: { text: "go", by: "user", after: null } });
+    await expect(threads.prepare(t.id)).rejects.toThrow("EBUSY");
+    expect(git(repo, "branch", "--list", "ac/*").trim()).toBe("");
+    broken = false;
+    expect((await threads.prepare(t.id)).thread.setup).toBe("due");
+    broken = true;
+    expect((await run(threads, t.id)).thread).toMatchObject({ setup: "failed", note: expect.stringContaining("EBUSY") });
+  });
+
   it("stops the command with everything it started", async () => {
     const { threads } = await project(
       { command: "node parent.js" },
@@ -154,7 +171,6 @@ describe("copied files", () => {
     expect((await run(threads, t.id)).thread.note).toMatch(/link to outside this project/);
     // In the main folder it is a real folder by now; on the branch it still leads away.
     git(repo, "rm", "-q", "--cached", "config");
-    const { rmSync } = await import("node:fs");
     rmSync(path.join(repo, "config"));
     mkdirSync(path.join(repo, "config"));
     writeFileSync(path.join(repo, "config", ".env"), SECRET);
@@ -200,6 +216,10 @@ describe("the choice of setup", () => {
     await expect(saveSetup(file, { files: ["README.md"] }, g, repo)).rejects.toThrow(/does not ignore README\.md/);
     await expect(saveSetup(file, { files: ["../x"] }, g, repo)).rejects.toThrow(/not a file in this project/);
     expect((await readSetup(file)).files).toEqual([".env"]);
+    // A file that is gone by now is no reason to refuse another command.
+    rmSync(path.join(repo, ".env"));
+    await saveSetup(file, { command: "" }, g, repo);
+    expect(await readSetup(file)).toEqual({ command: "", files: [".env"] });
     writeFileSync(file, "{");
     expect(await readSetup(file)).toEqual(NO_SETUP);
   });

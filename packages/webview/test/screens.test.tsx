@@ -122,6 +122,11 @@ describe("the whole way through", () => {
     await type("Files to copy", ".env");
     await press("Files to copy", "Enter");
     expect(useStore.getState().setup!.setup).toEqual({ command: "pnpm install", files: [".env"] });
+    // The project's data moves, as with "Keep it" on this page.
+    const { app, onHost } = useStore.getState();
+    onHost({ type: "state", state: { ...app!, project: { ...app!.project!, root: "/elsewhere" } } });
+    await pass(100);
+    expect(box("Setup command").value).toBe("pnpm install");
     check();
   });
 
@@ -336,6 +341,14 @@ describe("the whole way through", () => {
     await click(/^Memory page UI/);
     await click("See why");
     expect(text()).toContain("could not be committed");
+  });
+
+  it("leaves what a setup asks to the task's own page", async () => {
+    await open("?view=threads&setup=asks");
+    const items = await rightClick("routing-evals");
+    expect(items).toContain("Rename");
+    expect(items).not.toContain("Start now");
+    check();
   });
 
   it("settles a task from the list, and takes it back", async () => {

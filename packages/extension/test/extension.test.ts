@@ -489,7 +489,13 @@ describe("Agent Coordinator in VS Code", () => {
         const failed = thread(await waitFor(ac, (s) => thread(s, "Not set up")?.setup === "failed", (s) => thread(s, "Not set up")), "Not set up")!;
         assert.equal(failed.note, "The setup command failed (exit 7).");
         assert.ok(!(await events(failed.id)).includes("session-started"), "the agent should not have started");
-        await ac.receive({ type: "startThread", id: failed.id, skipSetup: true });
+        // Neither of these starts it, so it must not say so.
+        posted.length = 0;
+        await ac.receive({ type: "renameThread", id: failed.id, name: "Not set up yet" });
+        await ac.receive({ type: "renameThread", id: failed.id, name: "Not set up" });
+        await new Promise((r) => setTimeout(r, 200));
+        assert.deepEqual(posted.filter((m) => m.type === "activity" && m.text !== null), []);
+        await ac.receive({ type: "startThread", id: failed.id, setup: "skip" });
         await waitFor(ac, (s) => thread(s, "Not set up")?.said !== null && thread(s, "Not set up")?.status === "idle", (s) => thread(s, "Not set up"));
       } finally {
         sub.dispose();

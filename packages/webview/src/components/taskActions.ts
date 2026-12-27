@@ -1,4 +1,4 @@
-import { hasTurnInProgress, type Thread } from "@agent-coordinator/core";
+import { hasTurnInProgress, setupWaits, type Thread } from "@agent-coordinator/core";
 import { send } from "../host";
 import type { Screen } from "../screen";
 import { useStore } from "../store";
@@ -39,7 +39,8 @@ export function taskMenu(now: Now, t: Thread, { rename, review }: { rename: () =
   const want = wants(now, t);
   const items: (MenuItem | false)[] = [
     !!review && (want === "Ready to review" || want === "Merge failed") && { label: "Review and merge", icon: "branch", run: () => useStore.getState().go(review) },
-    !!review && !!t.queued && t.status === "idle" && may.archive && { label: "Start now", icon: "send", run: () => send({ type: "startThread", id: t.id }) },
+    // One whose setup waits for an answer gets it on its own page, which says what running it means.
+    !!review && !!t.queued && !setupWaits(t) && t.status === "idle" && may.archive && { label: "Start now", icon: "send", run: () => send({ type: "startThread", id: t.id }) },
     !!review && hasTurnInProgress(t) && !now.app.elsewhere.includes(t.id) && { label: "Stop", icon: "stop", run: () => send({ type: "interruptTurn", id: t.id }) },
     may.settle && { label: "Mark as done", icon: "check", run: () => settle(t) },
     may.unsettle && { label: "Mark as not done", icon: "undo", run: () => send({ type: "markDone", id: t.id, done: false }) },

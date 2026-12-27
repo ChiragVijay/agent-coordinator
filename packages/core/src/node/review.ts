@@ -156,7 +156,9 @@ export async function mergePreflight(
   if (rev) {
     const found = await git.mergeConflicts(repoRoot, base, rev);
     // Those brought into the task to be resolved are no conflict to git any more, but must not reach the base branch.
-    conflicts = [...new Set([...(found ?? []), ...(await git.unresolved(repoRoot, base, rev, opts.lastTurn ?? 0))])];
+    // Without the base branch there is nothing to compare with, and a check above has failed.
+    const left = (await git.branchExists(repoRoot, base)) ? await git.unresolved(repoRoot, base, rev, opts.lastTurn ?? 0) : [];
+    conflicts = [...new Set([...(found ?? []), ...left])];
     checks.push({
       label: `No conflicts with ${base}`,
       ok: conflicts.length === 0,
