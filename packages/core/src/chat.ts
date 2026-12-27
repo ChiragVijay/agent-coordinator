@@ -106,6 +106,10 @@ export interface ReplyParts {
   open: string | null;
 }
 
+/**
+ * Splits a reply into what the user reads and its action blocks. Works on a reply that is still
+ * streaming too: the block, or the start of its fence, never shows.
+ */
 export function replyParts(reply: string): ReplyParts {
   const texts: string[] = [];
   const blocks: string[] = [];
@@ -137,13 +141,4 @@ function withoutFenceStart(text: string): string {
   // An odd number of fences before the last line means a code block is open, which this line closes.
   const inCode = (before.match(/^```/gm)?.length ?? 0) % 2 === 1;
   return inCode ? text : before;
-}
-
-/**
- * Splits a reply into what the user reads and its action block. Works on a reply that is still
- * streaming too: the block, or the start of its fence, never shows.
- */
-export function splitReply(reply: string): { text: string; actions: string | null } {
-  const { text, blocks } = replyParts(reply);
-  return { text, actions: blocks[0] ?? null };
 }

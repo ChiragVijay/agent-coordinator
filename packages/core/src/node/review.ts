@@ -35,7 +35,10 @@ async function readText(file: string): Promise<string | null> {
   const handle = await open(file, "r").catch(() => null);
   if (!handle) return null;
   try {
-    const { size } = await handle.stat();
+    const stat = await handle.stat();
+    const { size } = stat;
+    // git lists a repository inside the worktree as one entry, its folder.
+    if (!stat.isFile()) return null;
     if (!size) return "";
     if (size > MAX_UNTRACKED_BYTES) return null;
     const buf = Buffer.alloc(size);
@@ -45,6 +48,12 @@ async function readText(file: string): Promise<string | null> {
     await handle.close();
   }
 }
+
+/** What an agent is asked once the base branch is in its copy with conflicts in these files (see `Git.mergeIn`). */
+export const resolveConflicts = (base: string, files: readonly string[]): string =>
+  `${base} has been merged into this task, and these files have conflicts:\n\n${files.map((f) => `- ${f}`).join("\n")}\n\n` +
+  "Edit them so that the changes of both sides work together, and leave no conflict markers. A file without markers was deleted on one side, or is binary: decide what should become of it. " +
+  "The merge is committed already, so only edit files: do not merge, stage, commit or stash.";
 
 export interface Preflight {
   checks: MergeCheck[];
@@ -64,7 +73,7 @@ export async function mergePreflight(
   git: Git,
   repoRoot: string,
   thread: Thread,
-  opts: { skip?: readonly (string | null)[] } = {},
+  opts: { skip?: readonly (string | null)[]; lastTurn?: number } = {},
 ): Promise<Preflight> {
   const checks: MergeCheck[] = [];
   const base = thread.baseBranch;
@@ -80,6 +89,9 @@ export async function mergePreflight(
     const ok = (await git.branchName(thread.worktreePath)) === thread.branch;
     checks.push({ label: "The task's branch is checked out", ok, detail: ok ? null : `Check out ${thread.branch} in the task's copy before merging.` });
   }
+
+  const stuck = live && thread.worktreePath ? await git.cannotCommit(thread.worktreePath) : null;
+  if (stuck) checks.push({ label: "The task's copy can be committed", ok: false, detail: stuck });
 
   const branchOk = thread.branch !== null && (await git.branchExists(repoRoot, thread.branch));
   checks.push({
@@ -149,12 +161,15 @@ export async function mergePreflight(
   let conflicts: string[] = [];
   if (rev) {
     const found = await git.mergeConflicts(repoRoot, base, rev);
-    conflicts = found ?? [];
+    // Those brought into the task to be resolved are no conflict to git any more, but must not reach the base branch.
+    // Without the base branch there is nothing to compare with, and a check above has failed.
+    const left = (await git.branchExists(repoRoot, base)) ? await git.unresolved(repoRoot, base, rev, opts.lastTurn ?? 0) : [];
+    conflicts = [...new Set([...(found ?? []), ...left])];
     checks.push({
       label: `No conflicts with ${base}`,
       ok: conflicts.length === 0,
       detail:
-        found === null
+        found === null && !conflicts.length
           ? "This git version cannot check ahead of time; the merge stops cleanly if there are conflicts."
           : conflicts.length
             ? `${count(conflicts.length, "file")} ${conflicts.length === 1 ? "conflicts" : "conflict"}: ${conflicts.slice(0, 5).join(", ")}`

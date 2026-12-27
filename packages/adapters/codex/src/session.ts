@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { type AgentEvent, type ApprovalDecision, type ModelChoice, NO_CHOICE, resolveModel } from "@agent-coordinator/core";
+import { type AgentEvent, type ApprovalDecision, messageOf, type ModelChoice, NO_CHOICE, resolveModel } from "@agent-coordinator/core";
 import type { AgentSession, StartOptions } from "@agent-coordinator/core/node";
 import { type CommandSpec, killTree, spawnCommand } from "./command";
 import {
@@ -162,7 +162,7 @@ export class CodexSession implements AgentSession {
     } catch (err) {
       await session.dispose();
       const why = session.lastStderr();
-      throw new Error(`${err instanceof Error ? err.message : String(err)}${why ? ` (${why})` : ""}`);
+      throw new Error(`${messageOf(err)}${why ? ` (${why})` : ""}`);
     }
     return session;
   }

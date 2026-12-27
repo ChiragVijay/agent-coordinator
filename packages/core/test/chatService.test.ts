@@ -635,6 +635,45 @@ describe("suggestions", () => {
     expect(w.ws.threads!.list()).toHaveLength(1);
     expect(lastOf(w.heard, "suggestion-done").payload).toEqual({ suggestionId: w.start.id, outcome: "dismissed", threadId: null, by: "user" });
     await expect(w.chat.take("no-such-suggestion")).rejects.toThrow(/no longer there/);
+
+    // The coordinator hears of it with the next message, and only then.
+    const told: string[] = [];
+    w.agent.onSend = (s, text) => {
+      told.push(text);
+      s.end();
+    };
+    await w.chat.ask("where are we?");
+    await w.idle();
+    await w.chat.ask("and now?");
+    await w.idle();
+    expect(told[0]).toContain('The user dismissed these cards of yours, so they no longer wait for a click: "Add tests".');
+    expect(told[1]).not.toContain("dismissed these cards");
+  });
+
+  it("are known to be dismissed after a turn that never reached the coordinator, and in a new session", async () => {
+    const w = await suggested();
+    await w.chat.dismiss(w.start.id);
+    w.agent.onSend = () => Promise.reject(new Error("no connection"));
+    await w.chat.ask("where are we?");
+    await w.idle();
+    const told: string[] = [];
+    w.agent.onSend = (s, text) => {
+      told.push(text);
+      s.say("Here.");
+      s.end();
+    };
+    await w.chat.ask("again");
+    await w.idle();
+    expect(told[0]).toContain('no longer wait for a click: "Add tests".');
+    // What of its block could not be used was not told either.
+    expect(told[0]).toContain("no-such-task");
+    await w.chat.ask("and now?");
+    await w.idle();
+    expect(told[1]).not.toMatch(/dismissed these cards|no-such-task/);
+    await w.chat.restart();
+    await w.chat.ask("fresh start");
+    await w.idle();
+    expect(told[2]).toContain('no longer wait for a click: "Add tests".');
   });
 });
 

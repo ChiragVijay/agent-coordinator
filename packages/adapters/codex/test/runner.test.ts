@@ -181,10 +181,12 @@ describe("a Codex thread end to end", () => {
       expect(err?.type === "error" && err.payload.detail).toBe("fatal: fake crash");
 
       await runner.restart(t.id);
+      // It is back, so the task does not say that it stopped any more.
+      expect(threads.get(t.id)).toMatchObject({ status: "idle", note: null });
+      expect(stored.findLast((e) => e.type === "session-started")?.payload).toMatchObject({ sessionId: "thr_new", resumed: true });
       await runner.send(t.id, "hello again");
       await until(t.id, (x) => x.status === "idle" && x.note === null && stored.filter((e) => e.type === "turn-complete").length === 2);
-      // The restart resumed the same Codex thread, so no new session was recorded.
-      expect(stored.filter((e) => e.type === "session-started")).toHaveLength(1);
+      expect(stored.filter((e) => e.type === "session-started" && !e.payload.resumed)).toHaveLength(1);
     } finally {
       await runner.dispose();
     }
@@ -273,7 +275,7 @@ describe("a Codex thread end to end", () => {
     const t = await threads.create({ name: "No codex", agent: "codex" });
     await missing.send(t.id, "hello");
     await until(t.id, (x) => x.note !== null);
-    expect(threads.get(t.id)).toMatchObject({ status: "idle", note: expect.stringMatching(/isn't installed/) });
+    expect(threads.get(t.id)).toMatchObject({ status: "idle", note: expect.stringMatching(/Nothing runnable at/) });
   });
 });
 

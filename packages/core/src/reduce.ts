@@ -32,9 +32,13 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
     case "worktree-kept":
       return { ...t, keptReason: event.payload.reason };
     case "worktree-restored":
-      return { ...t, worktreePath: event.payload.worktreePath, keptReason: null };
+      return { ...t, ...event.payload, keptReason: null };
     case "worktree-created":
       return { ...t, ...event.payload };
+    case "setup": {
+      const { result, note } = event.payload;
+      return { ...t, setup: result === "done" || result === "skipped" ? null : result, note, markedDone: false };
+    }
     case "queued":
       return { ...t, queued: event.payload, markedDone: false };
     case "marked-done":
@@ -44,7 +48,8 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
     case "agent-message":
       return { ...t, said: start(event.payload.text) || t.said };
     case "session-started":
-      return { ...t, agentSessionId: event.payload.sessionId };
+      // The agent runs again, so what stopped it before is no longer news.
+      return { ...t, agentSessionId: event.payload.sessionId, note: null };
     case "turn-started":
       return { ...t, status: live(t, "running"), note: null, pendingApprovals: [], markedDone: false };
     case "approval-request":

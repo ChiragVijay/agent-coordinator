@@ -81,6 +81,12 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?thread=memory-page-ui&merge=failed", "Merge failedSee why"],
   ["?thread=memory-page-ui&review=1&merge=failed", "could not be committed.Nothing was merged. main is as it was."],
   ["?view=settings", /Start tasks by itself.*Tasks at once.*5.*Update by itself.*On this computer.*agent-coordinator\.worktrees.*Restart the coordinator/],
+  ["?view=settings", /Setup command.*Files to copy.*Suggested: pnpm install and \.env, packages\/extension\/\.env\.local/],
+  ["?view=settings&setup=saved", "Setup command"],
+  ["?thread=routing-evals&setup=running", /Write the first ten routing evals\..*Working · Setting up.*Codex starts once its copy is set up/],
+  ["?thread=routing-evals&setup=failed", /Write the first ten routing evals\..*Setup did not finishThe setup command failed \(exit 1\)\.Try againStart anywayShow output/],
+  ["?thread=routing-evals&setup=asks", /Set up this copy\?This task has commits of its own.*Run setupStart anyway/],
+  ["?view=threads&setup=failed", /Needs you.*Routing evals.*The setup command failed/],
   ["?view=settings&codex=missing", "Start tasks by itself"],
   ["?view=settings&repo=closed", "Start tasks by itself"],
   ["?view=cleanup", "Remove 1 and free"],
@@ -102,6 +108,46 @@ describe("every screen and state", () => {
 });
 
 describe("the whole way through", () => {
+  it("saves how new worktrees are set up, and keeps what was refused in its box", async () => {
+    await open("?view=settings");
+    const box = (name: string) => control(name) as HTMLInputElement;
+    await click("Use the suggested setup");
+    expect(box("Setup command").value).toBe("pnpm install");
+    expect(box("Files to copy").value).toBe(".env, packages/extension/.env.local");
+    expect(text()).not.toContain("Suggested");
+    await type("Files to copy", ".env, .env.locl");
+    await press("Files to copy", "Enter");
+    expect(text()).toContain("There is no .env.locl in this project.");
+    expect(box("Files to copy").value).toBe(".env, .env.locl");
+    await type("Files to copy", ".env");
+    await press("Files to copy", "Enter");
+    expect(useStore.getState().setup!.setup).toEqual({ command: "pnpm install", files: [".env"] });
+    // The project's data moves, as with "Keep it" on this page.
+    const { app, onHost } = useStore.getState();
+    onHost({ type: "state", state: { ...app!, project: { ...app!.project!, root: "/elsewhere" } } });
+    await pass(100);
+    expect(box("Setup command").value).toBe("pnpm install");
+    check();
+  });
+
+  it("stops a setup, and starts the task without it", async () => {
+    await open("?thread=routing-evals&setup=running");
+    await click("Stop");
+    expect(text()).toContain("Setup was stopped.");
+    await type("Message Codex", "More");
+    expect((control("Send") as HTMLButtonElement).disabled).toBe(true);
+    await click("Try again");
+    expect(text()).toContain("Codex starts once its copy is set up");
+    expect(text()).not.toContain("Setup was stopped.");
+    await click("Stop");
+    expect(text()).toContain("Setup was stopped.");
+    await click("Start anyway");
+    await pass(200);
+    expect(text()).toContain("Started without setting up its copy.");
+    expect(text()).not.toContain("Setup was stopped.");
+    check();
+  });
+
   it("asks, takes a suggestion, answers an approval, reviews and merges", async () => {
     await open("?chat=empty&start=ask");
     await type("Message the coordinator", "What next?");
@@ -253,6 +299,26 @@ describe("the whole way through", () => {
     check();
   });
 
+  it("moves through the themes by row and by column", async () => {
+    // Three to a row, as in a sidebar of the usual width. This DOM has no layout of its own.
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return Math.floor([...(this.parentElement?.children ?? [])].indexOf(this) / 3) * 60;
+    });
+    await open("?view=settings");
+    await click("Theme: Auto");
+    await click("Dark");
+    await click("Theme: Dark");
+    const at = () => nameOf(document.activeElement!);
+    const seen = [at()];
+    for (const key of ["ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp", "ArrowLeft", "ArrowRight", "ArrowRight", "End", "ArrowRight", "ArrowLeft", "Home"]) {
+      await press(at(), key);
+      seen.push(at());
+    }
+    expect(seen).toEqual(["Dark", "Dracula", "Auto", "Dracula", "Dark", "Paper", "Dark", "Midnight", "Solarized", "Auto", "Solarized", "Auto"]);
+    expect(control("Dark").getAttribute("aria-checked")).toBe("true");
+    check();
+  });
+
   it("starts a task in one step, renames, archives and restores it", async () => {
     await open("?view=new-thread");
     await type("What should Codex do?", "Add a restart test");
@@ -295,6 +361,14 @@ describe("the whole way through", () => {
     await click(/^Memory page UI/);
     await click("See why");
     expect(text()).toContain("could not be committed");
+  });
+
+  it("leaves what a setup asks to the task's own page", async () => {
+    await open("?view=threads&setup=asks");
+    const items = await rightClick("routing-evals");
+    expect(items).toContain("Rename");
+    expect(items).not.toContain("Start now");
+    check();
   });
 
   it("settles a task from the list, and takes it back", async () => {
@@ -436,6 +510,16 @@ describe("the whole way through", () => {
     expect(document.querySelector(".msg .clamped")).not.toBeNull();
     await click("Show all");
     expect(document.querySelector(".msg .clamped")).toBeNull();
+    check();
+  });
+
+  it("closes the box of a saved section also when its own text stayed the same", async () => {
+    await open("?view=memory");
+    await click("Edit Goals");
+    await type("Goals text", `${(control("Goals text") as HTMLTextAreaElement).value}\n## Later\n- More`);
+    await click("Save");
+    expect(control("Edit Goals")).not.toBeNull();
+    expect(() => control("Goals text")).toThrow();
     check();
   });
 
@@ -642,6 +726,13 @@ describe("a merge that failed", () => {
     expect(controls()).not.toContain("Ask Codex to fix it");
     await fail({ message: "Merge stopped: 2 conflicts with main.", conflicts: ["a.ts", "b.ts"] });
     expect(controls()).toContain("Ask Codex to fix it");
+    await click("Ask Codex to fix it");
+    await pass(300);
+    // It is under way at once, with nothing to send first.
+    expect(text()).toContain("main has been merged into this task");
+    expect(box()).toBe("");
+    await pass(6000);
+    await open("?thread=memory-page-ui&review=1");
     await fail({ output: `${"a line of output\n".repeat(2000)}2000 problems` });
     await click("Ask Codex to fix it");
     expect(box().length).toBeLessThan(10_200);

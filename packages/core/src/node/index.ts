@@ -10,6 +10,7 @@ export * from "./worktrees";
 export * from "./agent";
 export * from "./agentRunner";
 export * from "./review";
+export * from "./setup";
 export * from "./cleanup";
 export * from "./chatLog";
 export * from "./chatService";

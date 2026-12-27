@@ -10,6 +10,7 @@ import {
   type ModelChoice,
   type Place,
   type Settings,
+  type Setup,
   startsTurn,
   type ThreadDiff,
   type ThreadEvent,
@@ -18,12 +19,12 @@ import {
 import { loadUiState, saveUiState, send } from "./host";
 import { back, over, readSaved, type Screen, taskOf } from "./screen";
 
-/** What an agent is doing right now: streamed text not yet stored, and its current step. */
 export interface Notice {
   text: string;
   undo?: WebviewMessage;
 }
 
+/** What an agent is doing right now: streamed text not yet stored, and its current step. */
 export interface Live {
   text: Record<string, string>;
   activity: string | null;
@@ -54,6 +55,8 @@ interface UiStore {
   drafts: Record<string, string>;
   /** Messages handed to the host that have not shown up in their log yet, by box. */
   sending: Record<string, string>;
+  /** The same, from before VS Code last threw this page away: whether they went through shows once their log is here. */
+  unsure: Record<string, string>;
   /** The task a thread was just created with, until it is delivered as that thread's first message. */
   firstTask: { id: string; text: string } | null;
   /** The model and the place picked on the New task page, for that one thread. */
@@ -68,6 +71,8 @@ interface UiStore {
   /** How merges went that went through. One that failed is in the state, as `mergeFailed`. */
   mergeResults: Record<string, Extract<MergeResult, { ok: true }>>;
   cleanup: CleanupCandidate[] | null;
+  /** How new worktrees are set up, once the Settings page has asked. */
+  setup: { setup: Setup; suggested: Setup } | null;
   busy: string | null;
   error: string | null;
   /** Good news about something that is not on this page any more, and what takes it back. */
@@ -104,6 +109,7 @@ const emptyProject = () => ({
   preflight: {},
   mergeResults: {},
   cleanup: null,
+  setup: null,
 });
 
 export const useStore = create<UiStore>((set, get) => ({
@@ -167,6 +173,8 @@ export const useStore = create<UiStore>((set, get) => ({
       case "events": {
         const events = catchUp(msg.events, s.events[msg.threadId]?.events ?? []);
         set({ events: { ...s.events, [msg.threadId]: { events, loaded: true, skipped: msg.skipped } } });
+        const said = events.findLast((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user"));
+        set(wentThrough(get(), threadBox(msg.threadId), said && "text" in said.payload ? said.payload.text : ""));
         return;
       }
       case "appendEvents": {
@@ -183,8 +191,11 @@ export const useStore = create<UiStore>((set, get) => ({
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
           live: { ...s.live, [id]: settle(s.live[id] ?? QUIET, msg.events) },
         });
-        const asked = msg.events.find((e) => e.type === "user-message");
-        if (asked) {
+        // One that waits for its copy to be set up is safe in the log too.
+        const asked = msg.events.find((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user"));
+        // Its first message is in the log from the start, and waits there for as long as the setup needs the user.
+        if (s.firstTask?.id === id && msg.events.some((e) => e.type === "setup")) set({ firstTask: null });
+        if (asked && "text" in asked.payload) {
           if (s.firstTask?.id === id) set({ firstTask: null });
           set(delivered(get(), threadBox(id), asked.payload.text));
         }
@@ -202,6 +213,7 @@ export const useStore = create<UiStore>((set, get) => ({
         const events = s.chat.loaded ? msg.events : catchUp(msg.events, s.chat.events);
         // The host follows this with all of the reply that has streamed so far, so start from none.
         set({ chat: { events, loaded: true, text: {}, activity: null } });
+        set(wentThrough(get(), CHAT_BOX, events.findLast((e) => e.type === "user-message")?.payload.text ?? ""));
         return;
       }
       case "appendChat": {
@@ -246,6 +258,9 @@ export const useStore = create<UiStore>((set, get) => ({
       case "cleanup":
         set({ cleanup: msg.candidates });
         return;
+      case "setup":
+        set({ setup: { setup: msg.setup, suggested: msg.suggested } });
+        return;
       case "openCleanup":
         s.go(over("cleanup", s.screen));
         return;
@@ -262,6 +277,7 @@ export const useStore = create<UiStore>((set, get) => ({
           errorSeq: s.errorSeq + 1,
           busy: null,
           sending: {},
+          unsure: {},
           firstTask: null,
           drafts: lost ? { ...s.drafts, [threadBox(lost.id)]: lost.text } : s.drafts,
           // If it was the chat that failed to load, its box still has to work.
@@ -298,7 +314,8 @@ export const useStore = create<UiStore>((set, get) => ({
 
 // VS Code throws the page away when the sidebar is hidden; this is what it gets back.
 useStore.subscribe((s, before) => {
-  if (s.screen !== before.screen || s.drafts !== before.drafts) saveUiState({ screen: s.screen, drafts: s.drafts });
+  if (s.screen === before.screen && s.drafts === before.drafts && s.sending === before.sending && s.unsure === before.unsure) return;
+  saveUiState({ screen: s.screen, drafts: s.drafts, unsure: { ...s.unsure, ...s.sending } });
 });
 
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -319,6 +336,14 @@ function delivered(s: UiStore, box: string, text: string): Partial<UiStore> {
   if (sent === undefined) return {};
   const rest = draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft;
   return { sending: without(s.sending, box), drafts: rest ? { ...s.drafts, [box]: rest } : without(s.drafts, box) };
+}
+
+/** What was sent from a box before this page was built again leaves it when it is the last thing the user said in the log. */
+function wentThrough(s: UiStore, box: string, said: string): Partial<UiStore> {
+  const text = s.unsure[box];
+  if (text === undefined) return {};
+  const through = said.trim().endsWith(text.trim()) && s.sending[box] === undefined;
+  return { ...(through && delivered({ ...s, sending: { ...s.sending, [box]: text } }, box, text)), unsure: without(s.unsure, box) };
 }
 
 /** Streamed text gives way to the stored message once it arrives, and nothing streams after a turn. */

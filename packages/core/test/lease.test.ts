@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -70,6 +70,29 @@ describe("TurnLeases", () => {
       await a.dispose();
       await b.dispose();
     }
+  });
+
+  it("does not remove the lease of a window that took over while this one was looking", async () => {
+    const dir = tempDir("ac-live-");
+    const file = path.join(dir, "t1.json");
+    writeFileSync(file, JSON.stringify({ pid: deadPid(), host: machineKey(), window: "gone", at: new Date().toISOString() }));
+    const a = new TurnLeases(dir, { window: "a" });
+    const b = new TurnLeases(dir, { window: "b" });
+    // b has seen the dead lease. Before b gets the lock, a removes that lease; a puts its own there while b has the lock.
+    const inner = b as unknown as { read(id: string): Promise<unknown> };
+    const read = inner.read.bind(b);
+    let calls = 0;
+    inner.read = async (id) => {
+      const seen = await read(id);
+      if (++calls === 1) rmSync(file);
+      if (calls === 2) await a.acquire("t1");
+      return seen;
+    };
+    const other = await b.acquire("t1");
+    if (!a.holds("t1")) expect(await a.acquire("t1")).toMatchObject({ window: "b" });
+    else expect(other).toMatchObject({ window: "a" });
+    expect([a.holds("t1"), b.holds("t1")].filter(Boolean)).toHaveLength(1);
+    await Promise.all([a.dispose(), b.dispose()]);
   });
 
   it("counts a lease from another machine until it stops being renewed", async () => {

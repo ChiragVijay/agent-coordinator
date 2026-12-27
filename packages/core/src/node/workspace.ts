@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
-import { SCHEMA_VERSION, type Project, type StorageMode } from "../schema";
+import { SCHEMA_VERSION, type Project, type Setup, type StorageMode } from "../schema";
 import { TurnLeases } from "./lease";
 import { Git } from "./git";
 import { MemoryService } from "./memoryService";
@@ -31,6 +31,8 @@ export async function openWorkspace(opts: {
   /** Where new worktrees go. Defaults to a folder next to the repository (see `worktreeRoot`). */
   worktreeRoot?: string | undefined;
   git?: Git;
+  /** What new worktrees get, asked for each time. Nothing by default. */
+  setup?: () => Promise<Setup>;
   /** Identifies this VS Code window in turn leases; one id per window keeps them straight. */
   window?: string;
 }): Promise<Workspace> {
@@ -58,6 +60,7 @@ export async function openWorkspace(opts: {
         worktreeRoot: opts.worktreeRoot ?? worktreeRoot(opts.repoRoot),
         from: opts.from,
         git: opts.git ?? new Git(),
+        ...(opts.setup && { setup: opts.setup }),
         leases: new TurnLeases(path.join(opts.root, "live"), opts.window ? { window: opts.window } : {}),
       })
     : null;

@@ -1,5 +1,5 @@
-import { type ReactNode, useId, useState } from "react";
-import { MAX_LIMIT, type StorageMode, type Theme } from "@agent-coordinator/core";
+import { type ReactNode, useEffect, useId, useState } from "react";
+import { hasSetup, MAX_LIMIT, type Setup, type StorageMode, type Theme } from "@agent-coordinator/core";
 import { Icon } from "../components/Icon";
 import { ModelPicker } from "../components/ModelPicker";
 import { PageHead } from "../components/PageHead";
@@ -15,7 +15,7 @@ const KEPT: Option<StorageMode>[] = [
 ];
 
 const LOOKS: Option<Theme>[] = [
-  { value: "auto", label: "Auto", hint: "Same as VS Code" },
+  { value: "auto", label: "Auto" },
   { value: "light", label: "Light" },
   { value: "paper", label: "Paper" },
   { value: "dark", label: "Dark" },
@@ -24,7 +24,18 @@ const LOOKS: Option<Theme>[] = [
   { value: "dracula", label: "Dracula" },
   { value: "catppuccin", label: "Catppuccin" },
   { value: "solarized", label: "Solarized" },
-].map((o) => ({ ...o, value: o.value as Theme, sample: <span className="swatch" data-look={o.value} aria-hidden="true" /> }));
+].map((o) => ({ ...o, value: o.value as Theme, sample: <Look of={o.value} /> }));
+
+/** A theme in small: its page, its text and the colors that stand out on it. */
+function Look({ of }: { of: string }) {
+  return (
+    <span className="look" data-look={of} aria-hidden="true">
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
 
 /** Everything there is to set, on one page. Each change is saved as it is made, in VS Code's own settings. */
 export function SettingsPage({ screen }: { screen: Screen }) {
@@ -38,8 +49,8 @@ export function SettingsPage({ screen }: { screen: Screen }) {
       <PageHead back={backLabel(screen)} onBack={() => go(back(screen))} title="Settings" />
       <div className="scroll pad settings">
         <Group name="Appearance">
-          <Row name="Theme">
-            <Pick label="Theme" options={LOOKS} value={s.theme} onPick={(theme) => save({ theme })} />
+          <Row name="Theme" hint="Auto follows VS Code">
+            <Pick label="Theme" tiles options={LOOKS} value={s.theme} onPick={(theme) => save({ theme })} />
           </Row>
         </Group>
         <Group name="Coordinator">
@@ -69,6 +80,7 @@ export function SettingsPage({ screen }: { screen: Screen }) {
           )}
         </Group>
         <Group name="Worktrees">
+          {project?.worktrees && <SetupRows />}
           {project?.worktrees && (
             <Row name="Folder" hint={project.worktrees.label} title={project.worktrees.path}>
               <button type="button" className="btn btn-secondary" aria-label="Change the worktrees folder" onClick={() => send({ type: "chooseWorktreeFolder" })}>
@@ -86,6 +98,73 @@ export function SettingsPage({ screen }: { screen: Screen }) {
           </Group>
         )}
       </div>
+    </div>
+  );
+}
+
+const list = (files: readonly string[]) => files.join(", ");
+
+/** What each new worktree gets before Codex starts in it. */
+function SetupRows() {
+  const now = useStore((s) => s.setup);
+  const root = useStore((s) => s.app?.project?.root);
+  // Asked for again when the project moves, as this page forgets it then.
+  useEffect(() => {
+    send({ type: "loadSetup" });
+  }, [root]);
+  if (!now) return null;
+  const { setup, suggested } = now;
+  const save = (change: Partial<Setup>) => send({ type: "saveSetup", setup: change });
+  return (
+    <>
+      <TextRow
+        name="Setup command"
+        hint="Runs in each new worktree before Codex starts, with your permissions"
+        placeholder="None"
+        value={setup.command}
+        onSave={(command) => save({ command })}
+      />
+      <TextRow
+        name="Files to copy"
+        hint="From your folder, with commas between them. For files git ignores"
+        placeholder="None"
+        value={list(setup.files)}
+        onSave={(files) => save({ files: files.split(",").map((f) => f.trim()).filter(Boolean) })}
+      />
+      {!hasSetup(setup) && hasSetup(suggested) && (
+        <div className="set">
+          <span className="grow muted small wrap">Suggested: {[suggested.command, list(suggested.files)].filter(Boolean).join(" and ")}</span>
+          <button type="button" className="btn btn-secondary" aria-label="Use the suggested setup" onClick={() => save(suggested)}>
+            Use
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Text that is saved when the user is done with it. What the host refuses stays, to be put right. */
+function TextRow({ name, hint, placeholder, value, onSave }: { name: string; hint: string; placeholder: string; value: string; onSave: (text: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  useEffect(() => setDraft(null), [value]);
+  const done = () => {
+    if (draft !== null && draft.trim() !== value) onSave(draft.trim());
+  };
+  return (
+    <div className="set">
+      <Words name={name} hint={hint} />
+      <input
+        className="input code"
+        aria-label={name}
+        placeholder={placeholder}
+        spellCheck={false}
+        value={draft ?? value}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={done}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) done();
+        }}
+      />
     </div>
   );
 }

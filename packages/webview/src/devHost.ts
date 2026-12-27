@@ -19,6 +19,8 @@
  *   repo=none|closed|empty          a folder without git, no folder, or no commit yet; the page's button fixes it
  *   threads=none|many|elsewhere|long
  *   start=ask                       the coordinator asks before it starts tasks
+ *   setup=running|failed|asks       where setting up the copy of routing-evals stands
+ *   setup=saved                     the Settings page has a setup already
  *   create=refused                  Start ends in an error
  *   merge=blocked|conflict          checks that fail
  *   merge=fails|refused             a merge that stops at a conflict, or that a commit hook refuses
@@ -44,12 +46,14 @@ import {
   type MemoryChange,
   type MergeCheck,
   type MergeFailure,
+  NO_SETUP,
   nameFromTask,
   parseUnifiedDiff,
   replay,
   slugify,
-  splitReply,
+  replyParts,
   type Place,
+  type Setup,
   type Suggestion,
   type Thread,
   type ThreadDiff,
@@ -75,6 +79,7 @@ export function installDevHost(search = location.search): void {
   const diffs = new Map<string, ThreadDiff>(DIFFS.map(([id, text]) => [id, { base: "4f1c2aa", files: parseUnifiedDiff(text) }]));
   const chat = sampleChat(is);
   const state = sampleState(is, logs, diffs);
+  let setup: Setup = is("setup", "saved") ? SUGGESTED : NO_SETUP;
   /** Bumped to stop a turn that is being played. */
   const runs = new Map<string, number>();
   let answers = 0;
@@ -235,7 +240,7 @@ export function installDevHost(search = location.search): void {
     const raw = `${ANSWER}\n\n\`\`\`coordinator\n${JSON.stringify({ do: [{ type: "start-task", name: suggestion.name, task: suggestion.task }], memory: [{ heading: "Open questions" }] }, null, 2)}\n\`\`\`\n`;
     if (!(await stream(raw, alive, (t) => reply(itemId, t)))) return;
     now.text = "";
-    say({ type: "agent-message", payload: { itemId, text: splitReply(raw).text, suggestions: [suggestion], memory: [remember("Open questions", "- Does anything else write to disk in two steps?")] } });
+    say({ type: "agent-message", payload: { itemId, text: replyParts(raw).text, suggestions: [suggestion], memory: [remember("Open questions", "- Does anything else write to disk in two steps?")] } });
     if (state.settings.startTasks && state.repo.ok && !state.repo.empty) await take(suggestion.id, true, "coordinator");
     say({ type: "usage", payload: { usage: USAGE } });
     end("completed");
@@ -287,6 +292,7 @@ export function installDevHost(search = location.search): void {
         if (screen) useStore.getState().go(screen);
         const working = state.threads.find((t) => t.id === "event-log-store");
         if (working) active(working.id, "Running pnpm test");
+        if (is("setup", "running") && state.threads.length) active("routing-evals", "Setting up");
         return;
       }
       case "refresh":
@@ -310,7 +316,26 @@ export function installDevHost(search = location.search): void {
       }
       case "setThreadModel":
         return record(msg.id, { type: "model-changed", payload: { model: msg.model } });
+      case "loadSetup":
+        return post({ type: "setup", setup, suggested: SUGGESTED });
+      case "saveSetup": {
+        const missing = msg.setup.files?.find((f) => !SUGGESTED.files.includes(f));
+        if (missing) return fail(`There is no ${missing} in this project.`);
+        setup = { ...setup, ...(msg.setup as Partial<Setup>) };
+        return post({ type: "setup", setup, suggested: SUGGESTED });
+      }
+      case "showSetup":
+        return;
       case "startThread":
+        if (thread(msg.id).setup) {
+          if (!msg.setup) return;
+          const skip = msg.setup === "skip";
+          active(msg.id, "Setting up");
+          if (!skip) record(msg.id, { type: "setup", payload: { result: "due", note: null } });
+          await wait(skip ? 0 : 900);
+          if (!skip && thread(msg.id).setup !== "due") return;
+          record(msg.id, { type: "setup", payload: { result: skip ? "skipped" : "done", note: null } });
+        }
         return work(msg.id, thread(msg.id).queued?.text ?? "", thread(msg.id).queued?.by);
       case "saveSettings":
         state.settings = { ...state.settings, ...(msg.settings as Partial<AppState["settings"]>) };
@@ -354,12 +379,18 @@ export function installDevHost(search = location.search): void {
         await wait(500);
         return record(
           msg.id,
-          { type: "worktree-restored", payload: { worktreePath: `${WORKTREES}/${msg.id}` } },
+          { type: "worktree-restored", payload: { worktreePath: `${WORKTREES}/${msg.id}`, setup: null } },
           { type: "status-changed", payload: { status: "idle" } },
         );
       case "sendMessage":
         return work(msg.id, msg.text);
+      case "fixConflicts":
+        return work(msg.id, "main has been merged into this task, and these files have conflicts:\n\n- packages/core/src/node/store.ts");
       case "interruptTurn":
+        if (thread(msg.id).setup) {
+          active(msg.id, null);
+          return record(msg.id, { type: "setup", payload: { result: "failed", note: "Setup was stopped." } });
+        }
         runs.set(msg.id, (runs.get(msg.id) ?? 0) + 1);
         active(msg.id, null);
         return record(msg.id, { type: "turn-complete", payload: { turnId: "turn", status: "interrupted", error: null } });
@@ -418,7 +449,8 @@ export function installDevHost(search = location.search): void {
         return post({ type: "cleanup", candidates: candidates() });
       case "saveSection": {
         const s = section(msg.heading);
-        if (s) Object.assign(s, { body: msg.body.trim(), updatedBy: "user", updatedAt: min(0) });
+        // A heading in the text starts a section of its own, as in the file; it is not shown here.
+        if (s) Object.assign(s, { body: (msg.body.split(/^## /m)[0] ?? "").trim(), updatedBy: "user", updatedAt: min(0) });
         return push();
       }
       case "addSection":
@@ -573,7 +605,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
     agentsScannedAt: is("codex", "scanning") ? null : min(3),
     stats: Object.fromEntries(threads.flatMap((t) => (diffs.has(t.id) ? [[t.id, diffStats(diffs.get(t.id)!.files)]] : []))),
     worktreeUsage: repo
-      ? { count, bytes: Object.values(perThread).reduce((a, b) => a + b, 0), perThread, measuredAt: min(5) }
+      ? { count, bytes: Object.values(perThread).reduce((a, b) => a + b, 0), perThread }
       : null,
     settings: { ...DEFAULT_SETTINGS, theme: Theme.catch("auto").parse(new URLSearchParams(location.search).get("look")), coordinatorModel: { model: null, effort: "high" }, startTasks: !is("start", "ask") },
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
@@ -618,6 +650,7 @@ function created(id: string, name: string, ago: number, place: Place = "worktree
     worktreePath: hasCopy({ place }) ? `${WORKTREES}/${id}` : null,
     branch: hasCopy({ place }) ? `ac/${id}` : null,
     baseBranch: "main",
+    setup: null,
     agentSessionId: null,
     keptReason: null,
     discarded: false,
@@ -675,6 +708,14 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
   add("event-log-store", "Event log store", 90, [3, asked("Make appends survive a crash halfway through a line.")], [3, session()], [3, started], [2.8, ran("rg -n appendFile packages/core/src", "store.ts:88")], [2.6, ran("cat packages/core/src/node/store.ts", "export class Store {")], [2.4, said("The append and its newline are two writes. I'll make them one.")], [2.3, edited("packages/core/src/node/store.ts", 6, 2)], [2, ran("pnpm typecheck", "Done")], [2, used]);
   add("memory-page-ui", "Memory page UI", 200, ...turn(20));
   add("routing-evals", "Routing evals", 12_960);
+  if (is("setup", "running") || is("setup", "failed") || is("setup", "asks")) {
+    const evals = logs.get("routing-evals")!;
+    if (evals[0]!.type === "thread-created") evals[0]!.payload.setup = "due";
+    const push = (e: NewEvent) => evals.push({ v: 1, ts: min(1), threadId: "routing-evals", ...e } as ThreadEvent);
+    push({ type: "queued", payload: { text: "Write the first ten routing evals.", by: "user", after: null } });
+    if (is("setup", "failed")) push({ type: "setup", payload: { result: "failed", note: "The setup command failed (exit 1)." } });
+    if (is("setup", "asks")) push({ type: "setup", payload: { result: "asks", note: "This task has commits of its own, and the setup command could run code from them." } });
+  }
   const readOnly = (id: string, name: string, ago: number, ...events: [number, NewEvent][]) => {
     add(id, name, ago, ...events);
     logs.get(id)![0] = created(id, name, ago, "read-only");
@@ -736,6 +777,8 @@ const APPROVALS: [string, { kind: "command" | "file-change" | "other"; title: st
   ["network", { kind: "other", title: "Connect to registry.npmjs.org", reason: "To install the packages the tests need." }],
   ["tool", { kind: "other", title: 'Use github · create_issue with {"title":"Torn last line","labels":["bug"]}', reason: "Opens an issue on GitHub." }],
 ];
+
+const SUGGESTED: Setup = { command: "pnpm install", files: [".env", "packages/extension/.env.local"] };
 
 const REPORT = "The tests pass, and the change is ready for you to review.";
 

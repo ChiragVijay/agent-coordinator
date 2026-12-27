@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Thread } from "@agent-coordinator/core";
+import { agentLabel, type AgentStatus, count, hasTurnInProgress, setupWaits, type Thread } from "@agent-coordinator/core";
 import { Composer } from "../components/Composer";
 import { ContextRing } from "../components/ContextRing";
 import { ModelPicker } from "../components/ModelPicker";
@@ -8,12 +8,12 @@ import { Follow } from "../components/Follow";
 import { formatBytes } from "../components/format";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
-import { AgentNotice, Announce, Merging, Notice } from "../components/notices";
+import { AgentNotice, Announce, Merging, Notice, Problem } from "../components/notices";
 import { PageHead } from "../components/PageHead";
 import { RenameField } from "../components/RenameField";
 import { taskMenu } from "../components/taskActions";
 import { DiffCount } from "../components/ThreadRow";
-import { markOf, placeOf, restorable, useNow, waiting, type Want, wants } from "../components/threads";
+import { markOf, placeOf, restorable, settingUp, useNow, waiting, type Want, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, backLabel, type Screen } from "../screen";
@@ -47,7 +47,8 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
   };
 
   // Until it starts, the message is not in the log.
-  const queued = working ? null : thread?.queued;
+  const setup = !!thread && settingUp(now, thread);
+  const queued = working && !setup ? null : thread?.queued;
   const label = thread ? agentLabel(thread.agent) : "";
   return (
     <div className="screen">
@@ -96,8 +97,9 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
             agent={agent}
             elsewhere={elsewhere}
             working={working}
+            setup={setup}
             want={wants(now, thread)}
-            waits={queued && thread.status === "idle" ? waiting(now, thread) : null}
+            waits={queued && !setup && !setupWaits(thread) && thread.status === "idle" ? waiting(now, thread) : null}
           />
         )
       )}
@@ -112,6 +114,7 @@ function Footer({
   agent,
   elsewhere,
   working,
+  setup,
   want,
   waits,
 }: {
@@ -120,6 +123,8 @@ function Footer({
   agent: AgentStatus | undefined;
   elsewhere: boolean;
   working: boolean;
+  /** Its copy is being set up. */
+  setup: boolean;
   want: Want | null;
   /** What its first or next message waits for. */
   waits: string | null;
@@ -210,6 +215,13 @@ function Footer({
               </button>
             </div>
           )}
+          {setup && (
+            <div className="row">
+              <span className="grow muted">{label} starts once its copy is set up.</span>
+              <ShowSetup id={t.id} />
+            </div>
+          )}
+          {setupWaits(t) && !working && !elsewhere && <SetupNotice thread={t} blocked={!!notReady} />}
           {elsewhere && <Notice>Running in another VS Code window. Answer, stop or message it there.</Notice>}
           {notReady && !elsewhere && <AgentNotice agent={notReady} />}
           <Composer
@@ -218,8 +230,8 @@ function Footer({
             placeholder={`Message ${label}`}
             message={(text) => ({ type: "sendMessage", id: t.id, text })}
             working={working}
-            onStop={elsewhere || !hasTurnInProgress(t) ? undefined : () => send({ type: "interruptTurn", id: t.id })}
-            blocked={!!notReady || elsewhere}
+            onStop={elsewhere || !(hasTurnInProgress(t) || setup) ? undefined : () => send({ type: "interruptTurn", id: t.id })}
+            blocked={!!notReady || elsewhere || setupWaits(t)}
           >
             <ContextRing usage={t.usage} fresh="A new task starts empty.">
               {agent?.account === "ChatGPT" && (
@@ -245,5 +257,37 @@ function Footer({
         </>
       )}
     </footer>
+  );
+}
+
+function ShowSetup({ id }: { id: string }) {
+  return (
+    <button type="button" className="btn btn-quiet" onClick={() => send({ type: "showSetup", id })}>
+      Show output
+    </button>
+  );
+}
+
+/** Its copy is not set up, and only the user can say how to go on. */
+function SetupNotice({ thread: t, blocked }: { thread: Thread; blocked: boolean }) {
+  const [starting, start] = usePending(t.setup);
+  const go = (setup: "confirmed" | "skip") => {
+    start();
+    send({ type: "startThread", id: t.id, setup });
+  };
+  const asks = t.setup === "asks";
+  return (
+    <Problem title={asks ? "Set up this copy?" : "Setup did not finish"}>
+      <p>{t.note}</p>
+      <div className="row">
+        <button type="button" className="btn" disabled={starting || blocked} onClick={() => go("confirmed")}>
+          {asks ? "Run setup" : "Try again"}
+        </button>
+        <button type="button" className="btn btn-secondary" disabled={starting || blocked} onClick={() => go("skip")}>
+          Start anyway
+        </button>
+        {!asks && <ShowSetup id={t.id} />}
+      </div>
+    </Problem>
   );
 }

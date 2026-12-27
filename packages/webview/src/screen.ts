@@ -50,6 +50,8 @@ export interface Saved {
   screen: Screen;
   /** Typed text that has not been sent yet, by the box it is in. */
   drafts: Record<string, string>;
+  /** What was sent from a box and had not shown up in its log yet. */
+  unsure: Record<string, string>;
 }
 
 /**
@@ -57,14 +59,16 @@ export interface Saved {
  * falls back to the chat, the home screen.
  */
 export function readSaved(raw: unknown): Saved {
-  const { screen, drafts } = (raw && typeof raw === "object" ? raw : {}) as { screen?: unknown; drafts?: unknown };
+  const { screen, drafts, unsure } = (raw && typeof raw === "object" ? raw : {}) as Record<keyof Saved, unknown>;
   return {
     screen: isScreen(screen) ? screen : { at: "chat" },
-    drafts: Object.fromEntries(
-      Object.entries(drafts && typeof drafts === "object" ? drafts : {}).filter((d): d is [string, string] => typeof d[1] === "string"),
-    ),
+    drafts: texts(drafts),
+    unsure: texts(unsure),
   };
 }
+
+const texts = (raw: unknown): Record<string, string> =>
+  Object.fromEntries(Object.entries(raw && typeof raw === "object" ? raw : {}).filter((d): d is [string, string] => typeof d[1] === "string"));
 
 function isScreen(raw: unknown): raw is Screen {
   const s = (raw && typeof raw === "object" ? raw : {}) as { at?: unknown; id?: unknown; from?: unknown };

@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import type { HostMessage, Thread, ThreadEvent } from "@agent-coordinator/core";
+import { type HostMessage, setupWaits, type Thread, type ThreadEvent } from "@agent-coordinator/core";
 
 /** Long enough for a burst of questions, or a turn that goes straight on to the next, to settle. */
 const SETTLE_MS = 800;
@@ -31,6 +31,9 @@ export class Attention implements vscode.Disposable {
     if (status === "interrupted") clearTimeout(this.timers.get(threadId));
     else if (status || events.some((e) => e.type === "approval-request")) {
       this.soon(threadId, () => this.tell(threadId, status === "failed"));
+    } else if (events.some((e) => e.type === "setup")) {
+      const t = this.find(threadId);
+      if (t && setupWaits(t)) this.soon(threadId, () => this.show(`${plain(t.name)} needs you to finish its setup.`, true, { type: "openThread", id: threadId }));
     }
   }
 

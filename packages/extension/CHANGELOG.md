@@ -6,12 +6,19 @@
 - Threads are called **tasks** now. The ones you have carry over.
 - Up to 5 tasks work at once, or 1 to 10 as you set it. More wait in a queue, and a task that builds on another starts once that one is merged.
 - A task gets a worktree only when it changes code. It can also read your folder without changing it, or edit your folder directly.
+- New worktrees can be **set up** before Codex starts in them: on the Settings page, give a command such as `pnpm install` and the files to copy, such as `.env`. Both are suggested from what is in your project. A setup that fails says so, and waits for **Try again** or **Start anyway**.
+- A copied `.env` that was not changed no longer keeps a finished task's worktree on disk, and on Windows the folder links that pnpm makes are not left behind.
+- **Ask Codex to fix it** resolves merge conflicts with one click and without questions: your branch is brought into the task, Codex edits the files, and nothing merges while a conflict is left.
+- A finished task's folder that Windows would not delete, because a program had a file in it open, no longer leaves the task stuck.
+- Merging works with `merge.ff` set in your git config, and **Restart Codex** clears the error once Codex is back.
+- On Windows, a project kept in the repo (`.coordinator/`) opens again, and two windows can no longer start the same task at once.
+- The coordinator hears of a card you dismissed, and no longer says that it waits for you.
 - The memory keeps itself up to date from the conversation and from finished tasks. Each change can be undone, and changing or removing your own words is always asked first.
 - Right-click a task for everything you can do with it. **Mark as done** settles one that waits for you without merging it, and **Archive** puts it away. Both are on the row too when you point at it, and both can be undone.
 - While an agent works you see its latest steps, how long it has worked and what it is doing. When it is done, all of that folds into one line, **Worked for 2m 14s**, above its answer.
 - Point at a message to copy it or see when it was sent.
 - A **Settings** page in the three-dot menu.
-- **Themes** for the sidebar, with code colors to match. Auto follows VS Code, and high contrast in VS Code always comes first.
+- **Themes** for the sidebar, with code colors to match. Each shows in its own colors in the menu. Auto follows VS Code, and high contrast in VS Code always comes first.
 - Back always goes to the page you came from, Home and the task list keep your place, and a merge takes you back by itself.
 - Pick the model and how hard it thinks for the coordinator, for all tasks, or for one.
 - Settings that are gone: `agentCoordinator.threads.model` and `.reasoning` are now `agentCoordinator.tasks.model` and `.reasoning`, and only `removeAfterMerge` is left of the `agentCoordinator.worktrees` settings. Set these again if you had changed them.

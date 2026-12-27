@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { type AppState, count, hasCopy, type Thread, waitsFor } from "@agent-coordinator/core";
+import { type AppState, count, hasCopy, setupWaits, startsWithSetup, type Thread, waitsFor } from "@agent-coordinator/core";
 import { useStore } from "../store";
 import type { Mark } from "./Ring";
 import { unwrapped } from "./command";
@@ -26,11 +26,14 @@ export type Want = (typeof WANTS)[number];
 /** Its agent is starting, or it is being merged: at work, though the thread itself is idle. */
 const busy = ({ app, starting }: Now, t: Thread): boolean => starting.includes(t.id) || app.merging.includes(t.id);
 
+/** Its copy is being set up in this window. */
+export const settingUp = (now: Now, t: Thread): boolean => startsWithSetup(t) && now.starting.includes(t.id);
+
 /** What a thread wants from the user here, or null when it can go on, or rest, without them. */
 export function wants(now: Now, t: Thread): Want | null {
   if (now.app.elsewhere.includes(t.id) || busy(now, t)) return null;
   if (t.status === "awaiting-approval") return "Needs approval";
-  if (t.status !== "idle" || t.merged || t.queued) return null;
+  if (t.status !== "idle" || t.merged || (t.queued && !setupWaits(t))) return null;
   if (t.markedDone) return null;
   if (now.app.mergeFailed[t.id]) return "Merge failed";
   if (t.note) return "Stopped";

@@ -8,6 +8,12 @@ export const MAX_LIMIT = 10;
 /** The agent is at work. One that waits for an approval, or is done, takes up no slot. */
 export const isWorking = (t: Pick<Thread, "status">): boolean => t.status === "running";
 
+/** Its copy is being set up for the message that waits, or will be as soon as a window takes it on. */
+export const startsWithSetup = (t: Pick<Thread, "setup" | "queued">): boolean => t.setup === "due" && t.queued !== null;
+
+/** Setting up its copy did not go through, and the user has to say how to go on. */
+export const setupWaits = (t: Pick<Thread, "setup">): boolean => t.setup === "asks" || t.setup === "failed";
+
 /** What a thread that has not started its queued message waits for, besides a free slot. */
 export interface Wait {
   for: Thread;

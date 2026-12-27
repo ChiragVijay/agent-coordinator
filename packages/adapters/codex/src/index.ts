@@ -1,7 +1,7 @@
 import type { AgentStatus } from "@agent-coordinator/core";
 import type { AgentAdapter, AgentSession, StartOptions } from "@agent-coordinator/core/node";
 import { commandSpec, hostPlatform, type Platform } from "./command";
-import { detectCodex, resolveCodex } from "./detect";
+import { detectCodex, notFound, resolveCodex } from "./detect";
 import { CodexSession } from "./session";
 
 export interface CodexAdapterOptions {
@@ -26,8 +26,9 @@ export class CodexAdapter implements AgentAdapter {
 
   async start(options: StartOptions): Promise<AgentSession> {
     const host = this.opts.host ?? hostPlatform;
-    const file = await resolveCodex(this.opts.override(), host);
-    if (!file) throw new Error("Codex isn't installed, or isn't on your PATH. Install it, then rescan agents.");
+    const override = this.opts.override();
+    const file = await resolveCodex(override, host);
+    if (!file) throw new Error(override ? notFound(override) : `${notFound(null)} Install it, then rescan agents.`);
     return CodexSession.start(commandSpec(file, ["app-server"], host), {
       ...options,
       clientVersion: this.opts.clientVersion,

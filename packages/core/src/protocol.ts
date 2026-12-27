@@ -7,7 +7,7 @@ import { z } from "zod";
 import { ChatEvent, ChatState } from "./chat";
 import { DiffStats, ThreadDiff } from "./diff";
 import { DEFAULT_LIMIT, MAX_LIMIT } from "./queue";
-import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, Place, StorageMode, Thread, ThreadEvent } from "./schema";
+import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, Place, Setup, StorageMode, Thread, ThreadEvent } from "./schema";
 
 export const RepoState = z.discriminatedUnion("ok", [
   /** `empty`: it has no commit yet, and threads start from one. The `openSourceControl` message leads to it. */
@@ -45,16 +45,15 @@ export const WorktreeUsage = z.object({
   /** Total size, or null until the first background measurement finishes. */
   bytes: z.number().nonnegative().nullable(),
   perThread: z.record(z.string(), z.number().nonnegative()),
-  measuredAt: z.string().nullable(),
 });
 export type WorktreeUsage = z.infer<typeof WorktreeUsage>;
 
-/** What the Settings page can change, besides where the memory and the worktrees are kept. */
 /** The sidebar's colours. "auto" takes them from VS Code's own theme. */
 export const THEMES = ["auto", "light", "paper", "dark", "midnight", "nord", "dracula", "catppuccin", "solarized"] as const;
 export const Theme = z.enum(THEMES);
 export type Theme = z.infer<typeof Theme>;
 
+/** What the Settings page can change, besides where the memory and the worktrees are kept. */
 export const Settings = z.object({
   theme: Theme,
   coordinatorModel: ModelChoice,
@@ -79,7 +78,7 @@ export const DEFAULT_SETTINGS: Settings = {
   removeAfterMerge: true,
 };
 
-/** A worktree that "Clean up now" can remove, or one it keeps and why. */
+/** A worktree that "Clean up" can remove, or one it keeps and why. */
 export const CleanupCandidate = z.object({
   threadId: z.string(),
   name: z.string(),
@@ -170,10 +169,12 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mergeResult"), threadId: z.string(), result: MergeResult }),
   z.object({ type: z.literal("cleanup"), candidates: z.array(CleanupCandidate) }),
   z.object({ type: z.literal("openCleanup") }),
+  /** How new worktrees are set up, in answer to `loadSetup` and `saveSetup`, and what would suit this project. */
+  z.object({ type: z.literal("setup"), setup: Setup, suggested: Setup }),
   /** The coordinator chat's whole log, in answer to `loadChat`. */
   z.object({ type: z.literal("chat"), events: z.array(ChatEvent) }),
   z.object({ type: z.literal("appendChat"), events: z.array(ChatEvent) }),
-  /** The coordinator's reply as it streams, action block included (see `splitReply`). */
+  /** The coordinator's reply as it streams, action block included (see `replyParts`). */
   z.object({ type: z.literal("chatDelta"), itemId: z.string(), text: z.string() }),
   z.object({ type: z.literal("chatActivity"), text: z.string().nullable() }),
 ]);
@@ -195,8 +196,10 @@ export const WebviewMessage = z.discriminatedUnion("type", [
     model: ModelChoice.nullable().optional(),
     place: Place.optional(),
   }),
-  /** Starts a queued thread now, whatever it was waiting for. */
-  z.object({ type: z.literal("startThread"), id }),
+  /** Starts a queued thread now, whatever it was waiting for. `setup`: the user's answer, when setting up its copy waits for them. */
+  z.object({ type: z.literal("startThread"), id, setup: z.enum(["confirmed", "skip"]).optional() }),
+  /** Opens what the setup of a thread's copy printed. */
+  z.object({ type: z.literal("showSetup"), id }),
   /** From its next message on. Null goes back to the settings. */
   z.object({ type: z.literal("setThreadModel"), id, model: ModelChoice.nullable() }),
   /** Saved in VS Code's settings, so it holds for every project. */
@@ -216,6 +219,8 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("openMemoryFile") }),
   z.object({ type: z.literal("switchStorage") }),
   z.object({ type: z.literal("chooseWorktreeFolder") }),
+  z.object({ type: z.literal("loadSetup") }),
+  z.object({ type: z.literal("saveSetup"), setup: Setup.partial() }),
   z.object({ type: z.literal("sendMessage"), id, text: message }),
   z.object({ type: z.literal("interruptTurn"), id }),
   z.object({ type: z.literal("respondApproval"), id, requestId: z.string().min(1), decision: ApprovalDecision }),
@@ -228,6 +233,8 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   /** Opens all of a thread's changes in one editor. */
   z.object({ type: z.literal("openDiff"), id }),
   z.object({ type: z.literal("mergePreflight"), id }),
+  /** Brings the base branch into the thread's copy and has the agent resolve the conflicts. */
+  z.object({ type: z.literal("fixConflicts"), id }),
   z.object({
     type: z.literal("mergeThread"),
     id,

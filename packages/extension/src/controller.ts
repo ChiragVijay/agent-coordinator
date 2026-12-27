@@ -11,9 +11,11 @@ import {
   type HostMessage,
   type MemoryView,
   type MergeFailure,
+  messageOf,
   nameFromTask,
   type RepoState,
   type Settings,
+  type Setup,
   type StorageMode,
   type Suggestion,
   type Thread,
@@ -31,6 +33,11 @@ import {
   GitError,
   openWorkspace,
   projectFolderName,
+  readSetup,
+  resolveConflicts,
+  sameFolder,
+  saveSetup,
+  suggestSetup,
   threadDiff,
   threadInstructions,
   withInstructions,
@@ -46,6 +53,7 @@ import type { Host } from "./host";
 import { LiveStream } from "./liveStream";
 import { OtherWindows, runningElsewhere } from "./otherWindows";
 import { configuration, readSettings, saveSettings } from "./settings";
+import { SetupOutput } from "./setupOutput";
 import { WorktreeCare } from "./worktreeCare";
 
 const EMPTY_MEMORY: MemoryView = { preamble: "", sections: [], proposals: [] };
@@ -107,6 +115,7 @@ export class Controller implements vscode.Disposable {
   private readonly postListeners = new Set<(m: HostMessage) => void>();
   private readonly worktrees: WorktreeCare;
   private readonly others: OtherWindows;
+  private readonly setupOutput = new SetupOutput();
   private readonly live = new LiveStream((m) => this.post(m));
   private readonly attention = new Attention(
     (id) => (this.ws?.threads?.has(id) ? this.ws.threads.get(id) : null),
@@ -289,6 +298,7 @@ export class Controller implements vscode.Disposable {
       worktreeRoot: worktrees,
       git,
       window: this.windowId,
+      ...(repoRoot && { setup: async () => readSetup(await this.setupFile(repoRoot)) }),
     });
     await this.readBranch();
     this.wsKey = key;
@@ -303,6 +313,7 @@ export class Controller implements vscode.Disposable {
         failed: (_id, err) => this.notifyError(err),
         finished: (id, status) => void this.onFinished(threads, id, status),
         freed: () => this.runQueue(),
+        setupStarts: (id) => this.setupOutput.start(id),
         defaultModel: () => readSettings().taskModel,
       });
       // Background work: none of it holds up the first render.
@@ -405,7 +416,7 @@ export class Controller implements vscode.Disposable {
     if (events.some((e) => e.type === "approval-request")) this.runQueue();
     // A step (a message, a command, an edit) adds to the log alone; the state stays as it was sent.
     if (events.some((e) => !STEPS.has(e.type))) this.schedulePush();
-    const ended = events.some((e) => e.type === "turn-complete" || e.type === "worktree-restored");
+    const ended = events.some((e) => e.type === "turn-complete" || e.type === "worktree-restored" || e.type === "setup");
     // Counted at once at the end, so the thread does not say "No changes yet" first.
     if (ended) this.worktrees.refreshStats([threadId], 0);
     else if (events.some((e) => e.type === "file-change")) this.worktrees.refreshStats([threadId]);
@@ -446,6 +457,20 @@ export class Controller implements vscode.Disposable {
   }
 
   /**
+   * How this repository's new worktrees are set up. Always on this computer, and never in VS Code's
+   * settings, which a repository can bring along: the command runs outside the agents' sandbox.
+   */
+  private async setupFile(repoRoot: string): Promise<string> {
+    return path.join(this.context.globalStorageUri.fsPath, "setup", `${await projectFolderName(repoRoot)}.json`);
+  }
+
+  private async postSetup(): Promise<void> {
+    if (!this.git || !this.repo.ok) return;
+    const { root } = this.repo;
+    this.post({ type: "setup", setup: await readSetup(await this.setupFile(root)), suggested: await suggestSetup(this.git, root) });
+  }
+
+  /**
    * Earlier versions kept the project per workspace: in this workspace's own storage folder, or
    * in `.coordinator/` of the folder it opened. Each such project is copied into the shared one
    * once. The copy never overwrites, so threads already there stay, and a marker in the old
@@ -453,7 +478,7 @@ export class Controller implements vscode.Disposable {
    */
   private async adoptWorkspaceStore(mode: StorageMode, root: string, folder: string): Promise<void> {
     const old = mode === "extension" ? this.context.storageUri?.fsPath : path.join(folder, ".coordinator");
-    if (!old || path.resolve(old) === path.resolve(root)) return;
+    if (!old || (await sameFolder(old, root))) return;
     if (!(await exists(path.join(old, "project.json")))) return;
     const marker = path.join(old, "moved.txt");
     if (await exists(marker)) return;
@@ -689,7 +714,16 @@ export class Controller implements vscode.Disposable {
       case "sendMessage":
         return this.agentRunner().send(msg.id, msg.text);
       case "startThread":
-        return this.startNow(msg.id);
+        return this.startNow(msg.id, msg.setup);
+      case "showSetup":
+        return this.setupOutput.show(msg.id, requireThreads(ws).get(msg.id).name);
+      case "loadSetup":
+        return this.postSetup();
+      case "saveSetup": {
+        if (!this.git || !this.repo.ok) throw new Error("Tasks need a git repository.");
+        await saveSetup(await this.setupFile(this.repo.root), msg.setup as Partial<Setup>, this.git, this.repo.root);
+        return this.postSetup();
+      }
       case "interruptTurn":
         return this.agentRunner().interrupt(msg.id);
       case "respondApproval":
@@ -710,6 +744,8 @@ export class Controller implements vscode.Disposable {
         return this.openDiff(requireThreads(ws), msg.id);
       case "mergePreflight":
         return this.postPreflight(requireThreads(ws), msg.id);
+      case "fixConflicts":
+        return this.fixConflicts(requireThreads(ws), msg.id);
       case "mergeThread":
         return this.merge(requireThreads(ws), msg);
       case "listCleanup":
@@ -741,7 +777,7 @@ export class Controller implements vscode.Disposable {
       this.post({ type: "diff", threadId: id, diff, error: null });
       this.worktrees.noteChanges(id, diff);
     } catch (err) {
-      this.post({ type: "diff", threadId: id, diff: null, error: err instanceof Error ? err.message : String(err) });
+      this.post({ type: "diff", threadId: id, diff: null, error: messageOf(err) });
     }
   }
 
@@ -783,6 +819,30 @@ export class Controller implements vscode.Disposable {
       throw err;
     }
     await this.reload();
+  }
+
+  private async fixConflicts(threads: ThreadService, id: string): Promise<void> {
+    const runner = this.agentRunner();
+    runner.assertIdle(id, "fixing its conflicts");
+    if (this.merging.has(id)) throw new Error("This task is being merged already.");
+    const { baseBranch } = threads.get(id);
+    this.merging.add(id);
+    let files: string[];
+    this.live.activityNow(id, `Bringing in ${baseBranch}`);
+    try {
+      const { events } = await threads.prepare(id);
+      if (events.length) this.post({ type: "appendEvents", threadId: id, events });
+      files = await threads.bringBase(id);
+    } finally {
+      this.merging.delete(id);
+      this.live.activity(id, null);
+    }
+    this.mergeFailed.delete(id);
+    this.worktrees.refreshStats([id]);
+    this.schedulePush();
+    // A copy that was made again just now is set up with a later message: an install could not read files with conflicts in them.
+    if (files.length) await runner.send(id, resolveConflicts(baseBranch, files), "later");
+    else void vscode.window.showInformationMessage(`${threads.get(id).name} has no conflicts with ${baseBranch} any more. You can merge it now.`);
   }
 
   private async merge(threads: ThreadService, msg: Extract<WebviewMessage, { type: "mergeThread" }>): Promise<void> {
@@ -846,7 +906,8 @@ export class Controller implements vscode.Disposable {
     try {
       const thread = await applyThreadAction(threads, msg);
       threadId = thread.id;
-      if (thread.queued && !waitsFor(thread, threads.list())) this.live.activityNow(threadId, STARTING);
+      // Only a new task starts right here. For any other, nothing would take this back.
+      if (msg.type === "createThread" && thread.queued && !waitsFor(thread, threads.list())) this.live.activityNow(threadId, STARTING);
       if (msg.type === "createThread") this.post({ type: "openThread", id: thread.id });
     } finally {
       if (msg.type !== "renameThread" && msg.type !== "markDone") this.worktrees.scheduleMeasure([]);
@@ -873,13 +934,13 @@ export class Controller implements vscode.Disposable {
   }
 
   /** Starts a thread's queued message now. */
-  private async startNow(id: string): Promise<void> {
+  private async startNow(id: string, setup?: "confirmed" | "skip"): Promise<void> {
     const threads = requireThreads(await this.workspace());
     if (!threads.get(id).queued) return;
     this.live.activityNow(id, STARTING);
     let started: boolean;
     try {
-      started = await this.agentRunner().start(id);
+      started = await this.agentRunner().start(id, setup);
     } catch (err) {
       this.live.activity(id, null);
       throw err;
@@ -976,7 +1037,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private notifyError(err: unknown): void {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = messageOf(err);
     this.post({ type: "error", message });
     console.error("[Agent Coordinator]", err);
   }
@@ -1000,6 +1061,7 @@ export class Controller implements vscode.Disposable {
     clearTimeout(this.pushTimer);
     clearTimeout(this.queueTimer);
     this.live.dispose();
+    this.setupOutput.dispose();
     this.attention.dispose();
     this.worktrees.dispose();
     this.others.dispose();

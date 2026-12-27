@@ -13,7 +13,7 @@ const DAY = 24 * HOUR;
 const IDLE_DAYS = 7;
 
 /**
- * Worktrees that "Clean up now" offers to remove: merged threads, archived ones whose
+ * Worktrees that "Clean up" offers to remove: merged threads, archived ones whose
  * worktree was kept, and threads idle for a week. Running threads are never listed.
  * A worktree with uncommitted changes is listed as kept, with how many files.
  */

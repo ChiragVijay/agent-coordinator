@@ -81,6 +81,25 @@ export const Queued = z.object({
 });
 export type Queued = z.infer<typeof Queued>;
 
+/** What a task's copy of the repo gets before an agent works in it, as the user set it. */
+export const Setup = z.object({
+  /** Run in the copy, by the system's own shell. Empty runs nothing. */
+  command: z.string().trim().max(2000).regex(/^[^\r\n\0]*$/, "The setup command has to be one line."),
+  /** Files that git ignores, such as `.env`, by their path from the main folder. */
+  files: z.array(z.string().trim().min(1).max(500)).max(50),
+});
+export type Setup = z.infer<typeof Setup>;
+
+export const NO_SETUP: Setup = { command: "", files: [] };
+export const hasSetup = (s: Setup): boolean => s.command !== "" || s.files.length > 0;
+
+/**
+ * A copy that is not set up yet: it happens before the next message (`due`), or the user has to
+ * say how to go on, because it `failed` or could run code that the task wrote (`asks`).
+ */
+export const SetupState = z.enum(["due", "asks", "failed"]);
+export type SetupState = z.infer<typeof SetupState>;
+
 /** What the user sees as a task: one piece of work for an agent, with its own conversation. */
 export const Thread = z.object({
   id: z.string().min(1),
@@ -100,6 +119,8 @@ export const Thread = z.object({
   /** Branch the worktree is on; null once a discard deleted it. */
   branch: z.string().nullable(),
   baseBranch: z.string(),
+  /** Null once the copy is ready to work in, or when there is nothing to set up. */
+  setup: SetupState.nullable().default(null),
   agentSessionId: z.string().nullable(),
   /** Why the worktree was kept when the thread was archived (e.g. uncommitted changes). */
   keptReason: z.string().nullable(),
@@ -203,7 +224,7 @@ export const ThreadEvent = z.discriminatedUnion("type", [
   z.object({
     ...base,
     type: z.literal("status-changed"),
-    payload: z.object({ status: ThreadStatus, reason: z.string().optional() }),
+    payload: z.object({ status: ThreadStatus }),
   }),
   z.object({
     ...base,
@@ -218,13 +239,19 @@ export const ThreadEvent = z.discriminatedUnion("type", [
   z.object({
     ...base,
     type: z.literal("worktree-restored"),
-    payload: z.object({ worktreePath: z.string() }),
+    payload: z.object({ worktreePath: z.string(), setup: SetupState.nullable().default(null) }),
   }),
   /** The copy a queued thread works in, made when it starts. */
   z.object({
     ...base,
     type: z.literal("worktree-created"),
-    payload: z.object({ worktreePath: z.string(), branch: z.string(), baseBranch: z.string() }),
+    payload: z.object({ worktreePath: z.string(), branch: z.string(), baseBranch: z.string(), setup: SetupState.nullable().default(null) }),
+  }),
+  /** How setting up the copy went, or that the user has it run again (`due`). What the command printed is never kept, as it can hold secrets. */
+  z.object({
+    ...base,
+    type: z.literal("setup"),
+    payload: z.object({ result: z.enum([...SetupState.options, "done", "skipped"]), note: z.string().nullable() }),
   }),
   z.object({ ...base, type: z.literal("queued"), payload: Queued }),
   z.object({ ...base, type: z.literal("marked-done"), payload: z.object({ done: z.boolean() }) }),

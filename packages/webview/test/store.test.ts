@@ -32,7 +32,7 @@ const thread = (id: string): Thread => ({
   said: null,
   worktreePath: `/wt/${id}`,
   branch: `ac/${id}`,
-  baseBranch: "main",
+  baseBranch: "main", setup: null,
   agentSessionId: null,
   keptReason: null,
   discarded: false,
@@ -179,14 +179,28 @@ it("shows a thread's message so far when the view opens in the middle of one, on
   expect(live()?.text).toEqual({ n: "Next" });
 });
 
+it("does not offer a message again that went through while the sidebar was hidden", () => {
+  const back = (said: string, typed = said) => {
+    useStore.setState({ ...useStore.getInitialState(), drafts: { [CHAT_BOX]: typed, [threadBox("t1")]: typed }, unsure: { [CHAT_BOX]: "go on", [threadBox("t1")]: "go on" } }, true);
+    hear({ type: "chat", events: [chat(1, "user-message", { text: said })] });
+    hear({ type: "events", threadId: "t1", events: [ev(1, "user-message", { text: said, by: "user" })], skipped: 0 });
+    expect(store().unsure).toEqual({});
+    return store().drafts;
+  };
+  expect(back("go on")).toEqual({});
+  expect(back("go on", "go on and then")).toEqual({ [CHAT_BOX]: "and then", [threadBox("t1")]: "and then" });
+  // It never got there: it is still theirs to send.
+  expect(back("before", "go on")).toEqual({ [CHAT_BOX]: "go on", [threadBox("t1")]: "go on" });
+});
+
 it("falls back to Home for state an older version saved", () => {
-  const home = { screen: { at: "chat" }, drafts: {} };
+  const home = { screen: { at: "chat" }, drafts: {}, unsure: {} };
   for (const old of [undefined, null, "x", { route: "thread", threadId: "t1", tab: "threads" }, { screen: { at: "nowhere" }, drafts: [1] }, { screen: { at: "thread" } }]) {
     expect(readSaved(old)).toEqual(home);
   }
   expect(readSaved({ screen: { at: "settings", from: { at: "nowhere" } } })).toEqual(home);
   for (const screen of [{ at: "review", id: "t1" }, { at: "settings", from: { at: "thread", id: "t1", from: "chat" } }]) {
-    const saved = { screen, drafts: { chat: "Hello" } };
+    const saved = { screen, drafts: { chat: "Hello" }, unsure: { chat: "Hello" } };
     expect(readSaved(saved)).toEqual(saved);
   }
 });

@@ -20,6 +20,8 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
 }
 
+export const branches = (repo: string): string[] => git(repo, "branch", "--format=%(refname:short)").trim().split("\n");
+
 /** A repository with one commit on `main`. Its default worktree folder is cleaned up too. */
 export function tempRepo(): string {
   const dir = tempDir("ac-repo-");

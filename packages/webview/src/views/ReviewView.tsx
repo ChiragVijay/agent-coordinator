@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
-import { count, type DiffFile, diffStats, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
+import { count, type DiffFile, diffStats, hasTurnInProgress, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
 import { ErrorBar } from "../components/ErrorBar";
 import { FilePath } from "../components/FilePath";
 import { placeFocus } from "../components/focus";
@@ -39,8 +39,9 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "review" 
     // The merge its sheet asked for is over, and this page says how it went.
     if (failure) setSheet(false);
   }
-  // Read again whenever the thread's changes do, so the review is never of an older version.
-  const version = stats && `${stats.files} ${stats.added} ${stats.removed}`;
+  // Read again whenever the thread's changes do, so the review is never of an older version. A turn
+  // can also change the text and leave the counts as they were.
+  const version = `${stats ? `${stats.files} ${stats.added} ${stats.removed}` : ""} ${!!thread && hasTurnInProgress(thread)}`;
   useEffect(() => {
     send({ type: "loadDiff", id });
   }, [id, version]);
@@ -299,7 +300,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
             )}
             <div className="row">
               {conflict ? (
-                <AskToFix thread={t} ask={resolve(t, [])} />
+                <FixConflicts thread={t} />
               ) : failed.length > 0 ? (
                 <button type="button" className="btn" onClick={() => startMerge(t.id)}>
                   Check again
@@ -326,7 +327,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
 const isConflict = (checks: readonly MergeCheck[]) => checks.length === 1 && !!checks[0]?.label.startsWith("No conflicts");
 
 const ConflictHelp = ({ thread: t }: { thread: Thread }) => (
-  <p>Codex can bring {t.baseBranch} into this task and sort the conflicts out.</p>
+  <p>Codex can bring {t.baseBranch} into this task and sort the conflicts out. You review the result before it is merged.</p>
 );
 
 /** The most output that goes into a message. */
@@ -342,13 +343,26 @@ function ending(output: string): string {
 /** A failure that is in the thread's own work. The rest, such as changes in the user's folder, is up to the user. */
 const fixable = (f: MergeFailure) => f.conflicts.length > 0 || f.output !== null;
 
-const resolve = (t: Thread, files: readonly string[]) =>
-  `Merge ${t.baseBranch} into this branch and resolve the conflicts${files.length ? ` in ${files.join(", ")}` : ""}.`;
-
 const fix = (t: Thread, f: MergeFailure) =>
-  f.conflicts.length > 0
-    ? resolve(t, f.conflicts)
-    : `This branch could not be merged into ${t.baseBranch}. ${f.message} Fix what caused it. The output:\n\n${ending(f.output ?? "")}`;
+  `This branch could not be merged into ${t.baseBranch}. ${f.message} Fix what caused it. The output:\n\n${ending(f.output ?? "")}`;
+
+/** Has the conflicts resolved. Nothing to write: the host does the part with git and tells the agent the rest. */
+function FixConflicts({ thread: t }: { thread: Thread }) {
+  const go = useStore((s) => s.go);
+  return (
+    <button
+      type="button"
+      className="btn"
+      onClick={() => {
+        send({ type: "fixConflicts", id: t.id });
+        const { screen } = useStore.getState();
+        go(taskOf(screen.at === "review" ? screen : t));
+      }}
+    >
+      Ask Codex to fix it
+    </button>
+  );
+}
 
 /** Hands a failed merge to the agent: this writes the message, and the user reads it and sends it. */
 function AskToFix({ thread: t, ask }: { thread: Thread; ask: string }) {
@@ -426,7 +440,7 @@ function MergeFailed({ thread: t, failure: f }: { thread: Thread; failure: Merge
         )}
         {fixable(f) && (
           <div className="row">
-            <AskToFix thread={t} ask={fix(t, f)} />
+            {f.conflicts.length > 0 ? <FixConflicts thread={t} /> : <AskToFix thread={t} ask={fix(t, f)} />}
           </div>
         )}
       </Problem>

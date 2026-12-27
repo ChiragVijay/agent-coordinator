@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import type { AppState, HostMessage, ThreadEvent } from "@agent-coordinator/core";
+import { type AppState, type HostMessage, messageOf, type ThreadEvent } from "@agent-coordinator/core";
 import { Controller } from "./controller";
 import { RevisionContentProvider } from "./diffView";
 import { HomeViewProvider } from "./homeView";
@@ -32,7 +32,7 @@ export function activate(context: vscode.ExtensionContext): AgentCoordinatorApi 
     try {
       await fn();
     } catch (err) {
-      void vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+      void vscode.window.showErrorMessage(messageOf(err));
     }
   };
 

@@ -209,6 +209,13 @@ export async function sameFolder(a: string, b: string): Promise<boolean> {
   return isAmongFolders(a, [b]);
 }
 
+/** True when `target` is `folder` or in it, once links are followed. */
+export async function isInside(target: string, folder: string): Promise<boolean> {
+  const [x, y] = await Promise.all([target, folder].map((p) => fs.realpath(p)));
+  const way = path.relative(y as string, x as string);
+  return !path.isAbsolute(way) && way.split(path.sep)[0] !== "..";
+}
+
 /** True when `dir` is the same folder as any of `folders` (see `sameFolder`; nulls are ignored). */
 export async function isAmongFolders(dir: string, folders: readonly (string | null)[]): Promise<boolean> {
   const real = (p: string) => fs.realpath(p).catch(() => path.resolve(p));

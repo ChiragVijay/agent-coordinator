@@ -14,7 +14,7 @@ export type Mark = keyof typeof LOOKS | "Stopped" | "Merge failed";
  * you, grey when done, an empty core when it waits its turn or is archived. A thread that broke, or whose merge failed, has
  * no ring: it shows the sign that every problem has.
  */
-export function Ring({ mark, size = 16 }: { mark: Mark; size?: number }) {
+export function Ring({ mark }: { mark: Mark }) {
   if (mark === "Stopped" || mark === "Merge failed") {
     return (
       <span className="ring failed" role="img" aria-label={mark}>
@@ -24,7 +24,7 @@ export function Ring({ mark, size = 16 }: { mark: Mark; size?: number }) {
   }
   const look = LOOKS[mark];
   return (
-    <svg className={`ring ring-${mark}`} width={size} height={size} viewBox="0 0 24 24" role="img" aria-label={look.label}>
+    <svg className={`ring ring-${mark}`} width={16} height={16} viewBox="0 0 24 24" role="img" aria-label={look.label}>
       {ARCS.map((d, i) => (
         <path key={d} d={d} fill="none" stroke={look.arcs[i]} strokeWidth="2.6" strokeLinecap="round" />
       ))}

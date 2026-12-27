@@ -255,10 +255,11 @@ describe("Codex session", () => {
     }
   });
 
-  it("asks about an edit through a link that leads out of the worktree", async () => {
+  it.each([true, false])("asks about an edit through a link that leads out of the worktree (to a folder that is there: %s)", async (there) => {
     vi.stubEnv("FAKE_CODEX_SANDBOX", "none");
     const { cwd, rec, session } = await start();
-    const elsewhere = tempDir("ac-elsewhere-");
+    const elsewhere = path.join(tempDir("ac-elsewhere-"), "to");
+    if (there) mkdirSync(elsewhere);
     // A junction on Windows, which needs no special rights; a symbolic link elsewhere.
     symlinkSync(elsewhere, path.join(cwd, "linked"), process.platform === "win32" ? "junction" : "dir");
     try {
