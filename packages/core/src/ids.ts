@@ -32,3 +32,6 @@ export function nameFromTask(task: string): string {
 export function count(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
+
+/** What went wrong, in the words of whatever failed. */
+export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));

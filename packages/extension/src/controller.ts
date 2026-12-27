@@ -11,6 +11,7 @@ import {
   type HostMessage,
   type MemoryView,
   type MergeFailure,
+  messageOf,
   nameFromTask,
   type RepoState,
   type Settings,
@@ -776,7 +777,7 @@ export class Controller implements vscode.Disposable {
       this.post({ type: "diff", threadId: id, diff, error: null });
       this.worktrees.noteChanges(id, diff);
     } catch (err) {
-      this.post({ type: "diff", threadId: id, diff: null, error: err instanceof Error ? err.message : String(err) });
+      this.post({ type: "diff", threadId: id, diff: null, error: messageOf(err) });
     }
   }
 
@@ -1036,7 +1037,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private notifyError(err: unknown): void {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = messageOf(err);
     this.post({ type: "error", message });
     console.error("[Agent Coordinator]", err);
   }

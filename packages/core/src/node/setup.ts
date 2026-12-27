@@ -1,6 +1,7 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
+import { messageOf } from "../ids";
 import { NO_SETUP, Setup } from "../schema";
 import { exists, isInside, readTextOrNull, writeFileAtomic } from "./fsutil";
 import type { Git } from "./git";
@@ -77,7 +78,7 @@ export async function setUpWorktree(opts: {
   try {
     for (const file of setup.files) await copyInto(git, from, to, file, output);
   } catch (err) {
-    return err instanceof Error ? err.message : String(err);
+    return messageOf(err);
   }
   if (!setup.command || signal.aborted) return null;
   output(`> ${setup.command}\n`);

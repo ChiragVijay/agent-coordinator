@@ -123,13 +123,48 @@
   --look-yellow: #d5a021;
 }
 
-/* A sample in the menu: the page and its main color. */
-.swatch {
-  background: linear-gradient(135deg, var(--look-bg) 50%, var(--look-accent) 50%);
+/* A theme in small, on its tile in the menu. "auto" is half light and half dark. */
+.look {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--look-fg) 22%, var(--look-bg));
+  border-radius: 6px;
+  background: var(--look-bg);
+  color: var(--look-fg);
+  font-weight: 600;
 }
 
-.swatch[data-look="auto"] {
-  background: linear-gradient(135deg, #fff 50%, #1f1f1f 50%);
+.look::before {
+  margin-right: auto;
+  content: "Aa";
+}
+
+.look i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--look-accent);
+}
+
+.look i:nth-of-type(2) {
+  background: var(--look-green);
+}
+
+.look i:nth-of-type(3) {
+  background: var(--look-yellow);
+}
+
+.look[data-look="auto"] {
+  --look-bg: #ffffff;
+  --look-fg: #1f1f1f;
+  --look-accent: #59a4f9;
+  --look-green: #89d185;
+  --look-yellow: #cca700;
+  border-color: #8b8b8b;
+  background: linear-gradient(105deg, #fff 50%, #1f1f1f 50%);
 }
 
 body:not([data-look="auto"], .vscode-high-contrast)[data-look] {

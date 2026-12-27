@@ -682,15 +682,12 @@ summary {
   flex-shrink: 0;
   padding: 4px 0;
   border-bottom: 1px solid var(--line);
+  max-height: 40%;
+  overflow: hidden auto;
 }
 
 .needs-you .thread-row {
   padding-block: 4px;
-}
-
-.needs-you {
-  max-height: 40%;
-  overflow: hidden auto;
 }
 
 .needs-row {
@@ -1415,12 +1412,45 @@ button.step-line:hover code {
   opacity: 0.7;
 }
 
-.swatch {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  border: 1px solid color-mix(in srgb, currentcolor 35%, transparent);
-  border-radius: 50%;
+/* Options picked by their looks. Two fit side by side in the narrowest sidebar, and three in most. */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 4px;
+}
+
+.tile {
+  min-width: 0;
+  padding: 4px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.tile .grow {
+  display: block;
+  margin-top: 2px;
+}
+
+.tile:is(:hover, :focus-visible) {
+  outline: 1px solid var(--vscode-menu-selectionBorder, transparent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--vscode-menu-foreground, var(--fg)) 12%, transparent);
+}
+
+.tile:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+/* The one in use has a frame around its sample, and its name stands out. */
+.tile[aria-checked="true"] {
+  font-weight: 600;
+}
+
+.tile[aria-checked="true"] > :first-child {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .tick {

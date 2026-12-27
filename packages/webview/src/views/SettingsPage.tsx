@@ -15,7 +15,7 @@ const KEPT: Option<StorageMode>[] = [
 ];
 
 const LOOKS: Option<Theme>[] = [
-  { value: "auto", label: "Auto", hint: "Same as VS Code" },
+  { value: "auto", label: "Auto" },
   { value: "light", label: "Light" },
   { value: "paper", label: "Paper" },
   { value: "dark", label: "Dark" },
@@ -24,7 +24,18 @@ const LOOKS: Option<Theme>[] = [
   { value: "dracula", label: "Dracula" },
   { value: "catppuccin", label: "Catppuccin" },
   { value: "solarized", label: "Solarized" },
-].map((o) => ({ ...o, value: o.value as Theme, sample: <span className="swatch" data-look={o.value} aria-hidden="true" /> }));
+].map((o) => ({ ...o, value: o.value as Theme, sample: <Look of={o.value} /> }));
+
+/** A theme in small: its page, its text and the colors that stand out on it. */
+function Look({ of }: { of: string }) {
+  return (
+    <span className="look" data-look={of} aria-hidden="true">
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
 
 /** Everything there is to set, on one page. Each change is saved as it is made, in VS Code's own settings. */
 export function SettingsPage({ screen }: { screen: Screen }) {
@@ -38,8 +49,8 @@ export function SettingsPage({ screen }: { screen: Screen }) {
       <PageHead back={backLabel(screen)} onBack={() => go(back(screen))} title="Settings" />
       <div className="scroll pad settings">
         <Group name="Appearance">
-          <Row name="Theme">
-            <Pick label="Theme" options={LOOKS} value={s.theme} onPick={(theme) => save({ theme })} />
+          <Row name="Theme" hint="Auto follows VS Code">
+            <Pick label="Theme" tiles options={LOOKS} value={s.theme} onPick={(theme) => save({ theme })} />
           </Row>
         </Group>
         <Group name="Coordinator">

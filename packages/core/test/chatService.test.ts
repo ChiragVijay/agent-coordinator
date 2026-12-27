@@ -649,6 +649,32 @@ describe("suggestions", () => {
     expect(told[0]).toContain('The user dismissed these cards of yours, so they no longer wait for a click: "Add tests".');
     expect(told[1]).not.toContain("dismissed these cards");
   });
+
+  it("are known to be dismissed after a turn that never reached the coordinator, and in a new session", async () => {
+    const w = await suggested();
+    await w.chat.dismiss(w.start.id);
+    w.agent.onSend = () => Promise.reject(new Error("no connection"));
+    await w.chat.ask("where are we?");
+    await w.idle();
+    const told: string[] = [];
+    w.agent.onSend = (s, text) => {
+      told.push(text);
+      s.say("Here.");
+      s.end();
+    };
+    await w.chat.ask("again");
+    await w.idle();
+    expect(told[0]).toContain('no longer wait for a click: "Add tests".');
+    // What of its block could not be used was not told either.
+    expect(told[0]).toContain("no-such-task");
+    await w.chat.ask("and now?");
+    await w.idle();
+    expect(told[1]).not.toMatch(/dismissed these cards|no-such-task/);
+    await w.chat.restart();
+    await w.chat.ask("fresh start");
+    await w.idle();
+    expect(told[2]).toContain('no longer wait for a click: "Add tests".');
+  });
 });
 
 describe("work the coordinator starts", () => {

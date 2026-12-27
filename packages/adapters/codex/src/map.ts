@@ -3,7 +3,7 @@
  * are typed; everything else in Codex's messages is ignored, so newer Codex versions that add
  * fields keep working.
  */
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import * as path from "node:path";
 import type { AgentEvent, FileStat, StepStatus, Tokens, ThreadUsage } from "@agent-coordinator/core";
 
@@ -220,17 +220,19 @@ export function inside(cwd: string, file: string): boolean {
  */
 export function insideOnDisk(cwd: string, file: string): boolean {
   if (!inside(cwd, file)) return false;
-  return inside(realExisting(path.resolve(cwd)), realExisting(path.resolve(cwd, file)));
+  const real = realExisting(path.resolve(cwd, file));
+  return real !== null && inside(realExisting(path.resolve(cwd)) ?? cwd, real);
 }
 
-/** The real path of the nearest part of `p` that exists, with the rest of `p` added back. */
-function realExisting(p: string): string {
+/** The real path of the nearest part of `p` that exists, with the rest of `p` added back. Null when a link on the way leads nowhere: a write would make what it points to. */
+function realExisting(p: string): string | null {
   const rest: string[] = [];
   let cur = p;
   for (;;) {
     try {
       return path.join(realpathSync.native(cur), ...rest.reverse());
     } catch {
+      if (lstatSync(cur, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
       const parent = path.dirname(cur);
       if (parent === cur) return p;
       rest.push(path.basename(cur));

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { slugify } from "../src/ids";
 import { Git } from "../src/node/git";
 import { openWorkspace } from "../src/node/workspace";
-import { git, tempDir, tempRepo } from "./helpers";
+import { branches, git, tempDir, tempRepo } from "./helpers";
 
 async function setup(mode: "extension" | "repo" = "extension", gitClient?: Git) {
   const repo = tempRepo();
@@ -17,7 +17,6 @@ async function setup(mode: "extension" | "repo" = "extension", gitClient?: Git) 
 /** The default worktree folder: next to the repository, named after it. */
 const besideRepo = (repo: string, id: string) => path.join(`${repo}.worktrees`, id);
 
-const branches = (repo: string) => git(repo, "branch", "--format=%(refname:short)").trim().split("\n");
 
 describe("ThreadService", () => {
   it("creates a thread in its own worktree on a new branch", async () => {

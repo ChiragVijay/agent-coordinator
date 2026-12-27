@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { count, slugify } from "../ids";
+import { count, messageOf, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
@@ -39,7 +39,7 @@ export class ThreadError extends Error {}
  * then folded into its snapshot, so the log is always the source of truth.
  *
  * Safety: worktrees are only removed with `git worktree remove` (which refuses when there are
- * changes); the forced path is reserved for an explicit Discard. Nothing here merges.
+ * changes); the forced path is reserved for an explicit Discard.
  */
 export class ThreadService {
   private readonly lock = new KeyedQueue();
@@ -251,7 +251,7 @@ export class ThreadService {
 
   private async newCopy(id: string, baseBranch: string): Promise<{ worktreePath: string; branch: string; baseBranch: string; setup: SetupState | null }> {
     const branch = `ac/${id}`;
-    const worktreePath = path.join(this.worktreeRoot, id);
+    const worktreePath = await this.freeFolder(id);
     // Before git makes anything: when this fails, nothing is left behind that the log does not know of.
     const setup = await this.setupDue();
     try {
@@ -260,6 +260,32 @@ export class ThreadService {
       throw new ThreadError(`Could not create the worktree: ${gitMessage(err)}`);
     }
     return { worktreePath, branch, baseBranch, setup };
+  }
+
+  /** Makes the copy again from the thread's branch, which is there. */
+  private async remakeCopy(id: string, branch: string): Promise<NewEvent> {
+    const setup = await this.setupDue();
+    await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
+    const worktreePath = await this.freeFolder(id);
+    try {
+      await this.git.addWorktreeForBranch(this.repoRoot, worktreePath, branch);
+    } catch (err) {
+      throw new ThreadError(`Could not recreate the worktree: ${gitMessage(err)}`);
+    }
+    return { type: "worktree-restored", payload: { worktreePath, setup } };
+  }
+
+  /** Where a thread's copy goes. Another folder when some of an earlier copy could not be deleted. */
+  private async freeFolder(id: string): Promise<string> {
+    for (let n = 1; ; n++) {
+      const dir = path.join(this.worktreeRoot, n === 1 ? id : `${id}-${n}`);
+      if (!(await exists(dir))) return dir;
+    }
+  }
+
+  /** Whether the thread's copy is there to work in. */
+  private async hasFolder(t: Thread): Promise<boolean> {
+    return t.worktreePath !== null && (await this.git.hasWorktree(this.repoRoot, t.worktreePath));
   }
 
   /** Decided when a copy is made: a setup the user chooses later does not run where an agent has worked. */
@@ -346,22 +372,20 @@ export class ThreadService {
       if (t.status === "archived") return t;
       if (hasTurnInProgress(t)) throw new ThreadError("Stop the task before archiving it.");
       const events: NewEvent[] = [{ type: "status-changed", payload: { status: "archived" } }];
-      if (t.worktreePath && (await exists(t.worktreePath))) {
-        let keep: string | null = null;
+      const removed: NewEvent = { type: "worktree-removed", payload: { branchDeleted: false, discarded: false } };
+      if (t.worktreePath && (await this.hasFolder(t))) {
         try {
-          if (await this.git.isDirty(t.worktreePath)) keep = "Its copy has uncommitted changes, so it was kept.";
-          else await this.git.removeWorktree(this.repoRoot, t.worktreePath);
+          if (await this.git.isDirty(t.worktreePath)) events.push(kept("Its copy has uncommitted changes, so it was kept."));
+          else {
+            await this.git.removeWorktree(this.repoRoot, t.worktreePath);
+            events.push(removed, ...(await leftover(t.worktreePath)));
+          }
         } catch (err) {
-          keep = `git would not remove its copy, so it was kept: ${gitMessage(err)}`;
+          events.push(kept(`git would not remove its copy, so it was kept: ${gitMessage(err)}`));
         }
-        events.push(
-          keep
-            ? { type: "worktree-kept", payload: { reason: keep } }
-            : { type: "worktree-removed", payload: { branchDeleted: false, discarded: false } },
-        );
       } else if (t.worktreePath) {
         await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
-        events.push({ type: "worktree-removed", payload: { branchDeleted: false, discarded: false } });
+        events.push(removed, ...(await leftover(t.worktreePath)));
       }
       return this.commit(id, events);
     });
@@ -376,19 +400,11 @@ export class ThreadService {
       // It works without a copy, or gets a new one when it goes on.
       const without = !hasCopy(t) || (!t.branch && !t.merged && !t.discarded);
       if (!without && (t.discarded || !t.branch)) throw new ThreadError("This task was discarded; its branch is gone.");
-      if (!without && t.branch && (!t.worktreePath || !(await exists(t.worktreePath)))) {
+      if (!without && t.branch && !(await this.hasFolder(t))) {
         if (!(await this.git.branchExists(this.repoRoot, t.branch))) {
           throw new ThreadError(`Branch ${t.branch} no longer exists, so the worktree cannot be recreated.`);
         }
-        const setup = await this.setupDue();
-        const dir = path.join(this.worktreeRoot, id);
-        await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
-        try {
-          await this.git.addWorktreeForBranch(this.repoRoot, dir, t.branch);
-        } catch (err) {
-          throw new ThreadError(`Could not recreate the worktree: ${gitMessage(err)}`);
-        }
-        events.push({ type: "worktree-restored", payload: { worktreePath: dir, setup } });
+        events.push(await this.remakeCopy(id, t.branch));
       }
       events.push({ type: "status-changed", payload: { status: "idle" } });
       return this.commit(id, events);
@@ -409,9 +425,7 @@ export class ThreadService {
       if (t.discarded) return t;
       if (hasTurnInProgress(t)) throw new ThreadError("Stop the task before discarding it.");
       if (!t.worktreePath && !t.branch) throw new ThreadError("There is nothing left to discard: this task's copy and branch are gone already.");
-      if (t.worktreePath && (await exists(t.worktreePath))) {
-        await this.git.removeWorktree(this.repoRoot, t.worktreePath, true);
-      }
+      if (t.worktreePath && (await this.hasFolder(t))) await this.git.removeWorktree(this.repoRoot, t.worktreePath, true);
       await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
 
       let branchError: unknown = null;
@@ -422,6 +436,7 @@ export class ThreadService {
       }
       const events: NewEvent[] = [
         { type: "worktree-removed", payload: { branchDeleted: branchError === null, discarded: true } },
+        ...(await leftover(t.worktreePath)),
       ];
       if (t.status !== "archived") events.unshift({ type: "status-changed", payload: { status: "archived" } });
       const discarded = await this.commit(id, events);
@@ -460,22 +475,14 @@ export class ThreadService {
   private ensureWorktree(id: string): Promise<{ thread: Thread; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
       const t = this.get(id);
-      if (t.worktreePath && (await exists(t.worktreePath))) return { thread: t, events: [] };
+      if (await this.hasFolder(t)) return { thread: t, events: [] };
       if (!t.branch && !t.merged && !t.discarded) {
         return this.commitAll(id, [{ type: "worktree-created", payload: await this.newCopy(id, await this.baseForCopy()) }]);
       }
       if (!t.branch || !(await this.git.branchExists(this.repoRoot, t.branch))) {
         throw new ThreadError("This task's branch is gone, so it has nothing to work on. Start a new task to keep going.");
       }
-      const setup = await this.setupDue();
-      const dir = path.join(this.worktreeRoot, id);
-      await this.git.pruneWorktrees(this.repoRoot).catch(() => undefined);
-      try {
-        await this.git.addWorktreeForBranch(this.repoRoot, dir, t.branch);
-      } catch (err) {
-        throw new ThreadError(`Could not recreate the worktree: ${gitMessage(err)}`);
-      }
-      return this.commitAll(id, [{ type: "worktree-restored", payload: { worktreePath: dir, setup } }]);
+      return this.commitAll(id, [await this.remakeCopy(id, t.branch)]);
     });
   }
 
@@ -526,6 +533,8 @@ export class ThreadService {
       if (t.status !== "idle" || t.queued || t.merged) throw new ThreadError("Wait for the task to finish, or stop it, before fixing its conflicts.");
       if (setupWaits(t)) throw new ThreadError("Its copy is not set up yet. Choose how to go on first.");
       if (!dir || !branch || (await this.git.branchName(dir)) !== branch) throw new ThreadError("Check out the task's branch in its copy first.");
+      const stuck = await this.git.cannotCommit(dir);
+      if (stuck) throw new ThreadError(stuck);
       const dirty = await this.git.isDirty(dir);
       // Asked before, and not all of it was done.
       const left = await this.git.unresolved(dir, base, dirty ? await this.git.snapshotCommit(dir) : branch, await this.lastTurn(id));
@@ -587,7 +596,8 @@ export class ThreadService {
         .split("\n")
         .filter(Boolean).length;
       if ((await this.git.branchName(into)) !== t.baseBranch) return fail("The destination branch changed. Review the merge again.");
-      const args = ["merge", "--no-overwrite-ignore", ...(opts.strategy === "squash" ? ["--squash"] : ["--no-ff", "-m", opts.message]), branch];
+      // `--ff` in case the user's own settings say otherwise, which git refuses together with `--squash`.
+      const args = ["merge", "--no-overwrite-ignore", ...(opts.strategy === "squash" ? ["--squash", "--ff"] : ["--no-ff", "-m", opts.message]), branch];
       const merged = await this.git.exec(into, args);
       if (merged.code !== 0) {
         const conflicts = (await this.git.status(into, false).catch(() => []))
@@ -619,7 +629,7 @@ export class ThreadService {
           await this.git.removeWorktree(this.repoRoot, t.worktreePath);
           worktreeRemoved = true;
         } catch (err) {
-          events.push({ type: "worktree-kept", payload: { reason: `Copy kept. ${gitMessage(err)}` } });
+          events.push(kept(`Copy kept. ${gitMessage(err)}`));
         }
         if (worktreeRemoved && opts.deleteBranch) {
           // Squash merges leave the branch "unmerged" as far as git knows, but its tip is in the commit just made.
@@ -629,7 +639,7 @@ export class ThreadService {
             .catch(() => false);
         }
         if (worktreeRemoved) {
-          events.push({ type: "worktree-removed", payload: { branchDeleted, discarded: false, reason: "merged" } });
+          events.push({ type: "worktree-removed", payload: { branchDeleted, discarded: false, reason: "merged" } }, ...(await leftover(t.worktreePath)));
         }
       }
       if (opts.archive) events.push({ type: "status-changed", payload: { status: "archived" } });
@@ -654,7 +664,7 @@ export class ThreadService {
       const t = this.get(id);
       if (hasTurnInProgress(t)) throw new ThreadError(`${t.name} is working, so its copy stays.`);
       if (!t.worktreePath) return { thread: t, events: [] };
-      if (await exists(t.worktreePath)) {
+      if (await this.hasFolder(t)) {
         const changes = await this.git.status(t.worktreePath, true);
         if (changes.length) throw new ThreadError(`${t.name} has ${count(changes.length, "uncommitted file")}, so its copy stays.`);
         try {
@@ -679,6 +689,7 @@ export class ThreadService {
       }
       return this.commitAll(id, [
         { type: "worktree-removed", payload: { branchDeleted, discarded: false, reason } },
+        ...(await leftover(t.worktreePath)),
       ]);
     });
   }
@@ -709,7 +720,6 @@ export class ThreadService {
     return { thread, events: [...before, ...after] };
   }
 
-
   /** Runs one change to a thread at a time, so its log and snapshot never interleave. */
   private serial<T>(id: string, task: () => Promise<T>): Promise<T> {
     return this.lock.run(id, task);
@@ -728,8 +738,15 @@ export class ThreadService {
   }
 }
 
+const kept = (reason: string): NewEvent => ({ type: "worktree-kept", payload: { reason } });
+
+/** Names what is still on disk of a copy that git has let go of. It is not deleted here: it may not be only ours any more. */
+async function leftover(dir: string | null): Promise<NewEvent[]> {
+  return dir !== null && (await exists(dir)) ? [kept(`Some files could not be deleted, as another program may have them open. You can delete this folder: ${dir}`)] : [];
+}
+
 /** git's own explanation of a failure, which is what the user needs to see. */
 function gitMessage(err: unknown): string {
   if (err instanceof GitError) return err.stderr.trim();
-  return err instanceof Error ? err.message : String(err);
+  return messageOf(err);
 }

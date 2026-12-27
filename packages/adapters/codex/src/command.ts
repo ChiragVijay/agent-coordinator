@@ -81,10 +81,9 @@ export function commandSpec(file: string, args: readonly string[], host: Pick<Pl
   return { file: comspec, args: ["/d", "/s", "/c", `"${[`"${file}"`, ...args].join(" ")}"`], verbatim: true };
 }
 
-export function spawnCommand(spec: CommandSpec, cwd: string, env: NodeJS.ProcessEnv = process.env): ChildProcess {
+export function spawnCommand(spec: CommandSpec, cwd: string): ChildProcess {
   return spawn(spec.file, spec.args, {
     cwd,
-    env,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     windowsVerbatimArguments: spec.verbatim,
@@ -97,12 +96,12 @@ export interface RunResult {
 }
 
 /** Runs a short command and collects stdout and stderr together. */
-export function runCommand(spec: CommandSpec, timeoutMs: number, cwd?: string): Promise<RunResult> {
+export function runCommand(spec: CommandSpec, timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     execFile(
       spec.file,
       spec.args,
-      { timeout: timeoutMs, windowsHide: true, windowsVerbatimArguments: spec.verbatim, maxBuffer: 1024 * 1024, ...(cwd ? { cwd } : {}) },
+      { timeout: timeoutMs, windowsHide: true, windowsVerbatimArguments: spec.verbatim, maxBuffer: 1024 * 1024 },
       (err, stdout, stderr) => {
         const output = `${stdout}\n${stderr}`.trim();
         if (!err) return resolve({ code: 0, output });

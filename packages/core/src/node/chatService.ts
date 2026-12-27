@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import { type ChatEvent, type ChatState, type MemoryChange, startsTurn, type Suggestion } from "../chat";
 import type { DiffStats } from "../diff";
+import { messageOf } from "../ids";
+import type { Settings } from "../protocol";
 import type { AgentEvent, Editor } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
 import { ChatLog, type NewChatEvent } from "./chatLog";
@@ -34,12 +36,7 @@ export interface ChatHooks {
   log(line: string): void;
 }
 
-export interface ChatSettings {
-  /** The coordinator's tasks start at once; otherwise each waits for the user's click. */
-  startTasks: boolean;
-  /** Its changes to the memory are made at once; otherwise each waits for the user's OK. */
-  autoMemory: boolean;
-}
+export type ChatSettings = Pick<Settings, "startTasks" | "autoMemory">;
 
 /** A thread that the coordinator had put to work, and how that ended. */
 export type Finished = Extract<ChatEvent, { type: "threads-finished" }>["payload"]["threads"][number];
@@ -64,6 +61,8 @@ interface Turn {
 /** After this many follow-ups in a row the coordinator checks with the user before it starts more. */
 export const MAX_FOLLOW_UPS = 3;
 
+/** The most dismissed cards the coordinator is reminded of, latest first out of a long conversation. */
+const DISMISSED_TOLD = 20;
 /** The chat's lease, kept in a folder of its own (`live/chat/`), where no thread's lease can be. */
 const LEASE = "turn";
 /** A turn that was asked to stop and has not by then is ended by closing the agent. */
@@ -195,9 +194,11 @@ export class ChatService {
     }
     try {
       const { session, isNew } = await this.agent(turn);
-      const message = [await this.context(before, turn), isNew && earlierChat(before), await words()].filter(Boolean).join("\n\n");
+      const message = [await this.context(before, turn, isNew), isNew && earlierChat(before), await words()].filter(Boolean).join("\n\n");
       if (turn.stopping) return await this.end(turn, "interrupted", null);
+      const told = this.unused.length;
       await session.send(message);
+      this.unused.splice(0, told);
       // Stop was pressed when there was no turn to stop yet.
       if (turn.stopping) await session.interrupt();
     } catch (err) {
@@ -537,22 +538,22 @@ export class ChatService {
     this.hooks.activity(text);
   }
 
-  /** What the coordinator is shown of the project with each turn. `before` is the conversation up to it. */
-  private async context(before: readonly ChatEvent[], turn: Turn): Promise<string> {
+  /** What the coordinator is shown of the project with each turn. `before` is the conversation up to it, which a new session has no record of. */
+  private async context(before: readonly ChatEvent[], turn: Turn, isNew: boolean): Promise<string> {
     const { threads, memory } = this.ws;
     const briefs = threads && threads.list().map((thread) => ({ thread, changes: this.hooks.changesOf(thread.id) }));
-    const since = before.slice(before.findLastIndex(startsTurn) + 1);
+    // Since the last turn that was answered: one that ended before the agent got to it told it nothing.
+    const answered = before.findLastIndex((e) => e.type === "agent-message" || (e.type === "turn-complete" && e.payload.status === "completed"));
+    const since = before.slice(before.slice(0, answered + 1).findLastIndex(startsTurn) + 1);
     const undone = since.flatMap((e) => (e.type === "memory-undone" ? [e.payload.changeId] : []));
     const headings = before.flatMap((e) =>
       e.type === "agent-message" ? e.payload.memory.filter((c) => c.undo && undone.includes(c.undo.id)).map((c) => c.heading) : [],
     );
-    const gone = since.flatMap((e) => (e.type === "suggestion-done" && e.payload.outcome === "dismissed" ? [e.payload.suggestionId] : []));
+    const gone = (isNew ? before : since).flatMap((e) => (e.type === "suggestion-done" && e.payload.outcome === "dismissed" ? [e.payload.suggestionId] : []));
     const dismissed = before.flatMap((e) =>
       e.type === "agent-message" ? e.payload.suggestions.filter((s) => gone.includes(s.id)).map((s) => (s.type === "start-thread" ? s.name : `message to ${s.threadId}`)) : [],
     );
-    const unused = this.unused;
-    this.unused = [];
-    return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)], dismissed, unused });
+    return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)], dismissed: dismissed.slice(-DISMISSED_TOLD), unused: [...this.unused] });
   }
 
   /** The finished threads, with all of what each said last. */
@@ -566,8 +567,4 @@ export class ChatService {
     });
     return finishedTasks(await Promise.all(lines));
   }
-}
-
-function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

@@ -299,6 +299,26 @@ describe("the whole way through", () => {
     check();
   });
 
+  it("moves through the themes by row and by column", async () => {
+    // Three to a row, as in a sidebar of the usual width. This DOM has no layout of its own.
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return Math.floor([...(this.parentElement?.children ?? [])].indexOf(this) / 3) * 60;
+    });
+    await open("?view=settings");
+    await click("Theme: Auto");
+    await click("Dark");
+    await click("Theme: Dark");
+    const at = () => nameOf(document.activeElement!);
+    const seen = [at()];
+    for (const key of ["ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp", "ArrowLeft", "ArrowRight", "ArrowRight", "End", "ArrowRight", "ArrowLeft", "Home"]) {
+      await press(at(), key);
+      seen.push(at());
+    }
+    expect(seen).toEqual(["Dark", "Dracula", "Auto", "Dracula", "Dark", "Paper", "Dark", "Midnight", "Solarized", "Auto", "Solarized", "Auto"]);
+    expect(control("Dark").getAttribute("aria-checked")).toBe("true");
+    check();
+  });
+
   it("starts a task in one step, renames, archives and restores it", async () => {
     await open("?view=new-thread");
     await type("What should Codex do?", "Add a restart test");
@@ -490,6 +510,16 @@ describe("the whole way through", () => {
     expect(document.querySelector(".msg .clamped")).not.toBeNull();
     await click("Show all");
     expect(document.querySelector(".msg .clamped")).toBeNull();
+    check();
+  });
+
+  it("closes the box of a saved section also when its own text stayed the same", async () => {
+    await open("?view=memory");
+    await click("Edit Goals");
+    await type("Goals text", `${(control("Goals text") as HTMLTextAreaElement).value}\n## Later\n- More`);
+    await click("Save");
+    expect(control("Edit Goals")).not.toBeNull();
+    expect(() => control("Goals text")).toThrow();
     check();
   });
 

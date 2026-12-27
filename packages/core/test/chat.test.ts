@@ -1,22 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { nameFromTask, splitReply } from "../src/index";
+import { nameFromTask, replyParts } from "../src/index";
 
-describe("splitReply", () => {
+describe("replyParts", () => {
   const block = '```coordinator\n{"suggest":[]}\n```';
 
   it("takes the action block out of a finished reply", () => {
-    expect(splitReply(`Two threads are done.\n\n${block}`)).toEqual({ text: "Two threads are done.", actions: '{"suggest":[]}' });
-    expect(splitReply(`Before.\n${block}\nAfter.`)).toEqual({ text: "Before.\n\nAfter.", actions: '{"suggest":[]}' });
+    expect(replyParts(`Two threads are done.\n\n${block}`)).toMatchObject({ text: "Two threads are done.", blocks: ['{"suggest":[]}'] });
+    expect(replyParts(`Before.\n${block}\nAfter.`)).toMatchObject({ text: "Before.\n\nAfter.", blocks: ['{"suggest":[]}'] });
   });
 
   it("never shows any of the block while the reply streams", () => {
     const reply = `Here is the plan.\n\n${block}`;
-    for (let i = 1; i <= reply.length; i++) expect(splitReply(reply.slice(0, i)).text).not.toMatch(/`|suggest/);
+    for (let i = 1; i <= reply.length; i++) expect(replyParts(reply.slice(0, i)).text).not.toMatch(/`|suggest/);
   });
 
   it("leaves other code blocks alone", () => {
     const reply = "Run this:\n\n```sh\npnpm test\n```";
-    expect(splitReply(reply)).toEqual({ text: reply, actions: null });
+    expect(replyParts(reply)).toMatchObject({ text: reply, blocks: [] });
   });
 });
 

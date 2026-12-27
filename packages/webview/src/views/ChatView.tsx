@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ACTIONS_FENCE, type ChatEvent, type MemoryChange, splitReply, startsTurn, type Suggestion, type Thread } from "@agent-coordinator/core";
+import { ACTIONS_FENCE, type ChatEvent, type MemoryChange, replyParts, startsTurn, type Suggestion, type Thread } from "@agent-coordinator/core";
 import { Clamp, UserMessage } from "../components/Clamp";
 import { Composer, focusComposer } from "../components/Composer";
 import { ContextRing } from "../components/ContextRing";
@@ -64,7 +64,7 @@ export function ChatView() {
       </Follow>
       <footer className="foot">
         {notReady && <AgentNotice agent={notReady} />}
-        {!canStart && offersTask(events) && <CommitFirst />}
+        {!canStart && offersTask(events, done) && <CommitFirst />}
         <Composer
           box={CHAT_BOX}
           who="the coordinator"
@@ -178,8 +178,7 @@ function answers(events: readonly ChatEvent[]): Map<string, Done> {
 }
 
 /** There is a task to start among the suggestions that wait for an answer. */
-function offersTask(events: readonly ChatEvent[]): boolean {
-  const done = answers(events);
+function offersTask(events: readonly ChatEvent[], done: ReadonlyMap<string, Done>): boolean {
   return events.some((e) => e.type === "agent-message" && e.payload.suggestions.some((s) => s.type === "start-thread" && !done.has(s.id)));
 }
 
@@ -522,7 +521,7 @@ function Streaming({ running, elsewhere }: { running: boolean; elsewhere: boolea
   const activity = useStore((s) => s.chat.activity);
   const last = useStore((s) => s.chat.events.at(-1));
   const since = useStore((s) => s.chat.events.findLast(startsTurn)?.ts ?? null);
-  const replies = Object.entries(text).map(([id, raw]) => ({ id, raw, shown: splitReply(raw).text }));
+  const replies = Object.entries(text).map(([id, raw]) => ({ id, raw, shown: replyParts(raw).text }));
   // Once the action block starts, the text stands still while the rest is written.
   const suggesting = replies.some((r) => r.raw.includes(ACTIONS_FENCE));
   const doing = activity ?? (suggesting ? "Writing suggestions" : null);

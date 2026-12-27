@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { AgentStatus, ModelCatalog } from "@agent-coordinator/core";
+import { type AgentStatus, messageOf, type ModelCatalog } from "@agent-coordinator/core";
 import {
   type CommandSpec,
   commandSpec,
@@ -66,7 +66,7 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
     if (v.code !== 0) throw new Error(firstLine(v.output) || `exit ${v.code}`);
     status.version = v.output.match(/\d+\.\d+\.\d+[\w.+-]*/)?.[0] ?? (firstLine(v.output) || null);
   } catch (err) {
-    return { ...status, state: "error", message: `Codex didn't start: ${err instanceof Error ? err.message : String(err)}` };
+    return { ...status, state: "error", message: `Codex didn't start: ${messageOf(err)}` };
   }
   try {
     const login = await run(commandSpec(file, ["login", "status"], host), 15_000);
@@ -81,7 +81,7 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
     if (login.code !== 0) throw new Error(lastLine(login.output) || `exit ${login.code}`);
     status.account = /chatgpt/i.test(login.output) ? "ChatGPT" : /api key/i.test(login.output) ? "API key" : null;
   } catch (err) {
-    return { ...status, state: "error", message: `Couldn't check the Codex sign-in: ${err instanceof Error ? err.message : String(err)}` };
+    return { ...status, state: "error", message: `Couldn't check the Codex sign-in: ${messageOf(err)}` };
   }
   return status;
 }

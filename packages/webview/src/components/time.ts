@@ -15,8 +15,7 @@ export function clock(iso: string, now = new Date()): string {
 }
 
 /** Compact relative time: now, 2m, 18m, 2h, 1d, then a date after a month. */
-export function ago(iso: string | null, now = Date.now()): string {
-  if (!iso) return "";
+export function ago(iso: string, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
   if (s < 45) return "now";
   const m = Math.round(s / 60);
@@ -28,7 +27,7 @@ export function ago(iso: string | null, now = Date.now()): string {
 }
 
 /** The same as part of a sentence, where "18m" alone could be how long something took: "Done 18m ago". */
-export function agoInWords(iso: string | null, now = Date.now()): string {
+export function agoInWords(iso: string, now = Date.now()): string {
   const text = ago(iso, now);
   if (text === "now") return "just now";
   return /^\d+[mhd]$/.test(text) ? `${text} ago` : text;

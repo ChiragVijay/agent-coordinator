@@ -6,7 +6,7 @@ import { exists } from "../src/node/fsutil";
 import { Git } from "../src/node/git";
 import { mergePreflight, threadDiff } from "../src/node/review";
 import { openWorkspace } from "../src/node/workspace";
-import { git, tempDir, tempRepo } from "./helpers";
+import { branches, git, tempDir, tempRepo } from "./helpers";
 
 async function setup() {
   const repo = tempRepo();
@@ -18,7 +18,6 @@ async function setup() {
 }
 
 const opts = { strategy: "squash" as const, message: "Add the parser", removeWorktree: true, deleteBranch: true, archive: true };
-const branches = (repo: string) => git(repo, "branch", "--format=%(refname:short)").trim().split("\n");
 
 describe("threadDiff", () => {
   it("shows committed, uncommitted and new files against the fork point", async () => {

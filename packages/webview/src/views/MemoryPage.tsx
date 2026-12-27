@@ -101,10 +101,11 @@ function Section({ section: s, duplicated, fresh }: { section: MemorySectionView
     if (draft.trim() === s.body.trim()) clearBox(box);
     else submit(box, draft, { type: "saveSection", heading: s.heading, body: draft });
   };
-  // The text stays in the box until the section has changed, so a refused save loses nothing.
+  // The text stays in the box until the section was written, so a refused save loses nothing. Its own
+  // text can stay the same: a "## " line in what was typed starts a section of its own.
   useEffect(() => {
     if (useStore.getState().sending[box] !== undefined) clearBox(box);
-  }, [s.body, box, clearBox]);
+  }, [s.body, s.updatedAt, box, clearBox]);
   useEffect(() => {
     if (fresh && !s.body && useStore.getState().drafts[box] === undefined) setDraft(box, "");
   }, []);

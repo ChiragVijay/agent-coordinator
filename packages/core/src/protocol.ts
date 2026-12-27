@@ -45,16 +45,15 @@ export const WorktreeUsage = z.object({
   /** Total size, or null until the first background measurement finishes. */
   bytes: z.number().nonnegative().nullable(),
   perThread: z.record(z.string(), z.number().nonnegative()),
-  measuredAt: z.string().nullable(),
 });
 export type WorktreeUsage = z.infer<typeof WorktreeUsage>;
 
-/** What the Settings page can change, besides where the memory and the worktrees are kept. */
 /** The sidebar's colours. "auto" takes them from VS Code's own theme. */
 export const THEMES = ["auto", "light", "paper", "dark", "midnight", "nord", "dracula", "catppuccin", "solarized"] as const;
 export const Theme = z.enum(THEMES);
 export type Theme = z.infer<typeof Theme>;
 
+/** What the Settings page can change, besides where the memory and the worktrees are kept. */
 export const Settings = z.object({
   theme: Theme,
   coordinatorModel: ModelChoice,
@@ -79,7 +78,7 @@ export const DEFAULT_SETTINGS: Settings = {
   removeAfterMerge: true,
 };
 
-/** A worktree that "Clean up now" can remove, or one it keeps and why. */
+/** A worktree that "Clean up" can remove, or one it keeps and why. */
 export const CleanupCandidate = z.object({
   threadId: z.string(),
   name: z.string(),
@@ -175,7 +174,7 @@ export const HostMessage = z.discriminatedUnion("type", [
   /** The coordinator chat's whole log, in answer to `loadChat`. */
   z.object({ type: z.literal("chat"), events: z.array(ChatEvent) }),
   z.object({ type: z.literal("appendChat"), events: z.array(ChatEvent) }),
-  /** The coordinator's reply as it streams, action block included (see `splitReply`). */
+  /** The coordinator's reply as it streams, action block included (see `replyParts`). */
   z.object({ type: z.literal("chatDelta"), itemId: z.string(), text: z.string() }),
   z.object({ type: z.literal("chatActivity"), text: z.string().nullable() }),
 ]);
