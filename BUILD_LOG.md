@@ -120,3 +120,4 @@ One dated line per decision or surprise.
   - One card at a time: a missing Codex or a missing first commit comes first.
   - A task started while the choice is still being saved waits for that, so it gets the setup.
   - A `.env` that is a link to outside the project is not suggested any more, since saving it is refused.
+- 2026-12-27: The runner tests could go on when another task than the one they waited for changed, and now and then failed in CI for it. They wait for their own now.
