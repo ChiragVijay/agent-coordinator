@@ -493,6 +493,16 @@ describe("the whole way through", () => {
     check();
   });
 
+  it("closes the box of a saved section also when its own text stayed the same", async () => {
+    await open("?view=memory");
+    await click("Edit Goals");
+    await type("Goals text", `${(control("Goals text") as HTMLTextAreaElement).value}\n## Later\n- More`);
+    await click("Save");
+    expect(control("Edit Goals")).not.toBeNull();
+    expect(() => control("Goals text")).toThrow();
+    check();
+  });
+
   it("edits memory, answers a suggested change and cleans up", async () => {
     await open("?view=memory");
     await click("Edit Goals");

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { copyFile, lstat, readdir, readFile, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { exists, isAmongFolders } from "./fsutil";
 
 /** Folders and files that tools make and can make again, by name. Losing one loses no work. */
 const REBUILDABLE = new Set(
@@ -16,6 +17,8 @@ const REBUILDABLE = new Set(
 const UNRESOLVED = "Agent Coordinator: conflicts to resolve";
 /** Finds the first and last marker of a conflict. The one in the middle can also underline a heading. */
 const MARKERS = "^(<<<<<<<|>>>>>>>) ";
+/** Windows cannot delete a file for as long as a program has it open, which is often a moment. */
+const REMOVE = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 } as const;
 const names = (out: string): string[] => out.split("\0").filter(Boolean);
 
 /**
@@ -64,7 +67,7 @@ export class GitError extends Error {
 }
 
 /**
- * Thin wrapper over the git CLI. Arguments are passed as an array with no shell, so names
+ * What the extension does with the git CLI. Arguments are passed as an array with no shell, so names
  * from the UI can never be interpreted as shell syntax.
  */
 export class Git {
@@ -168,6 +171,11 @@ export class Git {
    * by branch name. A detached checkout has no branch and is left out.
    */
   async checkouts(cwd: string): Promise<Map<string, string>> {
+    return new Map((await this.worktrees(cwd)).flatMap((w) => (w.branch ? [[w.branch, w.dir] as const] : [])));
+  }
+
+  /** The main checkout and every linked worktree, with the branch each has checked out. */
+  private async worktrees(cwd: string): Promise<{ dir: string; branch: string | null }[]> {
     // `-z` (git 2.36+) keeps unusual folder names intact; older git separates fields by line.
     // Once `-z` has failed where the plain form works, this git is too old for it: skip the try.
     let out = this.worktreeListZ ? await this.run(cwd, ["worktree", "list", "--porcelain", "-z"]).catch(() => null) : null;
@@ -176,30 +184,53 @@ export class Git {
       out = await this.run(cwd, ["worktree", "list", "--porcelain"]);
       this.worktreeListZ = false;
     }
-    const found = new Map<string, string>();
-    let dir: string | null = null;
+    const found: { dir: string; branch: string | null }[] = [];
     for (const field of out.split(sep)) {
-      if (field.startsWith("worktree ")) dir = path.normalize(field.slice("worktree ".length));
-      else if (field.startsWith("branch refs/heads/") && dir) found.set(field.slice("branch refs/heads/".length), dir);
-      else if (field === "") dir = null;
+      if (field.startsWith("worktree ")) found.push({ dir: path.normalize(field.slice("worktree ".length)), branch: null });
+      else if (field.startsWith("branch refs/heads/")) (found.at(-1) as { branch: string | null }).branch = field.slice("branch refs/heads/".length);
     }
     return found;
   }
 
-  /** Creates `branch` from `base` and checks it out in a new worktree at `dir`. */
+  /** Whether `dir` is there and git has it as a worktree. A folder that git only half deleted is not one any more. */
+  async hasWorktree(cwd: string, dir: string): Promise<boolean> {
+    return (await exists(dir)) && (await isAmongFolders(dir, (await this.worktrees(cwd)).map((w) => w.dir)));
+  }
+
+  /** Creates `branch` from `base` and checks it out in a new worktree at `dir`. Leaves neither behind when it fails. */
   async addWorktree(cwd: string, dir: string, branch: string, base: string): Promise<void> {
-    await this.run(cwd, ["worktree", "add", "-b", branch, dir, base]);
+    const had = await this.branchExists(cwd, branch);
+    try {
+      await this.makeWorktree(cwd, dir, ["-b", branch, dir, base]);
+    } catch (err) {
+      if (!had) await this.exec(cwd, ["branch", "-D", branch]).catch(() => undefined);
+      throw err;
+    }
   }
 
   /** Checks out an existing branch in a new worktree (used to restore an archived thread). */
   async addWorktreeForBranch(cwd: string, dir: string, branch: string): Promise<void> {
-    await this.run(cwd, ["worktree", "add", dir, branch]);
+    await this.makeWorktree(cwd, dir, [dir, branch]);
+  }
+
+  /** A hook or a filter can fail when git has made the worktree already. What it left would be in the way of the next try. */
+  private async makeWorktree(cwd: string, dir: string, args: readonly string[]): Promise<void> {
+    const had = await exists(dir);
+    try {
+      await this.run(cwd, ["worktree", "add", ...args]);
+    } catch (err) {
+      if (!had) {
+        await this.exec(cwd, ["worktree", "remove", "--force", "--force", dir]).catch(() => undefined);
+        await rm(dir, REMOVE).catch(() => undefined);
+      }
+      throw err;
+    }
   }
 
   /** What git ignores in a folder. One where it tracks nothing comes as a whole, with a slash at the end. */
   async ignoredEntries(dir: string): Promise<string[]> {
     const out = await this.run(dir, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"]);
-    return out.split("\0").filter(Boolean);
+    return names(out);
   }
 
   /**
@@ -230,13 +261,13 @@ export class Git {
    * the worktree's part of the `.git` folder: agents cannot write there, and it goes with the worktree.
    */
   async noteCopy(dir: string, file: string, data: Buffer): Promise<void> {
-    const copies = { ...(await this.copies(dir)), [file]: hash(data) };
-    await writeFile(await this.copiesFile(dir), JSON.stringify(copies));
+    const list = await this.copiesFile(dir);
+    await writeFile(list, JSON.stringify({ ...(await this.copies(dir, list)), [file]: hash(data) }));
   }
 
-  private async copies(dir: string): Promise<Copies> {
+  private async copies(dir: string, list?: string): Promise<Copies> {
     try {
-      return JSON.parse(await readFile(await this.copiesFile(dir), "utf8")) as Copies;
+      return JSON.parse(await readFile(list ?? (await this.copiesFile(dir)), "utf8")) as Copies;
     } catch {
       return {};
     }
@@ -246,12 +277,21 @@ export class Git {
     return path.resolve(dir, (await this.run(dir, ["rev-parse", "--git-path", COPIES])).trim());
   }
 
-  /** Without `force`, keeps a worktree that has work in ignored files, which git would remove without a word. */
+  /**
+   * Without `force`, keeps a worktree that has work in ignored files, which git would remove without a word.
+   * Some of its folder can be left when a program has a file open: git has let go of the worktree by then.
+   */
   async removeWorktree(cwd: string, dir: string, force = false): Promise<void> {
     const work = force ? null : await this.ignoredWork(dir);
     if (work) throw new Error(`It has ignored files that may be yours: ${work}. Move them out, or use Discard to delete them.`);
-    await this.run(cwd, ["worktree", "remove", ...(force ? ["--force", "--force"] : []), dir]);
-    await removeLinks(dir);
+    try {
+      await this.run(cwd, ["worktree", "remove", ...(force ? ["--force", "--force"] : []), dir]);
+      await removeLinks(dir);
+    } catch (err) {
+      // It stops at the first file it cannot delete, and by then it does not know the worktree any more.
+      if (await this.hasWorktree(cwd, dir)) throw err;
+      await rm(dir, REMOVE).catch(() => undefined);
+    }
   }
 
   async pruneWorktrees(cwd: string): Promise<void> {
@@ -293,6 +333,9 @@ export class Git {
       "--no-color",
       "--no-ext-diff",
       "--find-renames",
+      // The user's own settings can name these otherwise.
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
       base,
       ...(to ? [to] : []),
       "--",
@@ -302,7 +345,22 @@ export class Git {
   /** Files in the worktree that git does not track and does not ignore. */
   async untrackedFiles(cwd: string): Promise<string[]> {
     const out = await this.run(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]);
-    return out.split("\0").filter(Boolean);
+    return names(out);
+  }
+
+  /**
+   * What stands in the way of committing all of a worktree, or null: an unfinished merge, whose conflicts
+   * would be committed with their markers, or a repository in a folder of its own, of which git takes no files.
+   */
+  async cannotCommit(dir: string): Promise<string | null> {
+    const merging = (await this.exec(dir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).code === 0;
+    if (merging || (await this.run(dir, ["ls-files", "--unmerged"]))) {
+      return 'The task\'s copy has a merge that is not finished. Open a terminal there, and commit it or run "git merge --abort".';
+    }
+    const nested = (await this.untrackedFiles(dir)).filter((f) => f.endsWith("/"));
+    return nested.length
+      ? `The task's copy has a git repository of its own in ${nested.slice(0, 3).join(", ")}, and its files would not be merged. Delete the .git folder in there, then try again.`
+      : null;
   }
 
   /** `git status --porcelain` lines; tracked files only unless `untracked` is set. */
@@ -347,7 +405,7 @@ export class Git {
         return [];
       }
       await this.run(cwd, ["add", "-A"]);
-      const marked = names(await this.run(cwd, ["diff", "--cached", "--name-only", "-z", "-G", MARKERS]));
+      const marked = names(await this.run(cwd, ["diff", "--cached", "--name-only", "-z", "--text", "-G", MARKERS]));
       const files = [...new Set([...open, ...marked])];
       // No hooks: they are for finished work, and run when this commit is replaced.
       await this.run(cwd, ["commit", "-q", "--no-verify", "-m", UNRESOLVED, "-m", [`at ${Date.now()}`, ...files.map((f) => `\t${f}`)].join("\n")]);
@@ -371,13 +429,24 @@ export class Git {
       const files = lines.filter((l) => l.startsWith("\t")).map((l) => l.slice(1));
       if (!files.length) continue;
       const only = ["--", ...files.map((f) => `:(literal)${f}`)];
-      for (const f of names(await this.run(cwd, ["diff", "--name-only", "-z", "--no-renames", "-G", MARKERS, `${base}...${rev}`, ...only]))) left.add(f);
+      const [now, ours, theirs] = await Promise.all([rev, `${lines[0]}^1`, `${lines[0]}^2`].map((r) => this.markers(cwd, r, only)));
+      // A file can be about conflicts, and have had markers on either side before.
+      for (const [f, n] of now!) if (n > Math.max(ours!.get(f) ?? 0, theirs!.get(f) ?? 0)) left.add(f);
       const at = Number(lines.find((l) => /^at \d+$/.test(l))?.slice(3) ?? 0);
       if (lastTurn > at) continue;
       const touched = names(await this.run(cwd, ["diff", "--name-only", "-z", "--no-renames", lines[0] as string, rev, ...only]));
       for (const f of files) if (!touched.includes(f)) left.add(f);
     }
     return [...left];
+  }
+
+  /** How many conflict markers each file has at `rev`, also those that git is told to treat as binary, such as lock files. */
+  private async markers(cwd: string, rev: string, only: readonly string[]): Promise<Map<string, number>> {
+    const args = ["grep", "--no-color", "--text", "--count", "-z", "-E", "-e", MARKERS, rev, ...only];
+    const r = await this.exec(cwd, args);
+    if (r.code !== 0 && r.code !== 1) throw new GitError(args, r.stderr, r.code);
+    const found = r.stdout.matchAll(/([^\0]+)\0(\d+)\n/g);
+    return new Map([...found].map(([, file, n]) => [(file as string).slice(rev.length + 1), Number(n)]));
   }
 
   /** Commits everything, in place of a commit by `mergeIn` when that is the last one: nobody needs the markers in the history. */
@@ -423,7 +492,7 @@ export class Git {
   /** The files `rev` adds since it forked from `base` (renames count as added at their new path). */
   async addedFiles(cwd: string, base: string, rev: string): Promise<string[]> {
     const out = await this.run(cwd, ["-c", "core.quotepath=off", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", `${base}...${rev}`]);
-    return out.split("\0").filter(Boolean);
+    return names(out);
   }
 
   /**
@@ -453,7 +522,7 @@ export class Git {
     for (let i = 0; i < all.length; i += 200) {
       const chunk = all.slice(i, i + 200);
       const out = await this.run(cwd, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", ...chunk]);
-      found.push(...out.split("\0").filter(Boolean));
+      found.push(...names(out));
     }
     return found;
   }

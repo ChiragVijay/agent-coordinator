@@ -449,7 +449,8 @@ export function installDevHost(search = location.search): void {
         return post({ type: "cleanup", candidates: candidates() });
       case "saveSection": {
         const s = section(msg.heading);
-        if (s) Object.assign(s, { body: msg.body.trim(), updatedBy: "user", updatedAt: min(0) });
+        // A heading in the text starts a section of its own, as in the file; it is not shown here.
+        if (s) Object.assign(s, { body: (msg.body.split(/^## /m)[0] ?? "").trim(), updatedBy: "user", updatedAt: min(0) });
         return push();
       }
       case "addSection":

@@ -35,7 +35,10 @@ async function readText(file: string): Promise<string | null> {
   const handle = await open(file, "r").catch(() => null);
   if (!handle) return null;
   try {
-    const { size } = await handle.stat();
+    const stat = await handle.stat();
+    const { size } = stat;
+    // git lists a repository inside the worktree as one entry, its folder.
+    if (!stat.isFile()) return null;
     if (!size) return "";
     if (size > MAX_UNTRACKED_BYTES) return null;
     const buf = Buffer.alloc(size);
@@ -86,6 +89,9 @@ export async function mergePreflight(
     const ok = (await git.branchName(thread.worktreePath)) === thread.branch;
     checks.push({ label: "The task's branch is checked out", ok, detail: ok ? null : `Check out ${thread.branch} in the task's copy before merging.` });
   }
+
+  const stuck = live && thread.worktreePath ? await git.cannotCommit(thread.worktreePath) : null;
+  if (stuck) checks.push({ label: "The task's copy can be committed", ok: false, detail: stuck });
 
   const branchOk = thread.branch !== null && (await git.branchExists(repoRoot, thread.branch));
   checks.push({

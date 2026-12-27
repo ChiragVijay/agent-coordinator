@@ -38,8 +38,8 @@ export async function open(search: string): Promise<void> {
 /** Opens the page again while the host goes on, as when the sidebar is hidden and shown. */
 export async function reopen(): Promise<void> {
   root?.unmount();
-  const { screen, drafts } = useStore.getState();
-  useStore.setState({ ...useStore.getInitialState(), screen, drafts }, true);
+  const { screen, drafts, unsure, sending } = useStore.getState();
+  useStore.setState({ ...useStore.getInitialState(), screen, drafts, unsure: { ...unsure, ...sending } }, true);
   await render();
 }
 

@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
-import { count, type DiffFile, diffStats, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
+import { count, type DiffFile, diffStats, hasTurnInProgress, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
 import { ErrorBar } from "../components/ErrorBar";
 import { FilePath } from "../components/FilePath";
 import { placeFocus } from "../components/focus";
@@ -39,8 +39,9 @@ export function ReviewView({ screen }: { screen: Extract<Screen, { at: "review" 
     // The merge its sheet asked for is over, and this page says how it went.
     if (failure) setSheet(false);
   }
-  // Read again whenever the thread's changes do, so the review is never of an older version.
-  const version = stats && `${stats.files} ${stats.added} ${stats.removed}`;
+  // Read again whenever the thread's changes do, so the review is never of an older version. A turn
+  // can also change the text and leave the counts as they were.
+  const version = `${stats ? `${stats.files} ${stats.added} ${stats.removed}` : ""} ${!!thread && hasTurnInProgress(thread)}`;
   useEffect(() => {
     send({ type: "loadDiff", id });
   }, [id, version]);

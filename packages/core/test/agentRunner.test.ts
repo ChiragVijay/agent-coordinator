@@ -229,3 +229,27 @@ describe("setting up before the agent starts", () => {
     await next.runner.dispose();
   });
 });
+
+describe("closing the project while a copy is being made", () => {
+  it.each([false, true])("starts no agent afterwards, and keeps the message (it waited: %s)", async (waited) => {
+    const { threads, runner, agents } = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    const prepare = threads.prepare.bind(threads);
+    let go = () => {};
+    const gate = new Promise<void>((r) => (go = r));
+    threads.prepare = async (id) => {
+      await gate;
+      return prepare(id);
+    };
+    const sending = waited ? runner.start(t.id) : runner.send(t.id, "more");
+    const outcome = sending.then(() => null, (err: Error) => err.message);
+    await vi.waitFor(() => expect(runner.isBusy(t.id)).toBe(true));
+    // A refresh meanwhile keeps this runner, so that no other one takes the task as well.
+    expect(runner.hasSessions()).toBe(true);
+    await runner.dispose();
+    go();
+    expect(await outcome).toEqual(waited ? null : expect.stringMatching(/closed before/));
+    expect(agents).toHaveLength(0);
+    expect(threads.get(t.id).queued?.text).toBe("go");
+  });
+});

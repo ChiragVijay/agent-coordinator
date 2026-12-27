@@ -209,6 +209,11 @@ export class AgentRunner {
       return false;
     }
     if (ready.events.length) this.hooks.changed(threadId, ready.events);
+    // The project closed meanwhile. A message that waited goes on waiting.
+    if (this.disposed) {
+      if (wasQueued) return false;
+      throw new ThreadError("The project was closed before your message was sent.");
+    }
     if (ready.thread.setup && setup !== "later") {
       // The message waits in the log meanwhile, so it is not lost when VS Code closes or the setup fails.
       if (!wasQueued) await this.store(threadId, [{ type: "queued", payload: { text, by, after: null } }]);
@@ -292,9 +297,9 @@ export class AgentRunner {
     }
   }
 
-  /** True while any thread has an agent process, or is being set up for one. */
+  /** True while any thread has an agent process, or a message on its way to one. */
   hasSessions(): boolean {
-    return this.live.size > 0 || this.settingUp.size > 0;
+    return this.live.size > 0 || this.busy.size > 0;
   }
 
   /** Passes the user's answer to the waiting agent and records it. */
@@ -336,7 +341,9 @@ export class AgentRunner {
     // A new copy is set up with the next message, and the agent starts after that.
     if (ready.thread.setup) return;
     try {
-      await this.session(ready.thread, ready.cwd);
+      const { sessionId } = await this.session(ready.thread, ready.cwd);
+      // It says that the agent is back, which the log only gets by itself when the session is another one.
+      if (sessionId === ready.thread.agentSessionId) await this.store(threadId, [{ type: "session-started", payload: { sessionId, resumed: true } }]);
     } catch (err) {
       await this.store(threadId, [{ type: "error", payload: { message: messageOf(err), detail: null } }]);
     }
