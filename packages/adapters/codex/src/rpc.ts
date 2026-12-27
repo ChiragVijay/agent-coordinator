@@ -6,14 +6,12 @@ export class RpcError extends Error {
   constructor(
     readonly code: number,
     message: string,
-    readonly method?: string,
   ) {
     super(message);
   }
 }
 
 interface Pending {
-  method: string;
   resolve(value: unknown): void;
   reject(err: Error): void;
   timer: ReturnType<typeof setTimeout> | null;
@@ -59,10 +57,10 @@ export class JsonRpcConnection {
         timeoutMs > 0
           ? setTimeout(() => {
               this.pending.delete(id);
-              reject(new RpcError(-32000, `${method} got no answer in ${Math.round(timeoutMs / 1000)} seconds`, method));
+              reject(new RpcError(-32000, `${method} got no answer in ${Math.round(timeoutMs / 1000)} seconds`));
             }, timeoutMs)
           : null;
-      this.pending.set(id, { method, resolve: resolve as (v: unknown) => void, reject, timer });
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       this.write({ method, id, params });
     });
   }
@@ -132,7 +130,6 @@ export class JsonRpcConnection {
         new RpcError(
           typeof e.code === "number" ? e.code : -32000,
           typeof e.message === "string" ? e.message : "unknown error",
-          p.method,
         ),
       );
     } else {

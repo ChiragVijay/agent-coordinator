@@ -682,15 +682,12 @@ summary {
   flex-shrink: 0;
   padding: 4px 0;
   border-bottom: 1px solid var(--line);
+  max-height: 40%;
+  overflow: hidden auto;
 }
 
 .needs-you .thread-row {
   padding-block: 4px;
-}
-
-.needs-you {
-  max-height: 40%;
-  overflow: hidden auto;
 }
 
 .needs-row {

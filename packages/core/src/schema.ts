@@ -224,7 +224,7 @@ export const ThreadEvent = z.discriminatedUnion("type", [
   z.object({
     ...base,
     type: z.literal("status-changed"),
-    payload: z.object({ status: ThreadStatus, reason: z.string().optional() }),
+    payload: z.object({ status: ThreadStatus }),
   }),
   z.object({
     ...base,

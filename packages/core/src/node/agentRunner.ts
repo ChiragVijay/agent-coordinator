@@ -1,4 +1,5 @@
 import { agentLabel } from "../agents";
+import { messageOf } from "../ids";
 import { layered, type ModelChoice, NO_CHOICE } from "../models";
 import { isWorking, setupWaits, waitsFor } from "../queue";
 import { hasTurnInProgress } from "../reduce";
@@ -475,7 +476,3 @@ export class AgentRunner {
 const ELSEWHERE = "This task is working in another VS Code window. Send your message there, or wait for it to finish.";
 const ELSEWHERE_ANSWER = "This task is working in another VS Code window. Answer it there.";
 const ELSEWHERE_STOP = "This task is working in another VS Code window. Stop it there.";
-
-function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}

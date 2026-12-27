@@ -11,7 +11,7 @@ export function PageHead({
   sub,
   children,
 }: {
-  /** Where the button goes: "Back to threads". */
+  /** Where the button goes: "Back to tasks". */
   back: string;
   onBack: () => void;
   mark?: Mark | undefined;

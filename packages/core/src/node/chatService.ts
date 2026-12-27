@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import { type ChatEvent, type ChatState, type MemoryChange, startsTurn, type Suggestion } from "../chat";
 import type { DiffStats } from "../diff";
+import { messageOf } from "../ids";
+import type { Settings } from "../protocol";
 import type { AgentEvent, Editor } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
 import { ChatLog, type NewChatEvent } from "./chatLog";
@@ -34,12 +36,7 @@ export interface ChatHooks {
   log(line: string): void;
 }
 
-export interface ChatSettings {
-  /** The coordinator's tasks start at once; otherwise each waits for the user's click. */
-  startTasks: boolean;
-  /** Its changes to the memory are made at once; otherwise each waits for the user's OK. */
-  autoMemory: boolean;
-}
+export type ChatSettings = Pick<Settings, "startTasks" | "autoMemory">;
 
 /** A thread that the coordinator had put to work, and how that ended. */
 export type Finished = Extract<ChatEvent, { type: "threads-finished" }>["payload"]["threads"][number];
@@ -570,8 +567,4 @@ export class ChatService {
     });
     return finishedTasks(await Promise.all(lines));
   }
-}
-
-function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

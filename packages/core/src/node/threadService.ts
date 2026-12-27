@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { count, slugify } from "../ids";
+import { count, messageOf, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
@@ -748,5 +748,5 @@ async function leftover(dir: string | null): Promise<NewEvent[]> {
 /** git's own explanation of a failure, which is what the user needs to see. */
 function gitMessage(err: unknown): string {
   if (err instanceof GitError) return err.stderr.trim();
-  return err instanceof Error ? err.message : String(err);
+  return messageOf(err);
 }

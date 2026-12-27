@@ -51,7 +51,7 @@ import {
   parseUnifiedDiff,
   replay,
   slugify,
-  splitReply,
+  replyParts,
   type Place,
   type Setup,
   type Suggestion,
@@ -240,7 +240,7 @@ export function installDevHost(search = location.search): void {
     const raw = `${ANSWER}\n\n\`\`\`coordinator\n${JSON.stringify({ do: [{ type: "start-task", name: suggestion.name, task: suggestion.task }], memory: [{ heading: "Open questions" }] }, null, 2)}\n\`\`\`\n`;
     if (!(await stream(raw, alive, (t) => reply(itemId, t)))) return;
     now.text = "";
-    say({ type: "agent-message", payload: { itemId, text: splitReply(raw).text, suggestions: [suggestion], memory: [remember("Open questions", "- Does anything else write to disk in two steps?")] } });
+    say({ type: "agent-message", payload: { itemId, text: replyParts(raw).text, suggestions: [suggestion], memory: [remember("Open questions", "- Does anything else write to disk in two steps?")] } });
     if (state.settings.startTasks && state.repo.ok && !state.repo.empty) await take(suggestion.id, true, "coordinator");
     say({ type: "usage", payload: { usage: USAGE } });
     end("completed");
@@ -605,7 +605,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
     agentsScannedAt: is("codex", "scanning") ? null : min(3),
     stats: Object.fromEntries(threads.flatMap((t) => (diffs.has(t.id) ? [[t.id, diffStats(diffs.get(t.id)!.files)]] : []))),
     worktreeUsage: repo
-      ? { count, bytes: Object.values(perThread).reduce((a, b) => a + b, 0), perThread, measuredAt: min(5) }
+      ? { count, bytes: Object.values(perThread).reduce((a, b) => a + b, 0), perThread }
       : null,
     settings: { ...DEFAULT_SETTINGS, theme: Theme.catch("auto").parse(new URLSearchParams(location.search).get("look")), coordinatorModel: { model: null, effort: "high" }, startTasks: !is("start", "ask") },
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],

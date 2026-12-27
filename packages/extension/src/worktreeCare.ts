@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import {
   diffStats,
   type DiffStats,
+  messageOf,
   type ThreadDiff,
   type WorktreeUsage,
 } from "@agent-coordinator/core";
@@ -26,7 +27,8 @@ export class WorktreeCare implements vscode.Disposable {
   /** Changes on each thread's branch, computed in the background after turns and merges. */
   private readonly stats = new Map<string, DiffStats>();
   private sizes = new Map<string, number>();
-  private sizesAt: string | null = null;
+  /** False until the first measurement is done. */
+  private measured = false;
   private measureTimer: NodeJS.Timeout | undefined;
   private readonly unmeasured = new Set<string>();
   private countTimer: NodeJS.Timeout | undefined;
@@ -40,7 +42,7 @@ export class WorktreeCare implements vscode.Disposable {
   reset(): void {
     this.stats.clear();
     this.sizes = new Map();
-    this.sizesAt = null;
+    this.measured = false;
   }
 
   /** The change counts shown in the thread list and the diff bar. */
@@ -115,7 +117,7 @@ export class WorktreeCare implements vscode.Disposable {
       this.unmeasured.delete(t.id);
     }
     this.sizes = next;
-    this.sizesAt = new Date().toISOString();
+    this.measured = true;
     this.host.schedulePush();
   }
 
@@ -124,9 +126,8 @@ export class WorktreeCare implements vscode.Disposable {
     for (const t of threads.list()) if (t.worktreePath && (await exists(t.worktreePath))) count++;
     return {
       count,
-      bytes: this.sizesAt ? [...this.sizes.values()].reduce((a, b) => a + b, 0) : null,
+      bytes: this.measured ? [...this.sizes.values()].reduce((a, b) => a + b, 0) : null,
       perThread: Object.fromEntries(this.sizes),
-      measuredAt: this.sizesAt,
     };
   }
 
@@ -169,7 +170,7 @@ export class WorktreeCare implements vscode.Disposable {
         this.host.runner()?.assertIdle(id, "removing its copy");
         await this.remove(threads, id, "cleanup");
       } catch (err) {
-        problems.push(err instanceof Error ? err.message : String(err));
+        problems.push(messageOf(err));
       }
     }
     await this.measure();
