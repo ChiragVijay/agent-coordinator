@@ -46,6 +46,12 @@ async function readText(file: string): Promise<string | null> {
   }
 }
 
+/** What an agent is asked once the base branch is in its copy with conflicts in these files (see `Git.mergeIn`). */
+export const resolveConflicts = (base: string, files: readonly string[]): string =>
+  `${base} has been merged into this task, and these files have conflicts:\n\n${files.map((f) => `- ${f}`).join("\n")}\n\n` +
+  "Edit them so that the changes of both sides work together, and leave no conflict markers. A file without markers was deleted on one side, or is binary: decide what should become of it. " +
+  "The merge is committed already, so only edit files: do not merge, stage, commit or stash.";
+
 export interface Preflight {
   checks: MergeCheck[];
   /** The checks that must pass before anything is touched (all but the conflict check). */
@@ -64,7 +70,7 @@ export async function mergePreflight(
   git: Git,
   repoRoot: string,
   thread: Thread,
-  opts: { skip?: readonly (string | null)[] } = {},
+  opts: { skip?: readonly (string | null)[]; lastTurn?: number } = {},
 ): Promise<Preflight> {
   const checks: MergeCheck[] = [];
   const base = thread.baseBranch;
@@ -149,12 +155,13 @@ export async function mergePreflight(
   let conflicts: string[] = [];
   if (rev) {
     const found = await git.mergeConflicts(repoRoot, base, rev);
-    conflicts = found ?? [];
+    // Those brought into the task to be resolved are no conflict to git any more, but must not reach the base branch.
+    conflicts = [...new Set([...(found ?? []), ...(await git.unresolved(repoRoot, base, rev, opts.lastTurn ?? 0))])];
     checks.push({
       label: `No conflicts with ${base}`,
       ok: conflicts.length === 0,
       detail:
-        found === null
+        found === null && !conflicts.length
           ? "This git version cannot check ahead of time; the merge stops cleanly if there are conflicts."
           : conflicts.length
             ? `${count(conflicts.length, "file")} ${conflicts.length === 1 ? "conflicts" : "conflict"}: ${conflicts.slice(0, 5).join(", ")}`

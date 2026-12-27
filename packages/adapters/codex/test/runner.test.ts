@@ -273,7 +273,7 @@ describe("a Codex thread end to end", () => {
     const t = await threads.create({ name: "No codex", agent: "codex" });
     await missing.send(t.id, "hello");
     await until(t.id, (x) => x.note !== null);
-    expect(threads.get(t.id)).toMatchObject({ status: "idle", note: expect.stringMatching(/isn't installed/) });
+    expect(threads.get(t.id)).toMatchObject({ status: "idle", note: expect.stringMatching(/Nothing runnable at/) });
   });
 });
 

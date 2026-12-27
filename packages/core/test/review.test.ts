@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { cleanupCandidates, folderSize, unneededCopies, whyRemovable } from "../src/node/cleanup";
@@ -163,6 +163,23 @@ describe("merge", () => {
     expect(existsSync(other.worktreePath!)).toBe(false);
   });
 
+  it("removes a copy with folder links in its packages, and not what they point to", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(repo, ".git/info/exclude"), "node_modules/\n");
+    const outside = tempDir("ac-outside-");
+    writeFileSync(path.join(outside, "keep.txt"), "keep");
+    const store = path.join(wt, "node_modules", ".pnpm", "a");
+    mkdirSync(store, { recursive: true });
+    writeFileSync(path.join(store, "index.js"), "x");
+    // What pnpm makes on Windows.
+    symlinkSync(store, path.join(wt, "node_modules", "a"), "junction");
+    symlinkSync(outside, path.join(wt, "node_modules", "b"), "junction");
+    writeFileSync(path.join(wt, "feature.txt"), "feature");
+    expect((await threads.merge(t.id, opts)).result).toMatchObject({ ok: true, worktreeRemoved: true });
+    expect(existsSync(wt)).toBe(false);
+    expect(readFileSync(path.join(outside, "keep.txt"), "utf8")).toBe("keep");
+  });
+
   it("keeps ignored files through archive, restore and cleanup", async () => {
     const { repo, threads, t, wt } = await setup();
     writeFileSync(path.join(repo, ".git/info/exclude"), "local.txt\n");
@@ -252,6 +269,81 @@ describe("merge", () => {
     expect(git(wt, "rev-parse", "HEAD").trim()).toBe(tip);
     expect(git(wt, "status", "--porcelain").split("\n").filter(Boolean).sort()).toEqual([" M README.md", "?? new.txt"]);
     expect(git(wt, "diff", "--cached", "--name-only").trim()).toBe("");
+  });
+
+  /** The thread and main both changed README.md, and main deleted a file the thread changed. */
+  async function conflicted() {
+    const s = await setup();
+    writeFileSync(path.join(s.repo, "gone.txt"), "old\n");
+    git(s.repo, "add", ".");
+    git(s.repo, "commit", "-qm", "gone");
+    git(s.wt, "merge", "-q", "main");
+    writeFileSync(path.join(s.wt, "README.md"), "# thread\n");
+    writeFileSync(path.join(s.wt, "gone.txt"), "new\n");
+    writeFileSync(path.join(s.repo, "README.md"), "# main\n");
+    writeFileSync(path.join(s.repo, "other.txt"), "main\n");
+    git(s.repo, "rm", "-q", "gone.txt");
+    git(s.repo, "add", ".");
+    git(s.repo, "commit", "-qm", "main moves on");
+    return s;
+  }
+
+  it.each(["squash", "merge"] as const)("brings main into the thread for the agent to resolve, and merges only once it did (%s)", async (strategy) => {
+    const { repo, threads, t, wt, gitc } = await conflicted();
+    const head = git(repo, "rev-parse", "HEAD").trim();
+    expect((await threads.bringBase(t.id)).sort()).toEqual(["README.md", "gone.txt"]);
+    expect(readFileSync(path.join(wt, "README.md"), "utf8")).toMatch(/^<<<<<<< [^]*# thread[^]*# main[^]*^>>>>>>> /m);
+    expect(readFileSync(path.join(wt, "other.txt"), "utf8")).toMatch(/main/);
+    // Nothing is left for git to do, so an agent that may not write to .git can finish it.
+    expect(git(wt, "status", "--porcelain").trim()).toBe("");
+    expect(git(repo, "rev-parse", "HEAD").trim()).toBe(head);
+
+    // Not resolved, or in part: no merge. Asking again names what is left.
+    // One without markers counts until the agent has finished a turn, even one that leaves it as it is.
+    const both = await threads.merge(t.id, { ...opts, strategy });
+    expect(both.result).toMatchObject({ ok: false, message: "Merge stopped: 2 conflicts with main." });
+    await threads.record(t.id, [{ type: "turn-complete", payload: { turnId: "1", status: "interrupted", error: null } }]);
+    expect((await threads.bringBase(t.id)).sort()).toEqual(["README.md", "gone.txt"]);
+    await threads.record(t.id, [{ type: "turn-complete", payload: { turnId: "2", status: "completed", error: null } }]);
+    const stopped = { ok: false, message: "Merge stopped: 1 conflict with main.", conflicts: ["README.md"] };
+    expect((await threads.merge(t.id, { ...opts, strategy })).result).toMatchObject(stopped);
+    writeFileSync(path.join(wt, "README.md"), "# both\n=======\n>>>>>>> main\n");
+    expect((await threads.merge(t.id, { ...opts, strategy })).result).toMatchObject(stopped);
+    expect(await threads.bringBase(t.id)).toEqual(["README.md"]);
+
+    // A heading may be underlined like the middle of a conflict.
+    writeFileSync(path.join(wt, "README.md"), "Both\n=======\n");
+    rmSync(path.join(wt, "gone.txt"));
+    const diff = await threadDiff(gitc, repo, threads.get(t.id));
+    expect(diff!.files.map((f) => f.path)).toEqual(["README.md"]);
+    expect((await threads.merge(t.id, { ...opts, strategy })).result).toMatchObject({ ok: true, worktreeRemoved: true });
+    expect(readFileSync(path.join(repo, "README.md"), "utf8").replace(/\r/g, "")).toBe("Both\n=======\n");
+    expect(existsSync(path.join(repo, "gone.txt"))).toBe(false);
+    // The markers are in no commit that main has now.
+    expect(git(repo, "log", "--format=%s")).not.toContain("conflicts to resolve");
+    expect(git(repo, "log", "-G", "^<<<<<<< ", "-m", "--format=%s").trim()).toBe("");
+  });
+
+  it("brings main in without a question when there is no conflict, and leaves the copy as it was when git cannot", async () => {
+    const { repo, threads, t, wt } = await setup();
+    writeFileSync(path.join(wt, "new.txt"), "thread\n");
+    writeFileSync(path.join(repo, "other.txt"), "main\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "other");
+    expect(await threads.bringBase(t.id)).toEqual([]);
+    expect(await threads.bringBase(t.id)).toEqual([]);
+    expect(existsSync(path.join(wt, "other.txt"))).toBe(true);
+    expect(git(wt, "log", "-1", "--format=%s").trim()).toBe(`Merge main into ${t.branch}`);
+
+    // An ignored file of the user's would be overwritten.
+    writeFileSync(path.join(repo, ".git/info/exclude"), "local.txt\n");
+    writeFileSync(path.join(wt, "local.txt"), "mine\n");
+    writeFileSync(path.join(repo, "local.txt"), "main\n");
+    git(repo, "add", "-f", "local.txt");
+    git(repo, "commit", "-qm", "local");
+    await expect(threads.bringBase(t.id)).rejects.toThrow(/main could not be brought into the task: .*ignores.*local\.txt/s);
+    expect(readFileSync(path.join(wt, "local.txt"), "utf8")).toBe("mine\n");
+    expect(git(wt, "status", "--porcelain").trim()).toBe("");
   });
 
   it("names untracked files in the main folder that the merge would overwrite", async () => {

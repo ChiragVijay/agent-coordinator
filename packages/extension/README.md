@@ -11,7 +11,7 @@
 - **Memory that keeps itself up to date**, as plain Markdown: goals, decisions, conventions and open questions. Every task starts with it. Each change shows on Home with **Undo**, and the coordinator asks before it changes or removes something you wrote.
 - **Codex in a sandbox.** It runs commands and edits files inside the task's worktree on its own, and asks you before it goes outside, uses the network or force-deletes files. A badge and a notification tell you when a task needs you. Point `agentCoordinator.codex.path` at Codex if it isn't on your PATH.
 - **Your choice of model** and how hard it thinks, for the coordinator, for all tasks, or for one.
-- **Review and merge.** See a task's changes, click any file or line to open it in VS Code's diff editor, then squash or merge them into the branch it started from. Conflicts stop the merge before anything changes.
+- **Review and merge.** See a task's changes, click any file or line to open it in VS Code's diff editor, then squash or merge them into the branch it started from. Conflicts stop the merge before anything changes, and one click has Codex resolve them.
 - **Safe cleanup.** Worktrees are removed when you merge, or from **Clean Up Worktrees…**. One with uncommitted changes is kept, and the task says why. Only Discard, after you confirm, deletes work.
 - **Themes** for the sidebar: Auto follows VS Code, or pick Light, Paper, Dark, Midnight, Nord, Dracula, Catppuccin or Solarized.
 - **Settings** in the three-dot menu: theme, models, how much the coordinator does by itself, tasks at once, memory and worktrees.

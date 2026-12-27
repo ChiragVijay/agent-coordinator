@@ -33,6 +33,10 @@ export async function resolveCodex(override: string | null, host: Platform = hos
   return findOnPath("codex", host);
 }
 
+/** Why there is no Codex to run. */
+export const notFound = (override: string | null): string =>
+  override ? `Nothing runnable at ${override}. Fix the path in the agentCoordinator.codex.path setting.` : "Codex isn't installed, or isn't on your PATH.";
+
 /** Looks for Codex, reads its version and asks whether it is signed in. */
 export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
   const host = opts.host ?? hostPlatform;
@@ -53,9 +57,7 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
       ...status,
       state: "not-found",
       fix: opts.override ? null : INSTALL_COMMAND,
-      message: opts.override
-        ? `Nothing runnable at ${opts.override}. Fix the path in the agentCoordinator.codex.path setting.`
-        : "Codex isn't installed, or isn't on your PATH.",
+      message: notFound(opts.override),
     };
   }
   status.path = file;

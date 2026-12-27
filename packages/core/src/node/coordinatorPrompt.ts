@@ -100,6 +100,8 @@ export interface Situation {
   asksFirst: "setting" | "follow-ups" | null;
   /** Memory sections whose last change by the coordinator the user has undone. */
   undone: readonly string[];
+  /** Cards of the coordinator that the user has dismissed: a task's name, or whom a message was for. */
+  dismissed: readonly string[];
   /** What the coordinator asked for in its last reply that could not be used. */
   unused: readonly string[];
 }
@@ -108,7 +110,7 @@ export interface Situation {
  * The state of the project, put in front of each message to the coordinator. One JSON object a
  * line: compact, and nothing in a thread's name or words can pass for a line of its own.
  */
-export function projectContext(threads: readonly ThreadBrief[] | null, memory: MemoryView, now: Situation = { asksFirst: null, undone: [], unused: [] }): string {
+export function projectContext(threads: readonly ThreadBrief[] | null, memory: MemoryView, now: Situation = { asksFirst: null, undone: [], dismissed: [], unused: [] }): string {
   const lines: string[] = [];
   if (!threads) lines.push("This folder is not a git repository, so it cannot have tasks. Do not start any.");
   else {
@@ -123,6 +125,7 @@ export function projectContext(threads: readonly ThreadBrief[] | null, memory: M
   const waiting = memory.proposals.map((p) => p.heading);
   if (waiting.length) lines.push(`Your changes to these memory sections still wait for the user's OK: ${waiting.join(", ")}.`);
   if (now.undone.length) lines.push(`The user undid your last change to ${now.undone.join(", ")} in the memory. Do not make it again.`);
+  if (now.dismissed.length) lines.push(`The user dismissed these cards of yours, so they no longer wait for a click: ${now.dismissed.map((d) => JSON.stringify(d)).join(", ")}. Do not suggest them again unless asked.`);
   if (now.unused.length) lines.push(`These parts of your last block could not be used, and nothing came of it: ${now.unused.join(" ").slice(0, UNUSED_LIMIT)}`);
   if (now.asksFirst === "setting") {
     lines.push("The user wants to be asked first: each task and message in your block shows as a card with a button, and nothing starts until they click. Say what you suggest, not that it has started.");

@@ -3,7 +3,7 @@ import { count, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
-import { startsWithSetup } from "../queue";
+import { setupWaits, startsWithSetup } from "../queue";
 import { type AgentId, hasCopy, hasSetup, type MergeStrategy, NO_SETUP, type Place, type Queued, type Setup, type SetupState, type Thread, type ThreadEvent } from "../schema";
 import { exists, isAmongFolders, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
@@ -482,8 +482,15 @@ export class ThreadService {
   }
 
   /** The checks before a merge, and the folder it would land in. */
-  preflight(id: string): Promise<Preflight> {
-    return mergePreflight(this.git, this.repoRoot, this.get(id), { skip: this.worktreePaths() });
+  async preflight(id: string): Promise<Preflight> {
+    return mergePreflight(this.git, this.repoRoot, this.get(id), { skip: this.worktreePaths(), lastTurn: await this.lastTurn(id) });
+  }
+
+  /** When the agent last finished a turn, neither stopped nor failed, in ms. 0 when it never did. */
+  private async lastTurn(id: string): Promise<number> {
+    const { records } = await this.store.readEvents(id);
+    const last = records.findLast((e) => e.type === "turn-complete" && e.payload.status === "completed");
+    return last ? Date.parse(last.ts) : 0;
   }
 
   private isThreadWorktree(dir: string): Promise<boolean> {
@@ -492,6 +499,35 @@ export class ThreadService {
 
   private worktreePaths(): (string | null)[] {
     return this.list().map((t) => t.worktreePath);
+  }
+
+  /**
+   * Brings the base branch into the thread's copy, after committing what is there, and leaves the
+   * conflicts in the files for the agent. Returns those files; none when there is nothing to resolve.
+   * Until they are resolved, `merge` refuses.
+   */
+  bringBase(id: string): Promise<string[]> {
+    return this.serial(id, async () => {
+      await this.assertHere(id);
+      const t = this.get(id);
+      const { branch, baseBranch: base, worktreePath: dir } = t;
+      if (t.status !== "idle" || t.queued || t.merged) throw new ThreadError("Wait for the task to finish, or stop it, before fixing its conflicts.");
+      if (setupWaits(t)) throw new ThreadError("Its copy is not set up yet. Choose how to go on first.");
+      if (!dir || !branch || (await this.git.branchName(dir)) !== branch) throw new ThreadError("Check out the task's branch in its copy first.");
+      const dirty = await this.git.isDirty(dir);
+      // Asked before, and not all of it was done.
+      const left = await this.git.unresolved(dir, base, dirty ? await this.git.snapshotCommit(dir) : branch, await this.lastTurn(id));
+      if (left.length) return left;
+      try {
+        if (dirty) await this.git.commitResolved(dir, t.name, base, branch);
+        // Only ignored files are left out of that commit, and git would overwrite those without a word.
+        const inTheWay = await this.git.untrackedAmong(dir, await this.git.addedFiles(dir, branch, base));
+        if (inTheWay.length) throw new Error(`it has files that git ignores in the task's copy: ${inTheWay.slice(0, 5).join(", ")}. Move or delete them there, then try again.`);
+        return await this.git.mergeIn(dir, base, branch);
+      } catch (err) {
+        throw new ThreadError(`${base} could not be brought into the task: ${gitMessage(err)}`);
+      }
+    });
   }
 
   /**
@@ -526,7 +562,7 @@ export class ThreadService {
       }
       if (pre.dirty && t.worktreePath) {
         try {
-          await this.git.commitAll(t.worktreePath, opts.message);
+          await this.git.commitResolved(t.worktreePath, opts.message, t.baseBranch, branch);
         } catch (err) {
           return refused("The task's changes could not be committed.", gitMessage(err));
         }

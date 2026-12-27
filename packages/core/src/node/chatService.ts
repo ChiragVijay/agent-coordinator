@@ -546,9 +546,13 @@ export class ChatService {
     const headings = before.flatMap((e) =>
       e.type === "agent-message" ? e.payload.memory.filter((c) => c.undo && undone.includes(c.undo.id)).map((c) => c.heading) : [],
     );
+    const gone = since.flatMap((e) => (e.type === "suggestion-done" && e.payload.outcome === "dismissed" ? [e.payload.suggestionId] : []));
+    const dismissed = before.flatMap((e) =>
+      e.type === "agent-message" ? e.payload.suggestions.filter((s) => gone.includes(s.id)).map((s) => (s.type === "start-thread" ? s.name : `message to ${s.threadId}`)) : [],
+    );
     const unused = this.unused;
     this.unused = [];
-    return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)], unused });
+    return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)], dismissed, unused });
   }
 
   /** The finished threads, with all of what each said last. */

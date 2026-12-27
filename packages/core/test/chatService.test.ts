@@ -635,6 +635,19 @@ describe("suggestions", () => {
     expect(w.ws.threads!.list()).toHaveLength(1);
     expect(lastOf(w.heard, "suggestion-done").payload).toEqual({ suggestionId: w.start.id, outcome: "dismissed", threadId: null, by: "user" });
     await expect(w.chat.take("no-such-suggestion")).rejects.toThrow(/no longer there/);
+
+    // The coordinator hears of it with the next message, and only then.
+    const told: string[] = [];
+    w.agent.onSend = (s, text) => {
+      told.push(text);
+      s.end();
+    };
+    await w.chat.ask("where are we?");
+    await w.idle();
+    await w.chat.ask("and now?");
+    await w.idle();
+    expect(told[0]).toContain('The user dismissed these cards of yours, so they no longer wait for a click: "Add tests".');
+    expect(told[1]).not.toContain("dismissed these cards");
   });
 });
 

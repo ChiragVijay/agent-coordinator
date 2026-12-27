@@ -170,7 +170,7 @@ describe("what agents are told", () => {
     const first = thread();
     const second = thread({ id: "docs", name: "Docs", worktreePath: null, branch: null, queued: { text: "Write", by: "coordinator", after: "fix-login" } });
     const brief = [first, second].map((t) => ({ thread: t, changes: null }));
-    const text = projectContext(brief, memory({}), { asksFirst: "setting", undone: ["Goals"], unused: [] });
+    const text = projectContext(brief, memory({}), { asksFirst: "setting", undone: ["Goals"], dismissed: [], unused: [] });
     expect(text).toContain('{"id":"docs","name":"Docs","status":"queued","waitsFor":"fix-login to be merged"}');
     expect(text).toContain("nothing starts until they click");
     expect(text).toContain("undid your last change to Goals");

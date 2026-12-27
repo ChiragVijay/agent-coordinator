@@ -683,6 +683,13 @@ describe("a merge that failed", () => {
     expect(controls()).not.toContain("Ask Codex to fix it");
     await fail({ message: "Merge stopped: 2 conflicts with main.", conflicts: ["a.ts", "b.ts"] });
     expect(controls()).toContain("Ask Codex to fix it");
+    await click("Ask Codex to fix it");
+    await pass(300);
+    // It is under way at once, with nothing to send first.
+    expect(text()).toContain("main has been merged into this task");
+    expect(box()).toBe("");
+    await pass(6000);
+    await open("?thread=memory-page-ui&review=1");
     await fail({ output: `${"a line of output\n".repeat(2000)}2000 problems` });
     await click("Ask Codex to fix it");
     expect(box().length).toBeLessThan(10_200);

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, lstat, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, readdir, readFile, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -12,6 +12,26 @@ const REBUILDABLE = new Set(
     ".pytest_cache .mypy_cache .ruff_cache .eslintcache .ds_store thumbs.db"
   ).split(" "),
 );
+/** The subject of a commit that brings the base branch into a task's branch with its conflicts still in the files. */
+const UNRESOLVED = "Agent Coordinator: conflicts to resolve";
+/** Finds the first and last marker of a conflict. The one in the middle can also underline a heading. */
+const MARKERS = "^(<<<<<<<|>>>>>>>) ";
+const names = (out: string): string[] => out.split("\0").filter(Boolean);
+
+/**
+ * Removes the links and empty folders in a folder, and the folder itself once it is empty. On Windows, git
+ * leaves the folder links that pnpm makes when it removes a worktree, and says that all went well.
+ * What a link points to is not touched, and neither is a real file.
+ */
+async function removeLinks(dir: string): Promise<void> {
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const file = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) await unlink(file).catch(() => undefined);
+    else if (entry.isDirectory()) await removeLinks(file);
+  }
+  await rmdir(dir).catch(() => undefined);
+}
+
 const rebuildable = (file: string): boolean =>
   /\.(tsbuildinfo|pyc)$/i.test(file) || file.split("/").some((part) => REBUILDABLE.has(part.toLowerCase()));
 
@@ -231,6 +251,7 @@ export class Git {
     const work = force ? null : await this.ignoredWork(dir);
     if (work) throw new Error(`It has ignored files that may be yours: ${work}. Move them out, or use Discard to delete them.`);
     await this.run(cwd, ["worktree", "remove", ...(force ? ["--force", "--force"] : []), dir]);
+    await removeLinks(dir);
   }
 
   async pruneWorktrees(cwd: string): Promise<void> {
@@ -306,6 +327,65 @@ export class Git {
     if (r.code !== 1) return null;
     // First line is the tree id; the conflicted paths follow, one per line.
     return [...new Set(r.stdout.split("\n").slice(1).map((l) => l.trim()).filter(Boolean))];
+  }
+
+  /**
+   * Merges `base` into the branch checked out in `cwd`, which has nothing uncommitted. Conflicts are
+   * committed as they are, markers and all, so that whoever resolves them only has to edit files:
+   * an agent's sandbox keeps it out of `.git`. `unresolved` tells what is left of them, and
+   * `commitResolved` replaces that commit. Returns the files with conflicts.
+   */
+  async mergeIn(cwd: string, base: string, branch: string): Promise<string[]> {
+    const args = ["merge", "--no-ff", "--no-commit", base];
+    const merged = await this.exec(cwd, args);
+    try {
+      const open = names(await this.run(cwd, ["diff", "--name-only", "--diff-filter=U", "-z"]));
+      if (merged.code !== 0 && !open.length) throw new GitError(args, merged.stderr || merged.stdout, merged.code);
+      if ((await this.exec(cwd, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).code !== 0) return [];
+      if (!open.length) {
+        await this.run(cwd, ["commit", "-q", "-m", `Merge ${base} into ${branch}`]);
+        return [];
+      }
+      await this.run(cwd, ["add", "-A"]);
+      const marked = names(await this.run(cwd, ["diff", "--cached", "--name-only", "-z", "-G", MARKERS]));
+      const files = [...new Set([...open, ...marked])];
+      // No hooks: they are for finished work, and run when this commit is replaced.
+      await this.run(cwd, ["commit", "-q", "--no-verify", "-m", UNRESOLVED, "-m", [`at ${Date.now()}`, ...files.map((f) => `\t${f}`)].join("\n")]);
+      return open;
+    } catch (err) {
+      await this.exec(cwd, ["merge", "--abort"]);
+      throw err;
+    }
+  }
+
+  /**
+   * The files with conflicts from `mergeIn` that `rev` has not resolved: those that still have markers.
+   * One that never had any, as it was deleted on one side or is binary, may be right as it is, but only
+   * once an agent has looked: until a turn has completed since (`lastTurn`, in ms), an untouched one counts too.
+   */
+  async unresolved(cwd: string, base: string, rev: string, lastTurn: number): Promise<string[]> {
+    const log = await this.run(cwd, ["log", "--merges", "--fixed-strings", `--grep=${UNRESOLVED}`, "--format=%x00%H%n%B", `${base}..${rev}`]);
+    const left = new Set<string>();
+    for (const entry of names(log)) {
+      const lines = entry.split("\n");
+      const files = lines.filter((l) => l.startsWith("\t")).map((l) => l.slice(1));
+      if (!files.length) continue;
+      const only = ["--", ...files.map((f) => `:(literal)${f}`)];
+      for (const f of names(await this.run(cwd, ["diff", "--name-only", "-z", "--no-renames", "-G", MARKERS, `${base}...${rev}`, ...only]))) left.add(f);
+      const at = Number(lines.find((l) => /^at \d+$/.test(l))?.slice(3) ?? 0);
+      if (lastTurn > at) continue;
+      const touched = names(await this.run(cwd, ["diff", "--name-only", "-z", "--no-renames", lines[0] as string, rev, ...only]));
+      for (const f of files) if (!touched.includes(f)) left.add(f);
+    }
+    return [...left];
+  }
+
+  /** Commits everything, in place of a commit by `mergeIn` when that is the last one: nobody needs the markers in the history. */
+  async commitResolved(cwd: string, message: string, base: string, branch: string): Promise<void> {
+    const last = (await this.run(cwd, ["log", "-1", "--format=%s"])).trim();
+    if (last !== UNRESOLVED) return this.commitAll(cwd, message);
+    await this.run(cwd, ["add", "-A"]);
+    await this.run(cwd, ["commit", "-q", "--amend", "-m", `Merge ${base} into ${branch}`]);
   }
 
   /**

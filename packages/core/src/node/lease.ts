@@ -78,10 +78,13 @@ export class TurnLeases {
       }
       if (owner && this.alive(owner)) return owner;
       // The window that held it is gone: take it over. Under the lock, and only if the lease is
-      // still that window's, so two windows taking it over at once cannot remove each other's.
+      // still that window's, so two windows taking it over at once cannot remove each other's. A
+      // file that is not there is left alone: another window may be about to put its own there.
       const cleared = await this.locked(threadId, async () => {
+        const there = await fs.stat(this.file(threadId)).then(() => true, (err: NodeJS.ErrnoException) => err.code !== "ENOENT");
+        if (!there) return true;
         const now = await this.read(threadId);
-        if (now && (now.window !== owner?.window || now.at !== owner.at)) return false;
+        if (now?.window !== owner?.window || now?.at !== owner?.at) return false;
         await fs.rm(this.file(threadId), { force: true });
         return true;
       });

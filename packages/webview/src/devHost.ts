@@ -382,6 +382,8 @@ export function installDevHost(search = location.search): void {
         );
       case "sendMessage":
         return work(msg.id, msg.text);
+      case "fixConflicts":
+        return work(msg.id, "main has been merged into this task, and these files have conflicts:\n\n- packages/core/src/node/store.ts");
       case "interruptTurn":
         if (thread(msg.id).setup) {
           active(msg.id, null);

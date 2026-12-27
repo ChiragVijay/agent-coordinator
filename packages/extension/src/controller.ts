@@ -33,6 +33,8 @@ import {
   openWorkspace,
   projectFolderName,
   readSetup,
+  resolveConflicts,
+  sameFolder,
   saveSetup,
   suggestSetup,
   threadDiff,
@@ -475,7 +477,7 @@ export class Controller implements vscode.Disposable {
    */
   private async adoptWorkspaceStore(mode: StorageMode, root: string, folder: string): Promise<void> {
     const old = mode === "extension" ? this.context.storageUri?.fsPath : path.join(folder, ".coordinator");
-    if (!old || path.resolve(old) === path.resolve(root)) return;
+    if (!old || (await sameFolder(old, root))) return;
     if (!(await exists(path.join(old, "project.json")))) return;
     const marker = path.join(old, "moved.txt");
     if (await exists(marker)) return;
@@ -741,6 +743,8 @@ export class Controller implements vscode.Disposable {
         return this.openDiff(requireThreads(ws), msg.id);
       case "mergePreflight":
         return this.postPreflight(requireThreads(ws), msg.id);
+      case "fixConflicts":
+        return this.fixConflicts(requireThreads(ws), msg.id);
       case "mergeThread":
         return this.merge(requireThreads(ws), msg);
       case "listCleanup":
@@ -814,6 +818,29 @@ export class Controller implements vscode.Disposable {
       throw err;
     }
     await this.reload();
+  }
+
+  private async fixConflicts(threads: ThreadService, id: string): Promise<void> {
+    const runner = this.agentRunner();
+    runner.assertIdle(id, "fixing its conflicts");
+    if (this.merging.has(id)) throw new Error("This task is being merged already.");
+    const { baseBranch } = threads.get(id);
+    this.merging.add(id);
+    let files: string[];
+    this.live.activityNow(id, `Bringing in ${baseBranch}`);
+    try {
+      const { events } = await threads.prepare(id);
+      if (events.length) this.post({ type: "appendEvents", threadId: id, events });
+      files = await threads.bringBase(id);
+    } finally {
+      this.merging.delete(id);
+      this.live.activity(id, null);
+    }
+    this.mergeFailed.delete(id);
+    this.worktrees.refreshStats([id]);
+    this.schedulePush();
+    if (files.length) await runner.send(id, resolveConflicts(baseBranch, files));
+    else void vscode.window.showInformationMessage(`${threads.get(id).name} has no conflicts with ${baseBranch} any more. You can merge it now.`);
   }
 
   private async merge(threads: ThreadService, msg: Extract<WebviewMessage, { type: "mergeThread" }>): Promise<void> {

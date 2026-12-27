@@ -1,4 +1,5 @@
 import * as assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, promises, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -40,6 +41,18 @@ async function waitFor(
     if (Date.now() > until) assert.fail(`state never became ready: ${JSON.stringify(show(state))}`);
     await new Promise((r) => setTimeout(r, 100));
   }
+}
+
+/** Sends what starts another turn. The last one is let go of a moment after its task shows as idle, and until then this is refused. */
+async function nextTurn(ac: AgentCoordinatorApi, msg: { type: "sendMessage"; id: string; text: string } | { type: "fixConflicts"; id: string }): Promise<void> {
+  const said = async () => (await ac.events(msg.id)).filter((e) => e.type === "user-message").length;
+  const before = await said();
+  for (let i = 0; i < 50; i++) {
+    await ac.receive(msg);
+    if ((await said()) > before) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.fail(`${msg.type} never started a turn`);
 }
 
 describe("Agent Coordinator in VS Code", () => {
@@ -271,6 +284,28 @@ describe("Agent Coordinator in VS Code", () => {
     assert.match(path.basename(root), /^sample-app-[0-9a-f]{12}$/);
   });
 
+  it("opens a project kept in the repository again", async () => {
+    const ac = await api();
+    const before = (await waitFor(ac, (s) => s.project !== null)).project!.root;
+    const config = vscode.workspace.getConfiguration("agentCoordinator", vscode.workspace.workspaceFolders![0]!.uri);
+    const errors: string[] = [];
+    const sub = ac.onDidPost((m) => void (m.type === "error" && errors.push(m.message)));
+    await config.update("storage", "repo", vscode.ConfigurationTarget.WorkspaceFolder);
+    try {
+      const inRepo = (s: AppState) => path.basename(s.project?.root ?? "") === ".coordinator";
+      await waitFor(ac, inRepo);
+      // On Windows, VS Code and git write the drive letter differently. It is one folder all the same.
+      await ac.receive({ type: "refresh" });
+      assert.deepEqual(errors, []);
+      assert.ok(inRepo(await ac.snapshot()));
+    } finally {
+      sub.dispose();
+      await config.update("storage", undefined, vscode.ConfigurationTarget.WorkspaceFolder);
+      await waitFor(ac, (s) => s.project?.root === before);
+      rmSync(path.join(repo(), ".coordinator"), { recursive: true, force: true });
+    }
+  });
+
   it("shows a turn another window is running, and leaves it to that window", async () => {
     const ac = await api();
     const name = "Busy in another window";
@@ -366,7 +401,7 @@ describe("Agent Coordinator in VS Code", () => {
         assert.ok(posted.some((m) => m.type === "appendEvents"), "the sidebar should be sent new events as they happen");
 
         // A command waits for the user's answer.
-        await ac.receive({ type: "sendMessage", id, text: "Now run the checks" });
+        await nextTurn(ac, { type: "sendMessage", id, text: "Now run the checks" });
         state = await waitFor(ac, (s) => thread(s, name)?.status === "awaiting-approval", (s) => thread(s, name));
         assert.match(thread(state, name)!.note ?? "", /^Wants to run /);
         events = await ac.events(id);
@@ -408,6 +443,25 @@ describe("Agent Coordinator in VS Code", () => {
       } finally {
         sub.dispose();
       }
+    });
+
+    it("has Codex resolve conflicts on one click, with main brought in for it", async () => {
+      const ac = await api();
+      const name = "Conflicts";
+      await ac.receive({ type: "createThread", name, agent: "codex", task: "Please write feature.txt" });
+      const state = await waitFor(ac, (s) => thread(s, name)?.status === "idle" && !!thread(s, name)?.usage, (s) => thread(s, name));
+      const t = thread(state, name)!;
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: repo(), encoding: "utf8" });
+      writeFileSync(path.join(t.worktreePath!, "both.txt"), "thread\n");
+      writeFileSync(path.join(repo(), "both.txt"), "main\n");
+      git("add", "both.txt");
+      git("commit", "-qm", "both");
+      await nextTurn(ac, { type: "fixConflicts", id: t.id });
+      await waitFor(ac, (s) => thread(s, name)?.status === "idle", (s) => thread(s, name));
+      const asked = (await ac.events(t.id)).filter((e) => e.type === "user-message").at(-1);
+      assert.match(asked?.type === "user-message" ? asked.payload.text : "", /^main has been merged into this task[^]*- both\.txt/);
+      assert.match(readFileSync(path.join(t.worktreePath!, "both.txt"), "utf8"), /^<<<<<<< /);
+      await ac.receive({ type: "discardThread", id: t.id });
     });
 
     it("sets up a new worktree as the user chose, before the agent starts, and says so when that fails", async () => {

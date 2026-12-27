@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { type AgentEvent, NO_SETUP, type Queued, type Setup } from "../src/index";
@@ -13,6 +13,7 @@ async function windowOn(root: string, repo: string, limit = 5, setup: Setup = NO
   const agents: SessionListener[] = [];
   const activity: (string | null)[] = [];
   const sent: string[] = [];
+  const setups: string[] = [];
   const adapter = {
     start: async (o: { listener: SessionListener }) => {
       agents.push(o.listener);
@@ -23,12 +24,13 @@ async function windowOn(root: string, repo: string, limit = 5, setup: Setup = NO
     changed: () => undefined,
     delta: () => undefined,
     activity: (_id, text) => void activity.push(text),
+    setupStarts: (id) => (setups.push(id), () => undefined),
     freed: () => void (limit && runner.startQueued(limit)),
     failed: (_id, err) => {
       throw err;
     },
   });
-  return { threads, runner, agents, activity, sent };
+  return { threads, runner, agents, activity, sent, setups };
 }
 
 const started = (turnId: string) => ({ type: "turn-started", payload: { turnId } }) as AgentEvent;
@@ -60,8 +62,7 @@ describe("tasks in the user's folder", () => {
 
     // The one that waited goes as soon as that turn is over too.
     agents[0]!.event(ended("2"));
-    await settled();
-    expect(threads.get(b.id).queued).toBeNull();
+    await vi.waitFor(() => expect(threads.get(b.id).queued).toBeNull(), 5000);
     await runner.dispose();
   });
 
@@ -130,8 +131,12 @@ describe("setting up before the agent starts", () => {
     await settled();
     expect(w.sent).toEqual([]);
     await expect(w.runner.send(a.id, "second")).rejects.toThrow(/not set up yet/);
+    const before = w.activity.length;
     await w.runner.start(a.id, true);
     expect(w.sent).toEqual(["first"]);
+    // Starting anyway sets nothing up, so it neither says so nor clears what the failed setup printed.
+    expect(w.activity.slice(before)).not.toContain("Setting up");
+    expect(w.setups).toEqual([a.id]);
 
     const b = await w.threads.create({ name: "B", agent: "codex", queued: queued("other") });
     await w.runner.start(b.id);

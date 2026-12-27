@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { detectCodex, INSTALL_COMMAND, LOGIN_COMMAND } from "../src/detect";
+import { CodexAdapter } from "../src/index";
 import { fakeCodex } from "./helpers";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -60,5 +61,8 @@ describe("detectCodex", () => {
     expect(status.state).toBe("not-found");
     expect(status.fix).toBeNull();
     expect(status.message).toContain("agentCoordinator.codex.path");
+    // A task that cannot start says the same.
+    const adapter = new CodexAdapter({ override: () => "/no/such/codex", clientVersion: "0" });
+    await expect(adapter.start({} as Parameters<typeof adapter.start>[0])).rejects.toThrow(status.message!);
   });
 });

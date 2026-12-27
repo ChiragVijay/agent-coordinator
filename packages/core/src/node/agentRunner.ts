@@ -242,8 +242,9 @@ export class AgentRunner {
   private async setUp(threadId: string, how: "auto" | "confirmed" | "skip"): Promise<boolean> {
     if (this.disposed) return false;
     const stop = new AbortController();
-    this.hooks.activity(threadId, "Setting up");
-    const output = this.hooks.setupStarts?.(threadId) ?? (() => undefined);
+    // Skipping runs nothing, and what the failed setup printed can still be read.
+    if (how !== "skip") this.hooks.activity(threadId, "Setting up");
+    const output = (how !== "skip" && this.hooks.setupStarts?.(threadId)) || (() => undefined);
     const run = async () => {
       // It waited for the user, and does not any more: every window should see that.
       if (how === "confirmed") await this.store(threadId, [{ type: "setup", payload: { result: "due", note: null } }]);

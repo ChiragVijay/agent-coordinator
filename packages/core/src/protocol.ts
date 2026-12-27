@@ -234,6 +234,8 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   /** Opens all of a thread's changes in one editor. */
   z.object({ type: z.literal("openDiff"), id }),
   z.object({ type: z.literal("mergePreflight"), id }),
+  /** Brings the base branch into the thread's copy and has the agent resolve the conflicts. */
+  z.object({ type: z.literal("fixConflicts"), id }),
   z.object({
     type: z.literal("mergeThread"),
     id,
