@@ -190,11 +190,11 @@ export class Controller implements vscode.Disposable {
       vscode.window.onDidChangeWindowState((e) => {
         if (e.focused) this.others.schedule(0);
       }),
-      watchForCodex(
-        // The first look may have been a moment too early, and says nothing yet.
-        () => (this.agentsScannedAt ? this.agents.some((a) => a.state !== "ready") : this.scanning !== null),
-        () => void this.rescanAgents(),
-      ),
+      watchForCodex({
+        looking: () => this.scanning,
+        missing: () => this.agents.some((a) => a.state !== "ready"),
+        look: () => void this.rescanAgents(),
+      }),
     );
   }
 
