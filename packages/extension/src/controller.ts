@@ -191,7 +191,8 @@ export class Controller implements vscode.Disposable {
         if (e.focused) this.others.schedule(0);
       }),
       watchForCodex(
-        () => this.agents.some((a) => a.state !== "ready"),
+        // The first look may have been a moment too early, and says nothing yet.
+        () => (this.agentsScannedAt ? this.agents.some((a) => a.state !== "ready") : this.scanning !== null),
         () => void this.rescanAgents(),
       ),
     );
