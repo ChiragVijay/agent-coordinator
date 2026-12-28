@@ -42,7 +42,7 @@ export function commitMessage(name: string, task: string): string {
   const body = first.replace(ENDING, "") === name ? rest.join("\n").trim() : text;
   if (!body) return name;
   const message = `${name}\n\n${body}`;
-  return message.length > MAX_COMMIT_MESSAGE ? `${message.slice(0, MAX_COMMIT_MESSAGE - 1).trimEnd()}…` : message;
+  return message.length > MAX_COMMIT_MESSAGE ? `${message.slice(0, MAX_COMMIT_MESSAGE - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : message;
 }
 
 /** "1 file", "3 files". */

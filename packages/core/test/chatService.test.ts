@@ -670,6 +670,11 @@ describe("suggestions", () => {
     for (const again of [1, 2]) expect(await ask(`and now? ${again}`)).toContain(`${wait} "message to fix-login".`);
     await w.chat.restart();
     expect(await ask("fresh start")).toContain(`${wait} "message to fix-login".`);
+    // Nobody can send it to an archived task.
+    await w.ws.threads!.archive("fix-login");
+    expect(await ask("anything left?")).not.toContain(wait);
+    await w.ws.threads!.restore("fix-login");
+    expect(await ask("and now?")).toContain(wait);
     await w.chat.take(w.message.id);
     expect(await ask("anything left?")).not.toContain(wait);
   });

@@ -12,6 +12,8 @@ describe("commitMessage", () => {
   it("stays within what a merge takes", () => {
     const long = commitMessage("Long", "word ".repeat(10_000));
     expect(long.length).toBeLessThanOrEqual(MAX_COMMIT_MESSAGE);
+    // Not cut through the middle of an emoji.
+    for (const name of ["Long", "Long1"]) expect(() => encodeURIComponent(commitMessage(name, "😀".repeat(6_000)))).not.toThrow();
     expect(long).toMatch(/^Long\n\nword .*…$/s);
   });
 });

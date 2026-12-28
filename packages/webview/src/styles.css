@@ -262,14 +262,17 @@ pre {
   flex-shrink: 0;
 }
 
+/* When there is no room for even two lines of it, the buttons are what is cut off: nobody
+   should accept a command they cannot see. */
 .foot > .offer {
   flex-shrink: 1;
   min-height: 0;
+  overflow: clip;
 }
 
 .foot > .offer > p {
   flex-shrink: 1;
-  min-height: 0;
+  min-height: 40px;
   overflow-y: auto;
 }
 
@@ -280,9 +283,16 @@ pre {
   }
 }
 
-/* Too low to show what the buttons would run: the offer waits for more room, and Settings has it too. */
-@media (max-height: 270px), (max-width: 220px) and (max-height: 350px) {
+/* Too low for it: the offer waits for more room, and Settings has it too. */
+@media (max-height: 270px), (max-width: 239px) and (max-height: 350px) {
   .foot > .offer {
+    display: none;
+  }
+}
+
+/* A long message needs that room while it is written. */
+@media (max-height: 540px) {
+  .foot:has(textarea:not(:placeholder-shown)) > .offer {
     display: none;
   }
 }

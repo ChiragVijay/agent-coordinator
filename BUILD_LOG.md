@@ -124,5 +124,6 @@ One dated line per decision or surprise.
 - 2026-12-28: Fixes from a hands-on test in VS Code on Windows:
   - The coordinator is told with every message which of its cards still wait (the last 20 by name, the rest counted). It only heard of dismissed ones, once, and took the others for dismissed too.
   - The rule that hides the focus ring where the page itself puts the focus also hid it on the options of a list, which have `tabindex="-1"` until they are picked. It leaves them alone now, as it did menu items.
-  - In a low sidebar the setup offer's text scrolls, and its buttons and the message box stay in sight. Under 420 px of height it leaves out why, so that what it copies and runs comes first. Where not even two lines of that fit, the offer waits for more room: nobody should accept a command they cannot see.
-  - Commit messages have the task's first message under its name, unless the name says it all. The merge sheet shows it, so it can be changed first.
+  - In a low sidebar the setup offer's text scrolls, and its buttons and the message box stay in sight. Under 420 px of height it leaves out why, so that what it copies and runs comes first. Where not even two lines of that fit, or a long message needs the room, the offer waits: nobody should accept a command they cannot see.
+  - Commit messages have the task's first message under its name, unless the name says it all. The merge sheet shows it, so it can be changed first. The commit made before conflicts are fixed, which nobody gets to see first, still has the name alone.
+  - From the review: a suggested message to a task that is archived, merged or gone does not count as waiting, since nobody can send it.

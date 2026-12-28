@@ -547,7 +547,7 @@ export class ThreadService {
       const left = await this.git.unresolved(dir, base, dirty ? await this.git.snapshotCommit(dir) : branch, await this.lastTurn(id));
       if (left.length) return left;
       try {
-        if (dirty) await this.git.commitResolved(dir, await this.commitMessage(id), base, branch);
+        if (dirty) await this.git.commitResolved(dir, t.name, base, branch);
         // Only ignored files are left out of that commit, and git would overwrite those without a word.
         const inTheWay = await this.git.untrackedAmong(dir, await this.git.addedFiles(dir, branch, base));
         if (inTheWay.length) throw new Error(`it has files that git ignores in the task's copy: ${inTheWay.slice(0, 5).join(", ")}. Move or delete them there, then try again.`);

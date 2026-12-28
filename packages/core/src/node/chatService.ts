@@ -554,7 +554,11 @@ export class ChatService {
     for (const s of before.flatMap((e) => (e.type === "agent-message" ? e.payload.suggestions : []))) {
       const card = s.type === "start-thread" ? s.name : `message to ${s.threadId}`;
       const answer = answers.get(s.id);
-      if (!answer) open.push(card);
+      if (!answer) {
+        // A message that its task can no longer get waits for nothing.
+        const target = s.type === "message-thread" ? briefs?.find((b) => b.thread.id === s.threadId)?.thread : null;
+        if (s.type === "start-thread" || (target && target.status !== "archived" && !target.merged)) open.push(card);
+      }
       else if (answer.payload.outcome === "dismissed" && news.has(answer)) dismissed.push(card);
     }
     return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)], open, dismissed, unused: [...this.unused] });
