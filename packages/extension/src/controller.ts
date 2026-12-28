@@ -52,6 +52,7 @@ import { openAllDiffs, openFileDiff } from "./diffView";
 import type { Host } from "./host";
 import { LiveStream } from "./liveStream";
 import { OtherWindows, runningElsewhere } from "./otherWindows";
+import { watchForCodex } from "./readyWatch";
 import { configuration, readSettings, saveSettings } from "./settings";
 import { SetupOutput } from "./setupOutput";
 import { WorktreeCare } from "./worktreeCare";
@@ -188,6 +189,11 @@ export class Controller implements vscode.Disposable {
       // Coming back to this window: pick up what the other windows did meanwhile.
       vscode.window.onDidChangeWindowState((e) => {
         if (e.focused) this.others.schedule(0);
+      }),
+      watchForCodex({
+        looking: () => this.scanning,
+        missing: () => this.agents.some((a) => a.state !== "ready"),
+        look: () => void this.rescanAgents(),
       }),
     );
   }
@@ -388,7 +394,7 @@ export class Controller implements vscode.Disposable {
     return this.agents.find((a) => a.agent === "codex") ?? this.codex.detect();
   }
 
-  /** Looks for the agents again (on start, from the command, or when the path setting changes). */
+  /** Looks for the agents again (on start, from the command, when the path setting changes, or once Codex may be ready). */
   rescanAgents(): Promise<void> {
     // A scan already under way may have read the old settings: look again once it is done.
     if (this.scanning) {
