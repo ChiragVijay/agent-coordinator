@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { type AgentEvent, NO_SETUP, type Queued, type Setup } from "../src/index";
@@ -43,7 +43,7 @@ describe("tasks in the user's folder", () => {
     const a = await threads.create({ name: "A", agent: "codex", place: "folder" });
     await runner.send(a.id, "go");
     agents[0]!.event(started("1"));
-    await settled();
+    await expect.poll(() => threads.get(a.id).status).toBe("running");
     const b = await threads.create({ name: "B", agent: "codex", place: "folder", queued: queued("next") });
 
     const release = threads.leases.release.bind(threads.leases);
@@ -55,14 +55,15 @@ describe("tasks in the user's folder", () => {
       agents[0]!.event(started("2"));
     };
     agents[0]!.event(ended("1"));
+    // The first turn is stored as over before its leases are let go, and the second one after that.
+    await expect.poll(() => !once && threads.get(a.id).status).toBe("running");
     await settled();
-    expect(threads.get(a.id).status).toBe("running");
     expect(threads.get(b.id).queued?.text).toBe("next");
     expect(agents).toHaveLength(1);
 
     // The one that waited goes as soon as that turn is over too.
     agents[0]!.event(ended("2"));
-    await vi.waitFor(() => expect(threads.get(b.id).queued).toBeNull(), 5000);
+    await expect.poll(() => threads.get(b.id).queued).toBeNull();
     await runner.dispose();
   });
 
@@ -243,7 +244,7 @@ describe("closing the project while a copy is being made", () => {
     };
     const sending = waited ? runner.start(t.id) : runner.send(t.id, "more");
     const outcome = sending.then(() => null, (err: Error) => err.message);
-    await vi.waitFor(() => expect(runner.isBusy(t.id)).toBe(true));
+    await expect.poll(() => runner.isBusy(t.id)).toBe(true);
     // A refresh meanwhile keeps this runner, so that no other one takes the task as well.
     expect(runner.hasSessions()).toBe(true);
     await runner.dispose();
