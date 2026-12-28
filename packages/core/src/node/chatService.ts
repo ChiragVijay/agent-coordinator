@@ -61,8 +61,6 @@ interface Turn {
 /** After this many follow-ups in a row the coordinator checks with the user before it starts more. */
 export const MAX_FOLLOW_UPS = 3;
 
-/** The most dismissed cards the coordinator is reminded of, latest first out of a long conversation. */
-const DISMISSED_TOLD = 20;
 /** The chat's lease, kept in a folder of its own (`live/chat/`), where no thread's lease can be. */
 const LEASE = "turn";
 /** A turn that was asked to stop and has not by then is ended by closing the agent. */
@@ -549,11 +547,21 @@ export class ChatService {
     const headings = before.flatMap((e) =>
       e.type === "agent-message" ? e.payload.memory.filter((c) => c.undo && undone.includes(c.undo.id)).map((c) => c.heading) : [],
     );
-    const gone = (isNew ? before : since).flatMap((e) => (e.type === "suggestion-done" && e.payload.outcome === "dismissed" ? [e.payload.suggestionId] : []));
-    const dismissed = before.flatMap((e) =>
-      e.type === "agent-message" ? e.payload.suggestions.filter((s) => gone.includes(s.id)).map((s) => (s.type === "start-thread" ? s.name : `message to ${s.threadId}`)) : [],
-    );
-    return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)], dismissed: dismissed.slice(-DISMISSED_TOLD), unused: [...this.unused] });
+    const news = new Set(isNew ? before : since);
+    const open: string[] = [];
+    const dismissed: string[] = [];
+    const answers = new Map(before.flatMap((e) => (e.type === "suggestion-done" ? [[e.payload.suggestionId, e] as const] : [])));
+    for (const s of before.flatMap((e) => (e.type === "agent-message" ? e.payload.suggestions : []))) {
+      const card = s.type === "start-thread" ? s.name : `message to ${s.threadId}`;
+      const answer = answers.get(s.id);
+      if (!answer) {
+        // A message that its task can no longer get waits for nothing.
+        const target = s.type === "message-thread" ? briefs?.find((b) => b.thread.id === s.threadId)?.thread : null;
+        if (s.type === "start-thread" || (target && target.status !== "archived" && !target.merged)) open.push(card);
+      }
+      else if (answer.payload.outcome === "dismissed" && news.has(answer)) dismissed.push(card);
+    }
+    return projectContext(briefs, await memory.view(), { asksFirst: turn.asksFirst, undone: [...new Set(headings)], open, dismissed, unused: [...this.unused] });
   }
 
   /** The finished threads, with all of what each said last. */

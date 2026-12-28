@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { count, messageOf, slugify } from "../ids";
+import { commitMessage, count, messageOf, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
@@ -503,6 +503,13 @@ export class ThreadService {
   /** The checks before a merge, and the folder it would land in. */
   async preflight(id: string): Promise<Preflight> {
     return mergePreflight(this.git, this.repoRoot, this.get(id), { skip: this.worktreePaths(), lastTurn: await this.lastTurn(id) });
+  }
+
+  /** What the thread's work is committed with, unless the user writes something else. */
+  async commitMessage(id: string): Promise<string> {
+    const { records } = await this.store.readEvents(id);
+    const asked = records.find((e) => e.type === "user-message");
+    return commitMessage(this.get(id).name, asked?.type === "user-message" ? asked.payload.text : "");
   }
 
   /** When the agent last finished a turn, neither stopped nor failed, in ms. 0 when it never did. */

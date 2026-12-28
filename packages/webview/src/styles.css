@@ -124,7 +124,7 @@ pre {
 }
 
 /* Focused by the page itself to give the keyboard a starting point, not by the user. */
-[tabindex="-1"]:focus-visible:not([role="menuitem"]) {
+[tabindex="-1"]:focus-visible:not([role="menuitem"], [role="radio"]) {
   outline: none;
 }
 
@@ -231,8 +231,8 @@ pre {
   gap: 8px;
 }
 
-/* Three buttons in a row at the narrowest width. */
-.card.suggestion > .row {
+/* All of a card's buttons in one row, also in a narrow sidebar. */
+.card:is(.suggestion, .offer) > .row {
   column-gap: 2px;
 }
 
@@ -250,6 +250,51 @@ pre {
   flex-direction: column;
   gap: 8px;
   padding: 8px 12px 12px;
+}
+
+/* In a low sidebar the message box and the buttons stay in sight, and what the offer says scrolls. */
+.foot:has(> .offer) {
+  min-height: 0;
+}
+
+.foot:has(> .offer) > *,
+.foot > .offer > * {
+  flex-shrink: 0;
+}
+
+/* When there is no room for even two lines of it, the buttons are what is cut off: nobody
+   should accept a command they cannot see. */
+.foot > .offer {
+  flex-shrink: 1;
+  min-height: 0;
+  overflow: clip;
+}
+
+.foot > .offer > p {
+  flex-shrink: 1;
+  min-height: 40px;
+  overflow-y: auto;
+}
+
+/* What would be copied and run matters more than why, so it is not the part that is cut off. */
+@media (max-height: 420px) {
+  .foot > .offer .why {
+    display: none;
+  }
+}
+
+/* Too low for it: the offer waits for more room, and Settings has it too. */
+@media (max-height: 270px), (max-width: 239px) and (max-height: 350px) {
+  .foot > .offer {
+    display: none;
+  }
+}
+
+/* A long message needs that room while it is written. */
+@media (max-height: 540px) {
+  .foot:has(textarea:not(:placeholder-shown)) > .offer {
+    display: none;
+  }
 }
 
 .foot .grow {

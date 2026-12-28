@@ -6,6 +6,7 @@ import { ModelCatalog, ModelChoice, NO_CHOICE } from "./models";
 import { z } from "zod";
 import { ChatEvent, ChatState } from "./chat";
 import { DiffStats, ThreadDiff } from "./diff";
+import { MAX_COMMIT_MESSAGE } from "./ids";
 import { DEFAULT_LIMIT, MAX_LIMIT } from "./queue";
 import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, Place, Setup, StorageMode, Thread, ThreadEvent } from "./schema";
 
@@ -243,7 +244,7 @@ export const WebviewMessage = z.discriminatedUnion("type", [
     type: z.literal("mergeThread"),
     id,
     strategy: MergeStrategy,
-    message: z.string().trim().min(1).max(10_000),
+    message: z.string().trim().min(1).max(MAX_COMMIT_MESSAGE),
     /** Removes the worktree and the branch, and archives the thread. */
     tidy: z.boolean(),
   }),

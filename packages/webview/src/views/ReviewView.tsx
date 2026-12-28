@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
-import { count, type DiffFile, diffStats, hasTurnInProgress, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
+import { count, type DiffFile, diffStats, hasTurnInProgress, MAX_COMMIT_MESSAGE, type MergeCheck, type MergeFailure, type Thread } from "@agent-coordinator/core";
 import { ErrorBar } from "../components/ErrorBar";
 import { FilePath } from "../components/FilePath";
 import { placeFocus } from "../components/focus";
@@ -266,7 +266,7 @@ function MergeSheet({ thread: t, onClose }: { thread: Thread; onClose: () => voi
                   <textarea
                     className="input"
                     rows={2}
-                    maxLength={10_000}
+                    maxLength={MAX_COMMIT_MESSAGE}
                     value={message}
                     onChange={(e) => setDraft(mergeBox(t.id), e.target.value)}
                     onKeyDown={(e) => {

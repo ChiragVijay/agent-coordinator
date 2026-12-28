@@ -127,10 +127,10 @@ export function OfferSetup() {
     focusComposer();
   };
   return (
-    <section className="card" aria-label="Worktree setup">
+    <section className="card offer" aria-label="Worktree setup">
       <strong>Set up each new task?</strong>
       <p>
-        Tasks change code in a fresh copy, which has only what is in git. This first{" "}
+        <span className="why">Tasks change code in a fresh copy, which has only what is in git. </span>This first{" "}
         {files.length > 0 && (
           <span title={files.join(", ")}>
             copies in{" "}

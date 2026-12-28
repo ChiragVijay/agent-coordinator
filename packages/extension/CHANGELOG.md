@@ -12,7 +12,7 @@
 - A finished task's folder that Windows would not delete, because a program had a file in it open, no longer leaves the task stuck.
 - Merging works with `merge.ff` set in your git config, and **Restart Codex** clears the error once Codex is back.
 - On Windows, a project kept in the repo (`.coordinator/`) opens again, and two windows can no longer start the same task at once.
-- The coordinator hears of a card you dismissed, and no longer says that it waits for you.
+- The coordinator hears of a card you dismissed, knows which ones still wait for you, and no longer mixes them up.
 - The memory keeps itself up to date from the conversation and from finished tasks. Each change can be undone, and changing or removing your own words is always asked first.
 - Right-click a task for everything you can do with it. **Mark as done** settles one that waits for you without merging it, and **Archive** puts it away. Both are on the row too when you point at it, and both can be undone.
 - While an agent works you see its latest steps, how long it has worked and what it is doing. When it is done, all of that folds into one line, **Worked for 2m 14s**, above its answer.
@@ -33,6 +33,7 @@
 - A repository without a commit says that tasks need one before you write a task.
 - Pause and Resume are gone; they only disabled the message box.
 - Review a task's changes and merge them into its base branch as a squash or a merge commit. Conflicts stop the merge before the base branch changes.
+- The commit message of a merge has the whole task under its name, and you can change it before you merge.
 - Reviews highlight code and the words that changed (drawn with [@pierre/diffs](https://diffs.com)). Click a file or a line to open it there in VS Code's diff editor, or open all changes in one editor. Files a task edited open from its log too.
 - Home and each task show how full their context is.
 - An update that changes what the coordinator can do reaches conversations that already exist: it carries on in a new Codex session that knows what was said. If part of its reply cannot be used, the reply says so.

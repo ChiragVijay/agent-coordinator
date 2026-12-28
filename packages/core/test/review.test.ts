@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { cleanupCandidates, folderSize, unneededCopies, whyRemovable } from "../src/node/cleanup";
+import { nameFromTask } from "../src/index";
 import { exists } from "../src/node/fsutil";
 import { Git } from "../src/node/git";
 import { mergePreflight, threadDiff } from "../src/node/review";
@@ -63,6 +64,20 @@ describe("threadDiff", () => {
 });
 
 describe("merge", () => {
+  it.each(["squash", "merge"] as const)("has the whole task in the commit message, which the name cuts short (%s)", async (strategy) => {
+    const { repo, threads } = await setup();
+    const task = "In greeting.js, change the GREETING constant from Hello to Good morning.\n\n# Also\nKeep the tests green.";
+    const t = await threads.create({ name: nameFromTask(task), agent: "codex" });
+    expect(await threads.commitMessage(t.id)).toBe("In greeting.js, change the GREETING constant from…");
+    await threads.record(t.id, [{ type: "user-message", payload: { text: task, by: "user" } }]);
+    await threads.record(t.id, [{ type: "user-message", payload: { text: "Now the docs", by: "user" } }]);
+    const message = await threads.commitMessage(t.id);
+    writeFileSync(path.join(t.worktreePath!, "greeting.js"), "Good morning\n");
+    expect((await threads.merge(t.id, { ...opts, strategy, message })).result.ok).toBe(true);
+    expect(git(repo, "log", "-1", "--format=%s").trim()).toBe("In greeting.js, change the GREETING constant from…");
+    expect(git(repo, "log", "-1", "--format=%b").trim()).toBe(task);
+  });
+
   it("squashes the thread into main, committing its loose work first, then cleans up", async () => {
     const { repo, threads, t, wt } = await setup();
     writeFileSync(path.join(wt, "feature.txt"), "feature\n");
