@@ -190,7 +190,7 @@ describe("Codex session", () => {
       const ask = await rec.next("approval-request");
       expect(ask.payload.title).toMatch(/helper\.txt outside its folder$/);
       await rec.next("turn-complete");
-      await vi.waitFor(() => expect(log).toContain("codex stderr: helper was told decline"));
+      await expect.poll(() => log).toContain("codex stderr: helper was told decline");
       expect(session.respond(ask.payload.requestId, "allow")).toBe(false);
     } finally {
       await session.dispose();
@@ -213,7 +213,7 @@ describe("Codex session", () => {
   it("ends the agent process when a stopped turn leaves a command running", async () => {
     const { rec, session } = await start();
     await session.send("leave a command in the background");
-    await vi.waitFor(() => expect(rec.activity).toContain("Running sleep 60"));
+    await expect.poll(() => rec.activity).toContain("Running sleep 60");
     await session.interrupt();
     await rec.next("turn-complete");
     expect((await rec.next("tool-call")).payload).toMatchObject({ title: "sleep 60", status: "interrupted" });

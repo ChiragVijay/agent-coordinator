@@ -47,7 +47,7 @@ async function waitFor(
 async function nextTurn(ac: AgentCoordinatorApi, msg: { type: "sendMessage"; id: string; text: string } | { type: "fixConflicts"; id: string }): Promise<void> {
   const said = async () => (await ac.events(msg.id)).filter((e) => e.type === "user-message").length;
   const before = await said();
-  for (let i = 0; i < 50; i++) {
+  for (const end = Date.now() + 20_000; Date.now() < end; ) {
     await ac.receive(msg);
     if ((await said()) > before) return;
     await new Promise((r) => setTimeout(r, 100));

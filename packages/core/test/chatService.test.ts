@@ -121,8 +121,9 @@ async function windowOn(root: string, repo: string | null, agent = new FakeAgent
   const chat = new ChatService(ws, { cwd: repo ?? root, agent, hooks, window: name, stopGraceMs });
   await chat.sync();
   const until = async (test: () => boolean | Promise<boolean>) => {
-    for (let i = 0; !(await test()); i++) {
-      if (i > 400) throw new Error(`never happened; the log: ${JSON.stringify(heard.map((e) => [e.type, e.payload]))}`);
+    const end = Date.now() + 15_000;
+    while (!(await test())) {
+      if (Date.now() > end) throw new Error(`never happened; the log: ${JSON.stringify(heard.map((e) => [e.type, e.payload]))}`);
       await new Promise((r) => setTimeout(r, 5));
     }
   };

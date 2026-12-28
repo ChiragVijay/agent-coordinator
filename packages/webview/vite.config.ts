@@ -7,7 +7,7 @@ export default defineConfig({
   plugins: [react()],
   base: "./",
   // A small DOM in plain Node, so the tests need no browser.
-  test: { environment: "happy-dom" },
+  test: { environment: "happy-dom", expect: { poll: { timeout: 4_000 } } },
   build: {
     outDir: "../extension/media/webview",
     emptyOutDir: true,

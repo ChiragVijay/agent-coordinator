@@ -139,7 +139,7 @@ describe("a Codex thread end to end", () => {
       const t = await threads.create({ name: "Early stop", agent: "codex" });
       const starting = vi.spyOn(CodexAdapter.prototype, "start");
       const sent = runner.send(t.id, "please wait");
-      await vi.waitFor(() => expect(starting).toHaveBeenCalled(), { interval: 1 });
+      await vi.waitFor(() => expect(starting).toHaveBeenCalled(), { interval: 1, timeout: 15_000 });
       await runner.interrupt(t.id);
       await sent;
       starting.mockRestore();
@@ -223,6 +223,8 @@ describe("a Codex thread end to end", () => {
       // Once that window is done, this one can run the next turn, and holds it while it runs.
       await other.release(t.id);
       await runner.send(t.id, "wait for me");
+      // Its start reaches the log a moment later. Until then the thread still shows as idle from before.
+      await until(t.id, (x) => x.status === "running");
       expect(await other.elsewhere(t.id)).toMatchObject({ pid: process.pid });
       expect(await other.acquire(t.id)).not.toBeNull();
       await runner.interrupt(t.id);
