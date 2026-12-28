@@ -473,9 +473,15 @@ describe("Agent Coordinator in VS Code", () => {
       const events = (id: string) => ac.events(id).then((all) => all.map((e) => e.type));
       try {
         await ac.receive({ type: "loadSetup" });
-        assert.deepEqual(posted.find((m) => m.type === "setup"), { type: "setup", setup: { command: "", files: [] }, suggested: { command: "", files: [".env"] } });
-        await ac.receive({ type: "saveSetup", setup: { command: "echo ready", files: [".env"] } });
+        assert.deepEqual(posted.find((m) => m.type === "setup"), { type: "setup", setup: { command: "", files: [] }, suggested: { command: "", files: [".env"] }, answered: false });
+        // "No thanks" saves none, and is an answer too.
+        posted.length = 0;
+        await ac.receive({ type: "saveSetup", setup: {} });
+        assert.deepEqual(posted.find((m) => m.type === "setup"), { type: "setup", setup: { command: "", files: [] }, suggested: { command: "", files: [".env"] }, answered: true });
+        // A task started before the answer is saved still gets it.
+        const saving = ac.receive({ type: "saveSetup", setup: { command: "echo ready", files: [".env"] } });
         await ac.receive({ type: "createThread", name: "Set up", agent: "codex", task: "hello" });
+        await saving;
         const state = await waitFor(ac, (s) => thread(s, "Set up")?.said !== null && thread(s, "Set up")?.status === "idle", (s) => thread(s, "Set up"));
         const t = thread(state, "Set up")!;
         assert.equal(readFileSync(path.join(t.worktreePath!, ".env"), "utf8"), "TOKEN=1\n");

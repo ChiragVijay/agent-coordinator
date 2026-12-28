@@ -8,7 +8,7 @@ import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
 import { MessageFoot } from "../components/MessageFoot";
 import { ModelPicker } from "../components/ModelPicker";
-import { Activity, AgentNotice, Announce, CommitFirst, noCommit, NoRepo, Problem } from "../components/notices";
+import { Activity, AgentNotice, Announce, CommitFirst, noCommit, NoRepo, OfferSetup, Problem } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
 import { markOf, needsYou, type Now, useNow, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
@@ -65,6 +65,7 @@ export function ChatView() {
       <footer className="foot">
         {notReady && <AgentNotice agent={notReady} />}
         {!canStart && offersTask(events, done) && <CommitFirst />}
+        {canStart && !notReady && <OfferSetup />}
         <Composer
           box={CHAT_BOX}
           who="the coordinator"

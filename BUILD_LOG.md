@@ -115,3 +115,9 @@ One dated line per decision or surprise.
   - What the coordinator is told since "the last turn" counts from the last turn it answered, and a new session is told of the dismissed cards of the whole conversation, the last 20.
   - A refresh while a copy was being made disposed the runner under it, so two could take one task.
 - 2026-12-27: The themes are tiles in their own colors, three to a row, in place of a list with two-tone dots. Up and down follow the columns; the number of them is read from the layout.
+- 2026-12-27: The suggested worktree setup is also offered on Home and on the New task page, in one card, until the first task with a copy of its own is there. People who never open Settings missed it.
+  - It adds no other way to save or run anything: **Use this setup** sends what the card shows, as Settings does. **No thanks** saves the choice as it is, which is none. That the file is there is what says the user has answered, so nothing else is kept.
+  - One card at a time: a missing Codex or a missing first commit comes first.
+  - A task started while the choice is still being saved waits for that, so it gets the setup.
+  - A `.env` that is a link to outside the project is not suggested any more, since saving it is refused.
+- 2026-12-27: The runner tests could go on when another task than the one they waited for changed, and now and then failed in CI for it. They wait for their own now.

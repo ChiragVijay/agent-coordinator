@@ -1,6 +1,6 @@
-import type { Place } from "@agent-coordinator/core";
+import { hasCopy, type Place } from "@agent-coordinator/core";
 import { MAX_MESSAGE } from "../components/Composer";
-import { AgentNotice, CommitFirst, noCommit, NoRepo } from "../components/notices";
+import { AgentNotice, CommitFirst, noCommit, NoRepo, OfferSetup } from "../components/notices";
 import { ModelPicker } from "../components/ModelPicker";
 import { PageHead } from "../components/PageHead";
 import { type Option, Pick } from "../components/Pick";
@@ -101,6 +101,7 @@ export function NewThread({ screen }: { screen: Screen }) {
         </div>
         {notReady && <AgentNotice agent={notReady} />}
         <p className="muted small">{ABOUT[place](app.repo.branch)}</p>
+        {!empty && !notReady && hasCopy({ place }) && <OfferSetup />}
       </div>
     </form>
   );

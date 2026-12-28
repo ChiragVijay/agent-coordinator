@@ -83,6 +83,8 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?view=settings", /Start tasks by itself.*Tasks at once.*5.*Update by itself.*On this computer.*agent-coordinator\.worktrees.*Restart the coordinator/],
   ["?view=settings", /Setup command.*Files to copy.*Suggested: pnpm install and \.env, packages\/extension\/\.env\.local/],
   ["?view=settings&setup=saved", "Setup command"],
+  ["?threads=none", /Set up each new task\?.*This first copies in \.env, packages\/extension\/\.env\.local, then runs pnpm install there with your permissions\.Use this setupNo thanks/],
+  ["?view=new-thread&threads=none", /Set up each new task\?.*This first copies in \.env, packages\/extension\/\.env\.local, then runs pnpm install there with your permissions\.Use this setupNo thanks/],
   ["?thread=routing-evals&setup=running", /Write the first ten routing evals\..*Working · Setting up.*Codex starts once its copy is set up/],
   ["?thread=routing-evals&setup=failed", /Write the first ten routing evals\..*Setup did not finishThe setup command failed \(exit 1\)\.Try againStart anywayShow output/],
   ["?thread=routing-evals&setup=asks", /Set up this copy\?This task has commits of its own.*Run setupStart anyway/],
@@ -127,6 +129,78 @@ describe("the whole way through", () => {
     onHost({ type: "state", state: { ...app!, project: { ...app!.project!, root: "/elsewhere" } } });
     await pass(100);
     expect(box("Setup command").value).toBe("pnpm install");
+    check();
+  });
+
+  it("offers a setup until the user has answered, and saves only what it showed", async () => {
+    const offer = "Set up each new task?";
+    await open("?view=new-thread&threads=none");
+    await type("What should Codex do?", "Add a restart test");
+    await click("Use this setup");
+    expect(text()).not.toContain(offer);
+    expect(text()).toContain("New tasks get this setup. You can change it in Settings.");
+    expect(useStore.getState().setup).toMatchObject({ answered: true, setup: { command: "pnpm install", files: [".env", "packages/extension/.env.local"] } });
+    // What was typed is still there, and Enter starts it.
+    expect(document.activeElement).toBe(control("What should Codex do?"));
+    expect((control("What should Codex do?") as HTMLTextAreaElement).value).toBe("Add a restart test");
+    useStore.getState().go({ at: "chat" });
+    await pass(100);
+    expect(text()).not.toContain(offer);
+    check();
+
+    await close();
+    await open("?threads=none");
+    await click("No thanks");
+    expect(text()).not.toContain(offer);
+    expect(text()).toContain("New tasks get no setup. You can add one in Settings.");
+    expect(useStore.getState().setup).toMatchObject({ answered: true, setup: { command: "", files: [] } });
+    await reopen();
+    expect(text()).not.toContain(offer);
+    // Another project, with more files than fit.
+    const { onHost } = useStore.getState();
+    const files = ["a", "b", "c", "d", "e"].map((x) => `${x}/.env`);
+    onHost({ type: "setup", setup: { command: "", files: [] }, suggested: { command: "", files }, answered: false });
+    await pass(20);
+    expect(text()).toContain("This first copies in a/.env, b/.env, c/.env and 2 more files.Use this setup");
+    onHost({ type: "setup", setup: { command: "", files: [] }, suggested: { command: "", files: [] }, answered: false });
+    await pass(20);
+    expect(text()).not.toContain(offer);
+    // Settings still has the suggestion.
+    useStore.getState().go({ at: "settings" });
+    await pass(100);
+    expect(text()).toContain("Suggested: pnpm install");
+    check();
+  });
+
+  it("offers no setup where it would not matter, or one more thing comes first", async () => {
+    const offer = "Set up each new task?";
+    for (const search of ["", "?view=new-thread", "?threads=none&setup=saved", "?threads=none&codex=missing", "?view=new-thread&threads=none&codex=missing", "?view=new-thread&threads=none&repo=empty"]) {
+      await open(search);
+      expect(text(), search).not.toContain(offer);
+      check();
+      await close();
+    }
+    // A task without a copy of its own has nothing to set up.
+    await open("?view=new-thread&threads=none");
+    expect(text()).toContain(offer);
+    await click("Where it works: Auto");
+    await click(/^Read-only/);
+    expect(text()).not.toContain(offer);
+    // Such a task is not the first one that needs a setup; one with a copy is.
+    await type("What should Codex do?", "Look around");
+    await click("Start");
+    await pass(3000);
+    useStore.getState().go({ at: "chat" });
+    await pass(100);
+    expect(text()).toContain(offer);
+    useStore.getState().go({ at: "new-thread" });
+    await pass(50);
+    await type("What should Codex do?", "Fix it");
+    await click("Start");
+    await pass(3000);
+    useStore.getState().go({ at: "chat" });
+    await pass(100);
+    expect(text()).not.toContain(offer);
     check();
   });
 

@@ -57,7 +57,12 @@ export async function suggestSetup(git: Git, root: string): Promise<Setup> {
     break;
   }
   const ignored = await git.ignoredEntries(root).catch(() => []);
-  return { command, files: ignored.filter((f) => /(^|\/)(\.env(\.[^/]+)?|\.dev\.vars)$/.test(f)).slice(0, 20) };
+  const files: string[] = [];
+  for (const file of ignored.filter((f) => /(^|\/)(\.env(\.[^/]+)?|\.dev\.vars)$/.test(f)).slice(0, 20)) {
+    // One that could not be copied, such as a link to outside the project, would only be refused.
+    if (await sourceOf(root, file).catch(() => null)) files.push(file);
+  }
+  return { command, files };
 }
 
 /**

@@ -20,7 +20,7 @@
  *   threads=none|many|elsewhere|long
  *   start=ask                       the coordinator asks before it starts tasks
  *   setup=running|failed|asks       where setting up the copy of routing-evals stands
- *   setup=saved                     the Settings page has a setup already
+ *   setup=saved                     there is a setup already, so none is offered with threads=none
  *   create=refused                  Start ends in an error
  *   merge=blocked|conflict          checks that fail
  *   merge=fails|refused             a merge that stops at a conflict, or that a commit hook refuses
@@ -80,6 +80,7 @@ export function installDevHost(search = location.search): void {
   const chat = sampleChat(is);
   const state = sampleState(is, logs, diffs);
   let setup: Setup = is("setup", "saved") ? SUGGESTED : NO_SETUP;
+  let answered = is("setup", "saved");
   /** Bumped to stop a turn that is being played. */
   const runs = new Map<string, number>();
   let answers = 0;
@@ -317,12 +318,13 @@ export function installDevHost(search = location.search): void {
       case "setThreadModel":
         return record(msg.id, { type: "model-changed", payload: { model: msg.model } });
       case "loadSetup":
-        return post({ type: "setup", setup, suggested: SUGGESTED });
+        return post({ type: "setup", setup, suggested: SUGGESTED, answered });
       case "saveSetup": {
         const missing = msg.setup.files?.find((f) => !SUGGESTED.files.includes(f));
         if (missing) return fail(`There is no ${missing} in this project.`);
         setup = { ...setup, ...(msg.setup as Partial<Setup>) };
-        return post({ type: "setup", setup, suggested: SUGGESTED });
+        answered = true;
+        return post({ type: "setup", setup, suggested: SUGGESTED, answered });
       }
       case "showSetup":
         return;

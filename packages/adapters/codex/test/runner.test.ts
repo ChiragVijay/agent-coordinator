@@ -25,14 +25,14 @@ async function setup() {
   const bin = fakeCodex();
   const stored: ThreadEvent[] = [];
   const finished: [string, string][] = [];
-  const waiters: { test: (t: ReturnType<typeof threads.get>) => boolean; resolve: () => void }[] = [];
+  const waiters: { id: string; test: (t: ReturnType<typeof threads.get>) => boolean; resolve: () => void }[] = [];
   const runner = new AgentRunner(
     threads,
     (agent) => (agent === "codex" ? new CodexAdapter({ override: () => bin, clientVersion: "test" }) : null),
     {
       changed: (id, events) => {
         stored.push(...events);
-        for (const w of waiters.slice()) if (w.test(threads.get(id))) w.resolve();
+        for (const w of waiters.slice()) if (w.id === id && w.test(threads.get(id))) w.resolve();
       },
       delta: () => undefined,
       activity: () => undefined,
@@ -43,7 +43,7 @@ async function setup() {
     },
   );
   const until = (id: string, test: (t: ReturnType<typeof threads.get>) => boolean) =>
-    test(threads.get(id)) ? Promise.resolve() : new Promise<void>((resolve) => waiters.push({ test, resolve }));
+    test(threads.get(id)) ? Promise.resolve() : new Promise<void>((resolve) => waiters.push({ id, test, resolve }));
   return { repo, root, threads, runner, stored, finished, until };
 }
 

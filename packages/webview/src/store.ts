@@ -71,8 +71,8 @@ interface UiStore {
   /** How merges went that went through. One that failed is in the state, as `mergeFailed`. */
   mergeResults: Record<string, Extract<MergeResult, { ok: true }>>;
   cleanup: CleanupCandidate[] | null;
-  /** How new worktrees are set up, once the Settings page has asked. */
-  setup: { setup: Setup; suggested: Setup } | null;
+  /** How new worktrees are set up, once a page has asked. */
+  setup: { setup: Setup; suggested: Setup; answered: boolean } | null;
   busy: string | null;
   error: string | null;
   /** Good news about something that is not on this page any more, and what takes it back. */
@@ -259,7 +259,7 @@ export const useStore = create<UiStore>((set, get) => ({
         set({ cleanup: msg.candidates });
         return;
       case "setup":
-        set({ setup: { setup: msg.setup, suggested: msg.suggested } });
+        set({ setup: { setup: msg.setup, suggested: msg.suggested, answered: msg.answered } });
         return;
       case "openCleanup":
         s.go(over("cleanup", s.screen));

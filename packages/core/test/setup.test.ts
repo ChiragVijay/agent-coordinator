@@ -216,6 +216,9 @@ describe("the choice of setup", () => {
     await expect(saveSetup(file, { files: ["README.md"] }, g, repo)).rejects.toThrow(/does not ignore README\.md/);
     await expect(saveSetup(file, { files: ["../x"] }, g, repo)).rejects.toThrow(/not a file in this project/);
     expect((await readSetup(file)).files).toEqual([".env"]);
+    // An answer that changes nothing.
+    await saveSetup(file, {}, g, repo);
+    expect(await readSetup(file)).toEqual({ command: "pnpm install", files: [".env"] });
     // A file that is gone by now is no reason to refuse another command.
     rmSync(path.join(repo, ".env"));
     await saveSetup(file, { command: "" }, g, repo);
@@ -229,6 +232,8 @@ describe("the choice of setup", () => {
     writeFileSync(path.join(repo, "api", ".env.local"), "");
     mkdirSync(path.join(repo, "node_modules"));
     writeFileSync(path.join(repo, "node_modules", ".env"), "");
+    // Saving a link to outside the project is refused, so it is not suggested either.
+    symlinkSync(tempDir(), path.join(repo, ".env.shared"), "junction");
     const { command, files } = await suggestSetup(new Git(), repo);
     expect(command).toBe("pnpm install");
     expect(files.sort()).toEqual([".env", "api/.env.local"]);
