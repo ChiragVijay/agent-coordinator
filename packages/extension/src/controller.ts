@@ -823,7 +823,7 @@ export class Controller implements vscode.Disposable {
   private async postPreflight(threads: ThreadService, id: string): Promise<void> {
     if (!this.git || !this.repo.ok) throw new Error("Tasks need a git repository.");
     const pre = await threads.preflight(id);
-    this.post({ type: "mergePreflight", threadId: id, checks: pre.checks, message: threads.get(id).name });
+    this.post({ type: "mergePreflight", threadId: id, checks: pre.checks, message: await threads.commitMessage(id) });
   }
 
   private async initRepository(): Promise<void> {

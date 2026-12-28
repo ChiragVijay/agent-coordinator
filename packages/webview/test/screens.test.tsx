@@ -2,6 +2,7 @@
  * Renders every screen and state the dev host can show. A thrown error, a React warning or any
  * other console error fails the test, so a page that would come up blank never ships.
  */
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MergeFailure } from "@agent-coordinator/core";
 import { CHAT_BOX, TASK_BOX, threadBox, useStore } from "../src/store";
@@ -249,6 +250,8 @@ describe("the whole way through", () => {
     await pass(200);
     await click("Merge…");
     await pass(500);
+    // Under the task's name, all of what it was asked to do.
+    expect((control("Commit message") as HTMLTextAreaElement).value).toMatch(/^Restart test\n\n\S/);
     await click("Merge and clean up");
     await pass(900);
     // Nothing is left to do there, so it goes back to where the task was opened, and says what happened.
@@ -391,6 +394,21 @@ describe("the whole way through", () => {
     expect(seen).toEqual(["Dark", "Dracula", "Auto", "Dracula", "Dark", "Paper", "Dark", "Midnight", "Solarized", "Auto", "Solarized", "Auto"]);
     expect(control("Dark").getAttribute("aria-checked")).toBe("true");
     check();
+  });
+
+  it("shows where the keyboard is among the themes, also on one that is not in use", async () => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = readFileSync("src/styles.css", "utf8");
+    try {
+      await open("?view=settings");
+      await click("Theme: Auto");
+      await press("Auto", "ArrowRight");
+      expect(nameOf(document.activeElement!)).toBe("Light");
+      expect(getComputedStyle(document.activeElement!).outline).toContain("solid");
+      check();
+    } finally {
+      style.remove();
+    }
   });
 
   it("starts a task in one step, renames, archives and restores it", async () => {

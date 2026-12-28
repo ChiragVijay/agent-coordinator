@@ -40,6 +40,7 @@ import {
   type ApprovalDecision,
   type ChatEvent,
   type CleanupCandidate,
+  commitMessage,
   diffStats,
   hasCopy,
   type HostMessage,
@@ -407,9 +408,11 @@ export function installDevHost(search = location.search): void {
       case "loadDiff":
         await wait(150);
         return post({ type: "diff", threadId: msg.id, diff: diffs.get(msg.id) ?? null, error: null });
-      case "mergePreflight":
+      case "mergePreflight": {
         await wait(400);
-        return post({ type: "mergePreflight", threadId: msg.id, checks: checks(is), message: thread(msg.id).name });
+        const asked = logs.get(msg.id)?.find((e) => e.type === "user-message");
+        return post({ type: "mergePreflight", threadId: msg.id, checks: checks(is), message: commitMessage(thread(msg.id).name, asked?.type === "user-message" ? asked.payload.text : "") });
+      }
       case "mergeThread": {
         state.merging = [msg.id];
         if (thread(msg.id).markedDone) record(msg.id, { type: "marked-done", payload: { done: false } });

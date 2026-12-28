@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { count, messageOf, slugify } from "../ids";
+import { commitMessage, count, messageOf, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
@@ -505,6 +505,13 @@ export class ThreadService {
     return mergePreflight(this.git, this.repoRoot, this.get(id), { skip: this.worktreePaths(), lastTurn: await this.lastTurn(id) });
   }
 
+  /** What the thread's work is committed with, unless the user writes something else. */
+  async commitMessage(id: string): Promise<string> {
+    const { records } = await this.store.readEvents(id);
+    const asked = records.find((e) => e.type === "user-message");
+    return commitMessage(this.get(id).name, asked?.type === "user-message" ? asked.payload.text : "");
+  }
+
   /** When the agent last finished a turn, neither stopped nor failed, in ms. 0 when it never did. */
   private async lastTurn(id: string): Promise<number> {
     const { records } = await this.store.readEvents(id);
@@ -540,7 +547,7 @@ export class ThreadService {
       const left = await this.git.unresolved(dir, base, dirty ? await this.git.snapshotCommit(dir) : branch, await this.lastTurn(id));
       if (left.length) return left;
       try {
-        if (dirty) await this.git.commitResolved(dir, t.name, base, branch);
+        if (dirty) await this.git.commitResolved(dir, await this.commitMessage(id), base, branch);
         // Only ignored files are left out of that commit, and git would overwrite those without a word.
         const inTheWay = await this.git.untrackedAmong(dir, await this.git.addedFiles(dir, branch, base));
         if (inTheWay.length) throw new Error(`it has files that git ignores in the task's copy: ${inTheWay.slice(0, 5).join(", ")}. Move or delete them there, then try again.`);

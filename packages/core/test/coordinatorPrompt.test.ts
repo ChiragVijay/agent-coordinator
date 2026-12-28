@@ -170,10 +170,17 @@ describe("what agents are told", () => {
     const first = thread();
     const second = thread({ id: "docs", name: "Docs", worktreePath: null, branch: null, queued: { text: "Write", by: "coordinator", after: "fix-login" } });
     const brief = [first, second].map((t) => ({ thread: t, changes: null }));
-    const text = projectContext(brief, memory({}), { asksFirst: "setting", undone: ["Goals"], dismissed: [], unused: [] });
+    const text = projectContext(brief, memory({}), { asksFirst: "setting", undone: ["Goals"], open: [], dismissed: [], unused: [] });
     expect(text).toContain('{"id":"docs","name":"Docs","status":"queued","waitsFor":"fix-login to be merged"}');
     expect(text).toContain("nothing starts until they click");
     expect(text).toContain("undid your last change to Goals");
+  });
+
+  it("names the latest cards that wait, and counts the rest", () => {
+    const open = Array.from({ length: 23 }, (_, i) => `Card ${i + 1}`);
+    const text = projectContext([], memory({}), { asksFirst: null, undone: [], open, dismissed: [], unused: [] });
+    expect(text).toContain('click or dismiss them: "Card 4", ');
+    expect(text).toContain('"Card 23", and 3 older ones.');
   });
 
   it("knows where a task works and what it builds on", () => {

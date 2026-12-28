@@ -19,13 +19,30 @@ export function slugify(name: string): string {
   return WINDOWS_RESERVED.test(slug) ? `${slug}-task` : slug;
 }
 
+/** What a line can end with that a name does without. */
+const ENDING = /[.:;,\s]+$/;
+
 /** A name from the task it is given: its first line, cut at a word to stay short. */
 export function nameFromTask(task: string): string {
-  const line = task.split("\n").find((l) => l.trim())?.trim().replace(/[.:;,\s]+$/, "") ?? "";
+  const line = task.split("\n").find((l) => l.trim())?.trim().replace(ENDING, "") ?? "";
   if (line.length <= 50) return line;
   const cut = line.slice(0, 50);
   const space = cut.lastIndexOf(" ");
   return `${(space > 20 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** The longest commit message that a merge takes. */
+export const MAX_COMMIT_MESSAGE = 10_000;
+
+/** What a task's work is committed with: its name, and under it what was asked for, where the name does not say all of it. */
+export function commitMessage(name: string, task: string): string {
+  const text = task.replace(/\r\n?/g, "\n").trim();
+  const [first = "", ...rest] = text.split("\n");
+  // A short first line is the name already.
+  const body = first.replace(ENDING, "") === name ? rest.join("\n").trim() : text;
+  if (!body) return name;
+  const message = `${name}\n\n${body}`;
+  return message.length > MAX_COMMIT_MESSAGE ? `${message.slice(0, MAX_COMMIT_MESSAGE - 1).trimEnd()}…` : message;
 }
 
 /** "1 file", "3 files". */

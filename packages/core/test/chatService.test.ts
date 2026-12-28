@@ -650,6 +650,30 @@ describe("suggestions", () => {
     expect(told[1]).not.toContain("dismissed these cards");
   });
 
+  it("are known to wait, for as long as they do", async () => {
+    const w = await suggested();
+    const told: string[] = [];
+    w.agent.onSend = (s, text) => {
+      told.push(text);
+      s.say("Here.");
+      s.end();
+    };
+    const ask = async (text: string) => {
+      await w.chat.ask(text);
+      await w.idle();
+      return told.at(-1)!;
+    };
+    const wait = "These cards of yours still wait for the user to click or dismiss them:";
+    expect(await ask("what is waiting?")).toContain(`${wait} "Add tests", "message to fix-login".`);
+    await w.chat.dismiss(w.start.id);
+    // One was dismissed, and the other is told of each time, not only right after that.
+    for (const again of [1, 2]) expect(await ask(`and now? ${again}`)).toContain(`${wait} "message to fix-login".`);
+    await w.chat.restart();
+    expect(await ask("fresh start")).toContain(`${wait} "message to fix-login".`);
+    await w.chat.take(w.message.id);
+    expect(await ask("anything left?")).not.toContain(wait);
+  });
+
   it("are known to be dismissed after a turn that never reached the coordinator, and in a new session", async () => {
     const w = await suggested();
     await w.chat.dismiss(w.start.id);
