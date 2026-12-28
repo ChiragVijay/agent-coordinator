@@ -2,9 +2,9 @@
 
 A VS Code extension that gives any repository a project coordinator: one conversation that knows the project and everything going on in it, a memory every agent starts with, and tasks that each run your own coding agent, in a git worktree when they change code.
 
-> **Status:** milestone M3 (unreleased; `0.1.0` is M1): the coordinator starts tasks and follows up on them, and Codex runs in them with review and merge. GitHub Copilot arrives in M4.
+> **Status:** milestone M3 (unreleased; `0.1.0` is M1): the coordinator starts tasks and follows up on them, and Codex runs in them with review and merge.
 
-![Home, Tasks, Settings and a review in several themes, with sample data](docs/sidebar.png)
+![Home, Tasks, a task that asks before it runs a command, and a review, in several themes and with sample data](docs/sidebar.png)
 
 ## How it works
 

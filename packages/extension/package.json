@@ -1,7 +1,7 @@
 {
   "name": "agent-coordinator",
   "displayName": "Agent Coordinator",
-  "description": "A project coordinator for your coding agents. Tell it what you want: it starts the tasks, follows them up and keeps the project memory.",
+  "description": "A project coordinator for Codex. Tell it what you want: it starts the tasks, follows them up and keeps the project memory.",
   "version": "0.1.0",
   "publisher": "chiragvijay",
   "license": "MIT",

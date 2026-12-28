@@ -24,6 +24,7 @@
 - Settings that are gone: `agentCoordinator.threads.model` and `.reasoning` are now `agentCoordinator.tasks.model` and `.reasoning`, and only `removeAfterMerge` is left of the `agentCoordinator.worktrees` settings. Set these again if you had changed them.
 - Start a task in one step: say what Codex should do. The task takes its name from that.
 - Codex runs in tasks, in a sandbox: it works inside the task's worktree without a question, and asks before it goes outside, uses the network or force-deletes files.
+- When Codex is not installed or signed in, the sidebar looks again by itself once you come back to VS Code, or when a `codex` command ends in its terminal.
 - A badge and a notification when a task needs you, and a notification when a turn or the coordinator is done while you are not looking.
 - Text you typed stays when the sidebar is hidden or a message is refused.
 - A calmer, simpler sidebar with one visual system in dark, light and high contrast themes. Long code lines wrap in reviews, and an approval says what Codex wants and why.

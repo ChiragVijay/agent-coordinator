@@ -1,6 +1,16 @@
 # Agent Coordinator
 
-**Preview.** Agent Coordinator gives any repository a project coordinator for the coding agents you already use. Say what you want, and it starts the tasks, follows up on them and tells you what is ready. You review and merge.
+**Preview.** Agent Coordinator gives any repository a project coordinator for Codex. Say what you want, and it starts the tasks, follows up on them and tells you what is ready. You review and merge.
+
+![Home, the task list, a task that asks before it runs a command, and a review, with sample data](https://raw.githubusercontent.com/ChiragVijay/agent-coordinator/main/docs/sidebar.png)
+
+## Get started
+
+1. Install the Codex CLI with `npm install -g @openai/codex`, then run `codex login`. It works with a ChatGPT plan that includes Codex, or with an OpenAI API key.
+2. Open a folder that is a git repository with at least one commit. The sidebar has a button for a folder without git, and says so when a first commit is missing.
+3. Open **Agent Coordinator** in the activity bar and say what you want done.
+
+If Codex is not installed or signed in yet, the sidebar says what to run, and notices when you are back.
 
 ## What works today
 
@@ -18,12 +28,9 @@
 - **Many windows, one project.** Every VS Code window on the same repository (a subfolder or a task's worktree included) shows the same tasks. A task working in one window shows as running in the others, which leave it to that window.
 - **Two storage modes.** Private extension storage by default, or `.coordinator/` in the repo so memory travels with the code (event logs stay git-ignored). Switch on the Settings page.
 
-## Coming next
+Agent Coordinator runs on your computer. It has no server of its own and no account to create. Codex sends its work to OpenAI, or to the model provider you set in Codex.
 
-- GitHub Copilot CLI running in tasks.
-- A local MCP server so other agents can read the project memory.
-
-Everything runs locally. There is no hosted backend and no account to create.
+This is an independent project. It is not made or endorsed by OpenAI.
 
 ## License
 
