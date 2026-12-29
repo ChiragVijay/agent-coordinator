@@ -15,12 +15,15 @@ export function releaseVersion(current, choice, isPublished) {
   if (part < 0) throw new Error(`Pick patch, minor, major or current, not "${choice}".`);
   if (!/^\d+\.\d+\.\d+$/.test(current)) throw new Error(`"${current}" in package.json is not a version like 1.2.3.`);
   if (!isPublished(current)) throw new Error(`${current} is not published yet. Pick "current" to publish it.`);
-  const next = current
-    .split(".")
-    .map((n, i) => (i < part ? n : i === part ? Number(n) + 1 : 0))
-    .join(".");
-  if (isPublished(next)) throw new Error(`${next} is published already, but package.json still says ${current}. Merge the tag v${next} into main first.`);
-  return next;
+  const raise = (part) =>
+    current
+      .split(".")
+      .map((n, i) => (i < part ? n : i === part ? Number(n) + 1 : 0))
+      .join(".");
+  // Whatever was picked: a later version that main does not know of has to get there first.
+  const ahead = [0, 1, 2].map(raise).find(isPublished);
+  if (ahead) throw new Error(`${ahead} is published already, but package.json still says ${current}. Use Re-run failed jobs on the run that published it, or merge the tag v${ahead} into main.`);
+  return raise(part);
 }
 
 /** The changelog with what was unreleased under the version. */

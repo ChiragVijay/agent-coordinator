@@ -107,14 +107,16 @@ Open **Actions**, pick **Publish**, press **Run workflow** and choose how to rai
 | `major` | 1.0.0 |
 | `current` | 0.2.0, the version in `packages/extension/package.json`. For the first release |
 
-It runs all the checks on Linux, Windows and macOS, publishes to the Visual Studio Marketplace, and then puts the version on `main`: in `package.json`, over what was **Unreleased** in the changelog, and as a tag such as `v0.2.0`. The tags say what is published, so a choice that would skip a version or publish one twice stops within a minute. **Only try it** does everything but publish.
+It runs all the checks on Linux, Windows and macOS, publishes to the Visual Studio Marketplace, and then puts the version on `main`: in `package.json`, over what was **Unreleased** in the changelog, and as a tag such as `v0.2.0`. A choice that would skip a version or publish one twice stops in the first minutes. **Only try it** does everything but publish.
 
-Write what is new under `## Unreleased` at the top of `packages/extension/CHANGELOG.md`; add that heading again after a release. Do not merge into `main` while a run is going: it stops before it publishes if `main` has changed. When the **publish** job itself fails, use **Re-run failed jobs** and not a new run.
+Write what is new under `## Unreleased` at the top of `packages/extension/CHANGELOG.md`; add that heading again after a release. Do not merge into `main` while a run is going: it stops before it publishes if `main` has changed. When a run fails, the error at its top says whether to use **Re-run failed jobs** or to start a new run.
 
 Before the first run, once:
 
-1. Make the repository public. The store page loads its picture from `main`, and its links lead here.
-2. On the Marketplace's [publisher page](https://marketplace.visualstudio.com/manage), open the publisher `chiragvijay`, then **Trusted Publishing** and **Create**. Policy name: anything, such as `Publish`. Repository owner `ChiragVijay`, repository `agent-coordinator`, workflow `publish.yml`, environment `release`. There is no token to store.
+1. Make the repository public. The store page loads its picture from `main`, its links lead here, and GitHub's free plan has the next step for public repositories only.
+2. In the repository's **Settings > Environments**, make an environment named `release`. Under **Deployment branches**, pick **Selected branches and tags** and add a rule for the branch `main`. Then nothing can be published from another branch.
+3. On the Marketplace's [publisher page](https://marketplace.visualstudio.com/manage), open the publisher `chiragvijay`, then **Trusted Publishing** and **Create**. Policy name: anything, such as `Publish`. Repository owner `ChiragVijay`, repository `agent-coordinator`, workflow `publish.yml`, environment `release`. There is no token to store.
+4. Run **Publish** with `current`.
 
 Open VSX is off unless it is ticked. It only accepts a trusted publisher for an extension that already exists, so its very first release is by hand: download the `release` package from a Publish run, run `npx ovsx publish agent-coordinator.vsix -p <token>`, register the trusted publisher, then delete the token.
 

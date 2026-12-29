@@ -54,6 +54,15 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Version **$version**" >> "$GITHUB_STEP_SUMMARY"
       - run: pnpm install --frozen-lockfile
+      # In the store without a tag: an earlier run published it, and only that run knows from which commit.
+      - name: Stop if the store has this version
+        run: |
+          if scripts/in-store.sh "$VERSION"; then
+            echo "::error::An earlier run published $VERSION, but did not finish. Open that run and use Re-run failed jobs there."
+            exit 1
+          fi
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
       - run: pnpm package
       - uses: actions/upload-artifact@v4
         with:
@@ -70,14 +79,12 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     permissions:
-      contents: write # the version, back to main
-      id-token: write # the short-lived token for the Marketplace and Open VSX
+      contents: read
+      id-token: write # the short-lived token for the Marketplace
     env:
       VERSION: ${{ needs.package.outputs.version }}
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -87,23 +94,36 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: release
-
-      # The version and the changelog are for the main this run started from.
-      - name: Stop if main has moved
-        if: github.run_attempt == 1
+      - name: Publish to the Visual Studio Marketplace
         run: |
-          git fetch origin main
-          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
-            echo "::error::Nothing was published: main has changed since this run started. Run it again."
+          # A try can fail after the store took the version. Then only the record is missing.
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && scripts/in-store.sh "$VERSION"; then
+            echo "$VERSION is in the store from an earlier try."
+            exit 0
+          fi
+          # The version and the changelog are for the main this run started from.
+          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]; then
+            echo "::error::Nothing was published: main has changed since this run started. Start a new run, and do not re-run this one."
+            exit 1
+          fi
+          cd packages/extension
+          if ! pnpm exec vsce publish --oidc --packagePath ../../agent-coordinator.vsix; then
+            echo "::error::Publishing $VERSION failed. The reason is in the log above. Once that is solved, use Re-run failed jobs."
             exit 1
           fi
 
-      # Only a re-run may find its version there already. A new run would record other code under it.
-      - name: Publish to the Visual Studio Marketplace
-        working-directory: packages/extension
-        run: pnpm exec vsce publish --oidc ${{ github.run_attempt > 1 && '--skip-duplicate' || '' }} --packagePath ../../agent-coordinator.vsix
-
-      # Before Open VSX, whose trouble should not leave the Marketplace's version unrecorded.
+  # Apart from publishing, so that trying this again never publishes anything.
+  record:
+    needs: [package, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - name: Record the version on main
         run: |
           git config user.name "github-actions[bot]"
@@ -114,16 +134,28 @@ jobs:
             git tag "v$VERSION"
             git push origin "v$VERSION"
           fi
-          # What was merged into main in the last seconds, or before a re-run, stays.
+          # What was merged into main in the meantime stays.
           git fetch origin main
           git checkout -B main origin/main
-          if ! git merge --no-edit "v$VERSION" || ! git push origin main; then
-            echo "::error::$VERSION is published, but main does not say so yet. In a clone: git checkout main && git pull --tags && git merge v$VERSION && git push"
-            exit 1
-          fi
+          git merge --no-edit "v$VERSION"
+          git push origin main
+      - name: Say what is left to do
+        if: failure()
+        run: |
+          echo "::error::$VERSION is published, but main does not say so yet. Use Re-run failed jobs, and do not start a new run. If that fails too, merge the tag v$VERSION into main by hand."
 
+  openvsx:
+    needs: record
+    if: inputs.openvsx
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write # the short-lived token for Open VSX
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
       - name: Publish to Open VSX
-        if: inputs.openvsx
         env:
           # Only while the repo is private: Open VSX shows a one-time registration
           # code when the trusted publisher is created. Delete the secret after

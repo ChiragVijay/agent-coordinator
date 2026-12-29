@@ -20,7 +20,7 @@ test("does not skip a version that nobody got", () => {
 });
 
 test("does not publish a version twice when main never heard of it", () => {
-  assert.throws(() => releaseVersion("0.2.0", "minor", published("0.2.0", "0.3.0")), /Merge the tag v0\.3\.0/);
+  for (const choice of ["patch", "minor", "major"]) assert.throws(() => releaseVersion("0.2.0", choice, published("0.2.0", "0.2.1")), /merge the tag v0\.2\.1/);
 });
 
 test("refuses anything else", () => {
