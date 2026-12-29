@@ -88,10 +88,20 @@ jobs:
         with:
           name: release
 
-      # A version that is there already is no error, so this job can be run again when a step failed.
+      # The version and the changelog are for the main this run started from.
+      - name: Stop if main has moved
+        if: github.run_attempt == 1
+        run: |
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
+            echo "::error::Nothing was published: main has changed since this run started. Run it again."
+            exit 1
+          fi
+
+      # Only a re-run may find its version there already. A new run would record other code under it.
       - name: Publish to the Visual Studio Marketplace
         working-directory: packages/extension
-        run: pnpm exec vsce publish --oidc --skip-duplicate --packagePath ../../agent-coordinator.vsix
+        run: pnpm exec vsce publish --oidc ${{ github.run_attempt > 1 && '--skip-duplicate' || '' }} --packagePath ../../agent-coordinator.vsix
 
       # Before Open VSX, whose trouble should not leave the Marketplace's version unrecorded.
       - name: Record the version on main
@@ -104,11 +114,11 @@ jobs:
             git tag "v$VERSION"
             git push origin "v$VERSION"
           fi
-          # What was merged into main meanwhile stays, and is not in this release.
+          # What was merged into main in the last seconds, or before a re-run, stays.
           git fetch origin main
           git checkout -B main origin/main
           if ! git merge --no-edit "v$VERSION" || ! git push origin main; then
-            echo "::error::$VERSION is published, but main does not say so yet. Merge the tag v$VERSION into main."
+            echo "::error::$VERSION is published, but main does not say so yet. In a clone: git checkout main && git pull --tags && git merge v$VERSION && git push"
             exit 1
           fi
 
@@ -124,4 +134,4 @@ jobs:
           if [ -n "$OVSX_REGISTRATION_CODE" ]; then
             args+=(--registrationCode "$OVSX_REGISTRATION_CODE")
           fi
-          npx --yes ovsx@1 "${args[@]}"
+          npx --yes ovsx@1.5.0 "${args[@]}"

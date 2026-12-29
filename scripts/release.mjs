@@ -34,7 +34,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const version = releaseVersion(current, process.argv[2], (v) => tags.includes(`v${v}`));
     writeFileSync(file("package.json"), manifest.replace(`"version": "${current}"`, `"version": "${version}"`));
-    writeFileSync(file("CHANGELOG.md"), releaseNotes(readFileSync(file("CHANGELOG.md"), "utf8"), version));
+    const changelog = readFileSync(file("CHANGELOG.md"), "utf8");
+    const notes = releaseNotes(changelog, version);
+    if (notes === changelog) console.error(`::warning::The changelog has no "## Unreleased" part, so it says nothing about ${version}.`);
+    writeFileSync(file("CHANGELOG.md"), notes);
     console.log(version);
   } catch (err) {
     // GitHub shows a line like this at the top of the run.
