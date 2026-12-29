@@ -1,7 +1,7 @@
 {
   "name": "agent-coordinator",
   "displayName": "Agent Coordinator",
-  "description": "A project coordinator for Codex. Say what you want in one chat: it starts the tasks, each in its own git worktree, follows them up and remembers your project.",
+  "description": "A project coordinator for Codex. Say what you want in one chat: it starts the tasks, in their own git worktrees when they change code, follows up on them and remembers your project.",
   "version": "0.2.0",
   "publisher": "chiragvijay",
   "license": "MIT",

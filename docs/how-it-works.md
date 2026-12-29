@@ -2,14 +2,14 @@
 
 What Agent Coordinator does behind the sidebar, where it keeps things, and what the agents may do. For using it, start with the [README](../README.md).
 
-In the code and on disk a task is called a *thread*, its name in earlier versions, and Home is the *chat*.
+In the code and on disk a task is called a *thread*, and Home is the *chat*.
 
 ## The coordinator and its tasks
 
 - **Follow-ups:** when a task the coordinator gave out is done, it is told, reads the result, and reports or takes the next step. After 3 follow-ups in a row it asks before it starts more.
 - **Tasks at once:** 5 by default (`agentCoordinator.tasks.atOnce`, 1 to 10). Only tasks that are working count. The rest are queued. A task that builds on another starts once that one is merged. Tasks you start yourself do not wait.
 - **Where a task works:** in its own worktree when it changes code, in your folder without write access when it only looks, or in your folder with it when you ask for that (one at a time, nothing to merge).
-- **Marked as done:** the task keeps its changes, and is no longer in "Needs you" until something happens in it. The coordinator leaves it alone.
+- **Mark as done or archive:** right-click a task, or point at its row. A task marked as done keeps its changes, and is no longer in "Needs you" until something happens in it. The coordinator leaves it alone.
 - **Models:** the menu in each message box picks the model and how hard it thinks, from what Codex offers on your account. The coordinator's choice is saved in your settings (`agentCoordinator.coordinator.model` and `.reasoning`); a task's stays with that task. `agentCoordinator.tasks.model` and `.reasoning` are the default for tasks. Left empty, both follow your Codex config.
 - **After merging** you can review the task's history and start a new task for further work. Archive and cleanup remove a copy along with its installed packages, build output and caches, but keep one with other ignored files, such as a `.env` that was changed there. Move those out, or use Discard, which deletes the copy and everything in it.
 
@@ -48,7 +48,7 @@ The setting `agentCoordinator.worktreesFolder` picks another folder (relative pa
 
 ## Setting up a worktree
 
-A new worktree has only what is in git, and Codex's sandbox has no network to install the rest. So the extension does it, when a worktree is made or made again, right before Codex starts:
+A new worktree has only what is in git, and Codex's sandbox has no network to install the rest. So the extension does it, when a worktree is made or made again, right before Codex starts. You give the command and the files on the **Settings** page. What suits the project is also offered once, before your first task that gets a worktree. If the setup fails, the task waits for **Try again** or **Start anyway**.
 
 - **The files** are copied from the main folder. Only files git ignores are, so a merge cannot commit them, and nothing the branch has is replaced. Links that lead out of the project or out of the worktree are refused. A copy that was not changed does not keep a worktree on disk.
 - **The command** runs in the worktree with the system's shell (`cmd.exe` on Windows, `/bin/sh` elsewhere), outside Codex's sandbox and with your own permissions.

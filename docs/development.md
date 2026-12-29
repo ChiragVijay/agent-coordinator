@@ -11,7 +11,7 @@ pnpm test         # Vitest: core (real git in temp folders), the Codex adapter, 
 pnpm package      # writes agent-coordinator.vsix at the repo root
 ```
 
-`pnpm --filter @agent-coordinator/webview dev` serves the sidebar in a browser with sample data. The URL parameters for each screen and state are listed at the top of `packages/webview/src/devHost.ts`. The picture in both READMEs, `docs/sidebar.png`, shows these pages.
+`pnpm --filter @agent-coordinator/webview dev` serves the sidebar in a browser with sample data. The URL parameters for each screen and state are listed at the top of `packages/webview/src/devHost.ts`. The picture in both READMEs, `docs/sidebar.png`, shows these pages. The extension's icon, `packages/extension/media/icon.png`, is `assets/logo/icon.svg` drawn at 256 px.
 
 `pnpm --filter agent-coordinator test:vscode` runs the tests inside a real VS Code; set `AC_VSCODE` to the executable of an installed one to skip the download. Set `AC_CODEX` to a `codex` executable and `pnpm test` also checks the adapter against the real Codex, with a scripted model and no account.
 
@@ -56,7 +56,7 @@ git push origin main v0.2.1
 
 Before the first run, once:
 
-1. Make the repository public. The store page loads its picture from `main`, its links lead to the repository, and GitHub's free plan has the next step for public repositories only.
+1. Keep the repository public. The store page loads its picture from `main`, its links lead to the repository, and GitHub's free plan has the next step for public repositories only.
 2. In the repository's **Settings > Environments**, make an environment named `release`. Under **Deployment branches**, pick **Selected branches and tags** and add a rule for the branch `main`. Then nothing can be published from another branch.
 3. On the Marketplace's [publisher page](https://marketplace.visualstudio.com/manage), open the publisher `chiragvijay`, then **Trusted Publishing** and **Create**. Policy name: anything, such as `Publish`. Repository owner `ChiragVijay`, repository `agent-coordinator`, workflow `publish.yml`, environment `release`. There is no token to store.
 4. Run **Publish** with `current`.

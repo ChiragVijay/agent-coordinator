@@ -1,6 +1,6 @@
 # Agent Coordinator
 
-A project coordinator for [Codex](https://github.com/openai/codex) in VS Code. Say what you want in one chat. It starts the tasks, each in its own git worktree when it changes code, follows them up, and remembers your project. You review and merge.
+A project coordinator for [Codex](https://github.com/openai/codex) in VS Code. Say what you want in one chat. It starts the tasks, each in its own git worktree when it changes code, follows up on them, and remembers your project. You review and merge.
 
 ![Home, Tasks, a task that asks before it runs a command, and a review, in several themes and with sample data](docs/sidebar.png)
 
@@ -17,7 +17,7 @@ It is a preview: it works, and details may still change.
 - **One chat per project.** The coordinator answers questions itself. For work it starts tasks, and shows each as a live card.
 - **Tasks side by side.** Each runs Codex. One that changes code gets its own worktree and branch, so tasks stay out of each other's way.
 - **A memory for the project.** Goals, decisions and conventions, in plain Markdown. Every task starts with it.
-- **Nothing merges without you.** Read the changes, then squash or merge them. A conflict stops the merge first.
+- **Nothing merges without you.** Read the changes, then squash or merge them. A conflict stops the merge before anything changes.
 - **A sandbox.** Tasks work freely in their own worktree, and ask before they go outside it or use the network. The coordinator only reads.
 
 The [store page](packages/extension/README.md) has the full list.

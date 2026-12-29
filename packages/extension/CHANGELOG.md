@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-The first release that does the work.
+The first working release. The ones before it were placeholders.
 
-- **Home:** one conversation per project with a coordinator that knows it. It answers questions, starts the tasks a request needs, shows them as live cards and follows them up. It cannot change your files.
+- **Home:** one conversation per project with a coordinator that knows it. It answers questions, starts the tasks a request needs, shows them as live cards and follows up on them. It cannot change your files.
 - **Tasks:** each runs Codex, up to 5 at once unless you set another number. More wait in a queue, and one that builds on another starts once that one is merged.
 - **Worktrees:** a task that changes code gets its own worktree and branch. New ones can be set up first, with a command such as `pnpm install` and files to copy such as `.env`. A task can also read your folder, or edit it directly.
 - **Memory:** goals, decisions, conventions and open questions in plain Markdown, for every task. It keeps itself up to date. You can undo each change, and changing your own words is always asked first.

@@ -497,10 +497,10 @@ export class Controller implements vscode.Disposable {
   }
 
   /**
-   * Earlier versions kept the project per workspace: in this workspace's own storage folder, or
-   * in `.coordinator/` of the folder it opened. Each such project is copied into the shared one
-   * once. The copy never overwrites, so threads already there stay, and a marker in the old
-   * folder stops it from being copied again.
+   * A folder without git keeps its project in this workspace's own storage, or in its own
+   * `.coordinator/`. Once it is a repository, that project is copied into the shared one, once.
+   * The copy never overwrites, so threads already there stay, and a marker in the old folder
+   * stops it from being copied again.
    */
   private async adoptWorkspaceStore(mode: StorageMode, root: string, folder: string): Promise<void> {
     const old = mode === "extension" ? this.context.storageUri?.fsPath : path.join(folder, ".coordinator");
