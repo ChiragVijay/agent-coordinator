@@ -18,7 +18,12 @@ export default defineConfig({
     ],
   },
   // A small DOM in plain Node, so the tests need no browser.
-  test: { environment: "happy-dom", expect: { poll: { timeout: 4_000 } } },
+  test: {
+    environment: "happy-dom",
+    expect: { poll: { timeout: 4_000 } },
+    // So that the aliases above hold in the tests too, and diffs are drawn there with what ships.
+    server: { deps: { inline: [/@pierre\/diffs/] } },
+  },
   build: {
     outDir: "../extension/media/webview",
     emptyOutDir: true,

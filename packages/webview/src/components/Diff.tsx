@@ -91,10 +91,22 @@ function Rendered({ diff, options, onLine }: { diff: FileDiffMetadata; options?:
   return <div ref={place} className="diff" />;
 }
 
-/** Languages that are coloured as the one they are written in or come close to. */
-const SIMILAR: Record<string, string> = { "angular-ts": "typescript", "angular-html": "html", json5: "jsonc", jsonl: "json" };
+/**
+ * Languages that are coloured as another one that is close. The library takes `.pl` for Prolog and
+ * `.m` for Wolfram, but in a repository they are far more often Perl and Objective-C.
+ */
+const SIMILAR: Record<string, string> = {
+  "angular-html": "html",
+  "angular-ts": "typescript",
+  json5: "jsonc",
+  jsonl: "json",
+  prolog: "perl",
+  "vue-vine": "typescript",
+  wolfram: "objective-cpp",
+  xsl: "xml",
+};
 
-/** What to colour a file as. The library fails on a language that is not shipped, so that is plain text. */
+/** What to colour a file as. The library logs an error for a language that is not shipped, so that is plain text. */
 export function codeLanguage(file: string): string {
   const lang = getFiletypeFromFileName(file);
   const known = SIMILAR[lang] ?? lang;
@@ -105,7 +117,7 @@ export function codeLanguage(file: string): string {
 export function FileChanges({ file, onLine }: { file: DiffFile; onLine: (line: number) => void }) {
   const diff = useMemo(() => {
     const parsed = processFile(patchOf(file), { isGitDiff: true });
-    return parsed && { ...parsed, lang: codeLanguage(parsed.name) };
+    return parsed && { ...parsed, lang: codeLanguage(file.path) };
   }, [file]);
   if (!diff) return null;
   return <Rendered diff={diff} onLine={(line, side) => onLine(side === "additions" ? line : lineAfter(file, line))} />;

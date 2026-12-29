@@ -68,6 +68,7 @@ export const bundledLanguages = {
   python: () => import("@shikijs/langs/python"),
   r: () => import("@shikijs/langs/r"),
   razor: () => import("@shikijs/langs/razor"),
+  rst: () => import("@shikijs/langs/rst"),
   ruby: () => import("@shikijs/langs/ruby"),
   rust: () => import("@shikijs/langs/rust"),
   sass: () => import("@shikijs/langs/sass"),
@@ -86,6 +87,7 @@ export const bundledLanguages = {
   tsx: () => import("@shikijs/langs/tsx"),
   twig: () => import("@shikijs/langs/twig"),
   typescript: () => import("@shikijs/langs/typescript"),
+  vb: () => import("@shikijs/langs/vb"),
   vue: () => import("@shikijs/langs/vue"),
   xml: () => import("@shikijs/langs/xml"),
   yaml: () => import("@shikijs/langs/yaml"),
@@ -94,7 +96,7 @@ export const bundledLanguages = {
   zsh: () => import("@shikijs/langs/shellscript"),
 };
 
-const CODE_THEMES = {
+export const CODE_THEMES = {
   "catppuccin-mocha": () => import("@shikijs/themes/catppuccin-mocha"),
   "dark-plus": () => import("@shikijs/themes/dark-plus"),
   dracula: () => import("@shikijs/themes/dracula"),
