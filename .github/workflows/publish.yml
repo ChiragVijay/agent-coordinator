@@ -1,39 +1,81 @@
 name: Publish
 
-# Manual only. Before the first run:
-# - Visual Studio Marketplace: create publisher, then add a Trusted Publishing
-#   policy for this repo and workflow file "publish.yml" (environment "release").
-# - Open VSX: create namespace and sign the Publisher Agreement. Open VSX only
-#   accepts a trusted publisher for an extension that already has a version, so
-#   publish 0.0.1 once by hand with a token (see README), then register this
-#   repo, workflow "publish.yml" and environment "release" as trusted publisher.
-# No long-lived tokens are stored in this repo.
+# Started by hand, from the Actions tab. What to set up before the first run is in the README, under Release.
+# No long-lived tokens are stored in this repo: each run gets a short-lived one.
 on:
   workflow_dispatch:
     inputs:
-      marketplace:
-        description: Publish to the Visual Studio Marketplace
+      version:
+        description: How to raise the version ("current" publishes the one in package.json, for the first release)
+        type: choice
+        options: [patch, minor, major, current]
+        default: patch
+      dry-run:
+        description: Only try it. Builds and tests everything, and publishes nothing
         type: boolean
-        default: true
+        default: false
       openvsx:
-        description: Publish to Open VSX
+        description: Publish to Open VSX too
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
 
+concurrency: publish
+
+env:
+  CHOICE: ${{ inputs.version }}
+
 jobs:
+  # First, so a choice that cannot work fails early. Later jobs start from the same commit.
+  package:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Publish from main only
+        if: github.ref != 'refs/heads/main' && !inputs.dry-run
+        run: |
+          echo "::error::Releases are published from main. Pick it under \"Use workflow from\"."
+          exit 1
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # with the tags, which say what is published
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Set the version
+        id: release
+        run: |
+          store=$(scripts/store-versions.sh)
+          echo "In the store:" $store
+          version=$(node scripts/release.mjs "$CHOICE" $store)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version **$version**" >> "$GITHUB_STEP_SUMMARY"
+      - run: pnpm package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: agent-coordinator.vsix
+
   checks:
+    needs: package
     uses: ./.github/workflows/ci.yml
 
   publish:
-    needs: checks
+    needs: [package, checks]
+    if: ${{ !inputs.dry-run }}
     runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: read
-      id-token: write # short-lived OIDC token for Marketplace and Open VSX trusted publishing
+      id-token: write # the short-lived token for the Marketplace
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -42,15 +84,75 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm package
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - name: Publish to the Visual Studio Marketplace
+        run: |
+          # A try can fail after the store took the version. Then only the record is missing.
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            store=$(scripts/store-versions.sh)
+            if grep -qxF "$VERSION" <<< "$store"; then
+              echo "$VERSION is in the store from an earlier try."
+              exit 0
+            fi
+          fi
+          # The version and the changelog are for the main this run started from.
+          git fetch origin main
+          if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
+            echo "::error::Nothing was published: main has changed since this run started. Start a new run, and do not re-run this one."
+            exit 1
+          fi
+          cd packages/extension
+          if ! pnpm exec vsce publish --oidc --packagePath ../../agent-coordinator.vsix; then
+            echo "::error::Publishing $VERSION failed. The reason is in the log above. Once that is solved, use Re-run failed jobs."
+            exit 1
+          fi
 
-      - name: Publish to Visual Studio Marketplace
-        if: inputs.marketplace
-        working-directory: packages/extension
-        run: pnpm exec vsce publish --oidc --packagePath ../../agent-coordinator.vsix
+  # Apart from publishing, so that trying this again never publishes anything.
+  record:
+    needs: [package, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Record the version on main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse -q --verify "refs/tags/v$VERSION"; then # not there from an earlier try
+            node scripts/release.mjs "$CHOICE"
+            git commit --allow-empty -am "Release $VERSION"
+            git tag "v$VERSION"
+            git push origin "v$VERSION"
+          fi
+          # What was merged into main in the meantime stays.
+          git fetch origin main
+          git checkout -B main origin/main
+          git merge --no-edit "v$VERSION"
+          git push origin main
+      - name: Say what is left to do
+        if: failure()
+        run: |
+          echo "::error::$VERSION is published, but main does not say so yet. Use Re-run failed jobs: not all jobs, and not a new run. If that fails too, the README says how to do it by hand."
 
+  openvsx:
+    needs: record
+    if: inputs.openvsx
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write # the short-lived token for Open VSX
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
       - name: Publish to Open VSX
-        if: inputs.openvsx
         env:
           # Only while the repo is private: Open VSX shows a one-time registration
           # code when the trusted publisher is created. Delete the secret after
@@ -61,4 +163,4 @@ jobs:
           if [ -n "$OVSX_REGISTRATION_CODE" ]; then
             args+=(--registrationCode "$OVSX_REGISTRATION_CODE")
           fi
-          npx --yes ovsx@1 "${args[@]}"
+          npx --yes ovsx@1.5.0 "${args[@]}"
