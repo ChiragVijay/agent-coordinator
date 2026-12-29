@@ -38,9 +38,9 @@ Open **Actions**, pick **Publish**, press **Run workflow** and choose how to rai
 | `major` | 1.0.0 |
 | `current` | 0.2.0, the version in `packages/extension/package.json`. For the first release |
 
-It runs all the checks on Linux and Windows, publishes to the Visual Studio Marketplace, and then puts the version on `main`: in `package.json`, over what was **Unreleased** in the changelog, and as a tag such as `v0.2.0`. A choice that would skip a version or publish one twice stops in the first minutes. **Only try it** does everything but publish.
+It runs all the checks on Ubuntu, publishes to the Visual Studio Marketplace, and then puts the version on `main`: in `package.json`, over what was **Unreleased** in the changelog, and as a tag such as `v0.2.0`. A choice that would skip a version or publish one twice stops in the first minutes. **Only try it** does everything but publish.
 
-macOS is left out, because GitHub is often short of Macs and a release would wait for one. Run **CI** from the same page to check it there too.
+It does not check Windows and macOS, so run **CI** from the same page first. That checks all three. GitHub is often short of Macs, so its macOS part can wait long or be cancelled.
 
 Write what is new under `## Unreleased` at the top of `packages/extension/CHANGELOG.md`; add that heading again after a release. Do not merge into `main` while a run is going: it stops before it publishes if `main` has changed.
 

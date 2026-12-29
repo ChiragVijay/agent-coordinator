@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { FileDiff, type FileDiffMetadata, type FileDiffOptions, parseDiffFromFile, processFile } from "@pierre/diffs";
+import { FileDiff, type FileDiffMetadata, type FileDiffOptions, getFiletypeFromFileName, parseDiffFromFile, processFile } from "@pierre/diffs";
 import type { DiffFile } from "@agent-coordinator/core";
+import { type CodeTheme, bundledLanguages } from "./code";
 import { lineAfter, patchOf } from "./patch";
 
 /** Shiki's colours for code that go with each of the sidebar's own themes. */
-const CODE: Record<string, string> = {
+const CODE: Record<string, CodeTheme> = {
   light: "light-plus",
   paper: "solarized-light",
   dark: "dark-plus",
@@ -16,7 +17,7 @@ const CODE: Record<string, string> = {
 };
 
 /** For "Auto", Shiki's own copies of VS Code's default themes. High contrast comes before any theme. */
-function themeNow(): string {
+function themeNow(): CodeTheme {
   const { classList, dataset } = document.body;
   if (classList.contains("vscode-high-contrast-light")) return "github-light-high-contrast";
   if (classList.contains("vscode-high-contrast")) return "github-dark-high-contrast";
@@ -90,9 +91,34 @@ function Rendered({ diff, options, onLine }: { diff: FileDiffMetadata; options?:
   return <div ref={place} className="diff" />;
 }
 
+/**
+ * Languages that are coloured as another one that is close. The library takes `.pl` for Prolog and
+ * `.m` for Wolfram, but in a repository they are far more often Perl and Objective-C.
+ */
+const SIMILAR: Record<string, string> = {
+  "angular-html": "html",
+  "angular-ts": "typescript",
+  json5: "jsonc",
+  jsonl: "json",
+  prolog: "perl",
+  "vue-vine": "typescript",
+  wolfram: "objective-cpp",
+  xsl: "xml",
+};
+
+/** What to colour a file as. The library logs an error for a language that is not shipped, so that is plain text. */
+export function codeLanguage(file: string): string {
+  const lang = getFiletypeFromFileName(file);
+  const known = SIMILAR[lang] ?? lang;
+  return Object.hasOwn(bundledLanguages, known) ? known : "text";
+}
+
 /** A file's changes in a thread. */
 export function FileChanges({ file, onLine }: { file: DiffFile; onLine: (line: number) => void }) {
-  const diff = useMemo(() => processFile(patchOf(file), { isGitDiff: true }), [file]);
+  const diff = useMemo(() => {
+    const parsed = processFile(patchOf(file), { isGitDiff: true });
+    return parsed && { ...parsed, lang: codeLanguage(file.path) };
+  }, [file]);
   if (!diff) return null;
   return <Rendered diff={diff} onLine={(line, side) => onLine(side === "additions" ? line : lineAfter(file, line))} />;
 }
