@@ -1,53 +1,116 @@
 name: Publish
 
-# Manual only. Before the first run:
-# - Visual Studio Marketplace: create publisher, then add a Trusted Publishing
-#   policy for this repo and workflow file "publish.yml" (environment "release").
-# - Open VSX: create namespace and sign the Publisher Agreement. Open VSX only
-#   accepts a trusted publisher for an extension that already has a version, so
-#   publish 0.0.1 once by hand with a token (see README), then register this
-#   repo, workflow "publish.yml" and environment "release" as trusted publisher.
-# No long-lived tokens are stored in this repo.
+# Started by hand, from the Actions tab. What to set up before the first run is in the README, under Release.
+# No long-lived tokens are stored in this repo: each run gets a short-lived one.
 on:
   workflow_dispatch:
     inputs:
-      marketplace:
-        description: Publish to the Visual Studio Marketplace
+      version:
+        description: How to raise the version ("current" publishes the one in package.json, for the first release)
+        type: choice
+        options: [patch, minor, major, current]
+        default: patch
+      dry-run:
+        description: Only try it. Builds and tests everything, and publishes nothing
         type: boolean
-        default: true
+        default: false
       openvsx:
-        description: Publish to Open VSX
+        description: Publish to Open VSX too
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
 
+concurrency: publish
+
+env:
+  CHOICE: ${{ inputs.version }}
+
 jobs:
+  # First, so a choice that cannot work fails in seconds. Later jobs start from the same commit.
+  package:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Publish from main only
+        if: github.ref != 'refs/heads/main' && !inputs.dry-run
+        run: |
+          echo "::error::Releases are published from main. Pick it under \"Use workflow from\"."
+          exit 1
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # with the tags, which say what is published
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Set the version
+        id: release
+        run: |
+          version=$(node scripts/release.mjs "$CHOICE")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version **$version**" >> "$GITHUB_STEP_SUMMARY"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: agent-coordinator.vsix
+
   checks:
+    needs: package
     uses: ./.github/workflows/ci.yml
 
   publish:
-    needs: checks
+    needs: [package, checks]
+    if: ${{ !inputs.dry-run }}
     runs-on: ubuntu-latest
     environment: release
     permissions:
-      contents: read
-      id-token: write # short-lived OIDC token for Marketplace and Open VSX trusted publishing
+      contents: write # the version, back to main
+      id-token: write # the short-lived token for the Marketplace and Open VSX
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm package
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
 
-      - name: Publish to Visual Studio Marketplace
-        if: inputs.marketplace
+      # A version that is there already is no error, so this job can be run again when a step failed.
+      - name: Publish to the Visual Studio Marketplace
         working-directory: packages/extension
-        run: pnpm exec vsce publish --oidc --packagePath ../../agent-coordinator.vsix
+        run: pnpm exec vsce publish --oidc --skip-duplicate --packagePath ../../agent-coordinator.vsix
+
+      # Before Open VSX, whose trouble should not leave the Marketplace's version unrecorded.
+      - name: Record the version on main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse -q --verify "refs/tags/v$VERSION"; then # not there from an earlier try
+            node scripts/release.mjs "$CHOICE"
+            git commit --allow-empty -am "Release $VERSION"
+            git tag "v$VERSION"
+            git push origin "v$VERSION"
+          fi
+          # What was merged into main meanwhile stays, and is not in this release.
+          git fetch origin main
+          git checkout -B main origin/main
+          if ! git merge --no-edit "v$VERSION" || ! git push origin main; then
+            echo "::error::$VERSION is published, but main does not say so yet. Merge the tag v$VERSION into main."
+            exit 1
+          fi
 
       - name: Publish to Open VSX
         if: inputs.openvsx
