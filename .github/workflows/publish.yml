@@ -28,7 +28,7 @@ env:
   CHOICE: ${{ inputs.version }}
 
 jobs:
-  # First, so a choice that cannot work fails in seconds. Later jobs start from the same commit.
+  # First, so a choice that cannot work fails early. Later jobs start from the same commit.
   package:
     runs-on: ubuntu-latest
     outputs:
@@ -47,22 +47,15 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - name: Set the version
         id: release
         run: |
-          version=$(node scripts/release.mjs "$CHOICE")
+          store=$(scripts/store-versions.sh)
+          echo "In the store:" $store
+          version=$(node scripts/release.mjs "$CHOICE" $store)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Version **$version**" >> "$GITHUB_STEP_SUMMARY"
-      - run: pnpm install --frozen-lockfile
-      # In the store without a tag: an earlier run published it, and only that run knows from which commit.
-      - name: Stop if the store has this version
-        run: |
-          if scripts/in-store.sh "$VERSION"; then
-            echo "::error::An earlier run published $VERSION, but did not finish. Open that run and use Re-run failed jobs there."
-            exit 1
-          fi
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
       - run: pnpm package
       - uses: actions/upload-artifact@v4
         with:
@@ -97,12 +90,16 @@ jobs:
       - name: Publish to the Visual Studio Marketplace
         run: |
           # A try can fail after the store took the version. Then only the record is missing.
-          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && scripts/in-store.sh "$VERSION"; then
-            echo "$VERSION is in the store from an earlier try."
-            exit 0
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            store=$(scripts/store-versions.sh)
+            if grep -qxF "$VERSION" <<< "$store"; then
+              echo "$VERSION is in the store from an earlier try."
+              exit 0
+            fi
           fi
           # The version and the changelog are for the main this run started from.
-          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]; then
+          git fetch origin main
+          if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
             echo "::error::Nothing was published: main has changed since this run started. Start a new run, and do not re-run this one."
             exit 1
           fi
@@ -142,7 +139,7 @@ jobs:
       - name: Say what is left to do
         if: failure()
         run: |
-          echo "::error::$VERSION is published, but main does not say so yet. Use Re-run failed jobs, and do not start a new run. If that fails too, merge the tag v$VERSION into main by hand."
+          echo "::error::$VERSION is published, but main does not say so yet. Use Re-run failed jobs: not all jobs, and not a new run. If that fails too, the README says how to do it by hand."
 
   openvsx:
     needs: record

@@ -20,7 +20,16 @@ test("does not skip a version that nobody got", () => {
 });
 
 test("does not publish a version twice when main never heard of it", () => {
-  for (const choice of ["patch", "minor", "major"]) assert.throws(() => releaseVersion("0.2.0", choice, published("0.2.0", "0.2.1")), /merge the tag v0\.2\.1/);
+  for (const choice of ["patch", "minor", "major"]) assert.throws(() => releaseVersion("0.2.0", choice, published("0.2.0", "0.2.1")), /0\.2\.1 is published already/);
+});
+
+test("does not go on while the store has a version that was never recorded", () => {
+  const released = (store, ...tags) => releaseVersion("0.2.0", "minor", published(...tags), store);
+  assert.throws(() => released(["0.2.1", "0.2.0", "0.0.2"], "0.2.0"), /0\.2\.1 is published, but that release is not finished/);
+  assert.throws(() => released(["0.10.0", "0.2.0"], "0.2.0"), /0\.10\.0/);
+  assert.throws(() => releaseVersion("0.2.0", "current", published(), ["0.2.0", "0.0.2"]), /0\.2\.0 is published, but/);
+  assert.equal(released(["0.2.0", "0.0.2"], "0.2.0"), "0.3.0");
+  assert.equal(releaseVersion("0.2.0", "current", published(), ["0.0.2"]), "0.2.0");
 });
 
 test("refuses anything else", () => {

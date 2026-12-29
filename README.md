@@ -109,7 +109,19 @@ Open **Actions**, pick **Publish**, press **Run workflow** and choose how to rai
 
 It runs all the checks on Linux, Windows and macOS, publishes to the Visual Studio Marketplace, and then puts the version on `main`: in `package.json`, over what was **Unreleased** in the changelog, and as a tag such as `v0.2.0`. A choice that would skip a version or publish one twice stops in the first minutes. **Only try it** does everything but publish.
 
-Write what is new under `## Unreleased` at the top of `packages/extension/CHANGELOG.md`; add that heading again after a release. Do not merge into `main` while a run is going: it stops before it publishes if `main` has changed. When a run fails, the error at its top says whether to use **Re-run failed jobs** or to start a new run.
+Write what is new under `## Unreleased` at the top of `packages/extension/CHANGELOG.md`; add that heading again after a release. Do not merge into `main` while a run is going: it stops before it publishes if `main` has changed.
+
+When a run fails, the error at its top says whether to use **Re-run failed jobs** or to start a new run. If a check failed because the code needs a fix, merge the fix and start a new run.
+
+If a version is published but a re-run cannot record it on `main`, do it by hand. This is for a `patch` that published 0.2.1, with the commit that the run started from:
+
+```sh
+git fetch --tags && git checkout <commit>
+node scripts/release.mjs patch
+git commit -am "Release 0.2.1" && git tag v0.2.1
+git checkout main && git pull && git merge v0.2.1
+git push origin main v0.2.1
+```
 
 Before the first run, once:
 

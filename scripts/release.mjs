@@ -1,12 +1,17 @@
 // Gets package.json and the changelog ready for a release, and prints its version. Used by publish.yml:
-//   node scripts/release.mjs patch|minor|major|current
-// A version is published once it has its tag (v1.2.3), which the workflow pushes after the store took it.
+//   node scripts/release.mjs patch|minor|major|current [the versions in the store]
+// A finished release has a tag (v1.2.3), which the workflow pushes after the store took it.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+const isOlder = (a, b) => a.localeCompare(b, "en", { numeric: true }) < 0;
+
 /** The version to publish. Refuses a choice that would skip a version nobody got, or publish one twice. */
-export function releaseVersion(current, choice, isPublished) {
+export function releaseVersion(current, choice, isPublished, store = []) {
+  // Only the run that published it knows from which commit.
+  const unfinished = store.find((v) => !isPublished(v) && !isOlder(v, current));
+  if (unfinished) throw new Error(`${unfinished} is published, but that release is not finished. On the run that published it, use Re-run failed jobs, or finish it by hand as the README says.`);
   if (choice === "current") {
     if (isPublished(current)) throw new Error(`${current} is published already. Pick patch, minor or major.`);
     return current;
@@ -22,7 +27,7 @@ export function releaseVersion(current, choice, isPublished) {
       .join(".");
   // Whatever was picked: a later version that main does not know of has to get there first.
   const ahead = [0, 1, 2].map(raise).find(isPublished);
-  if (ahead) throw new Error(`${ahead} is published already, but package.json still says ${current}. Use Re-run failed jobs on the run that published it, or merge the tag v${ahead} into main.`);
+  if (ahead) throw new Error(`${ahead} is published already, but package.json still says ${current}. Use Re-run failed jobs on the run that published it, or finish it by hand as the README says.`);
   return raise(part);
 }
 
@@ -35,7 +40,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { version: current } = JSON.parse(manifest);
   const tags = execFileSync("git", ["tag", "--list"], { encoding: "utf8" }).split(/\r?\n/);
   try {
-    const version = releaseVersion(current, process.argv[2], (v) => tags.includes(`v${v}`));
+    const version = releaseVersion(current, process.argv[2], (v) => tags.includes(`v${v}`), process.argv.slice(3));
     writeFileSync(file("package.json"), manifest.replace(`"version": "${current}"`, `"version": "${version}"`));
     const changelog = readFileSync(file("CHANGELOG.md"), "utf8");
     const notes = releaseNotes(changelog, version);
