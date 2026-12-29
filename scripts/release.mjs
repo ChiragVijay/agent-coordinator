@@ -11,7 +11,7 @@ const isOlder = (a, b) => a.localeCompare(b, "en", { numeric: true }) < 0;
 export function releaseVersion(current, choice, isPublished, store = []) {
   // Only the run that published it knows from which commit.
   const unfinished = store.find((v) => !isPublished(v) && !isOlder(v, current));
-  if (unfinished) throw new Error(`${unfinished} is published, but that release is not finished. On the run that published it, use Re-run failed jobs, or finish it by hand as the README says.`);
+  if (unfinished) throw new Error(`${unfinished} is published, but that release is not finished. On the run that published it, use Re-run failed jobs, or finish it by hand as docs/development.md says.`);
   if (choice === "current") {
     if (isPublished(current)) throw new Error(`${current} is published already. Pick patch, minor or major.`);
     return current;
@@ -27,7 +27,7 @@ export function releaseVersion(current, choice, isPublished, store = []) {
       .join(".");
   // Whatever was picked: a later version that main does not know of has to get there first.
   const ahead = [0, 1, 2].map(raise).find(isPublished);
-  if (ahead) throw new Error(`${ahead} is published already, but package.json still says ${current}. Use Re-run failed jobs on the run that published it, or finish it by hand as the README says.`);
+  if (ahead) throw new Error(`${ahead} is published already, but package.json still says ${current}. Use Re-run failed jobs on the run that published it, or finish it by hand as docs/development.md says.`);
   return raise(part);
 }
 

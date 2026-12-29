@@ -1,6 +1,6 @@
 name: Publish
 
-# Started by hand, from the Actions tab. What to set up before the first run is in the README, under Release.
+# Started by hand, from the Actions tab. What to set up before the first run is in docs/development.md, under Release.
 # No long-lived tokens are stored in this repo: each run gets a short-lived one.
 on:
   workflow_dispatch:
@@ -139,7 +139,7 @@ jobs:
       - name: Say what is left to do
         if: failure()
         run: |
-          echo "::error::$VERSION is published, but main does not say so yet. Use Re-run failed jobs: not all jobs, and not a new run. If that fails too, the README says how to do it by hand."
+          echo "::error::$VERSION is published, but main does not say so yet. Use Re-run failed jobs: not all jobs, and not a new run. If that fails too, docs/development.md says how to do it by hand."
 
   openvsx:
     needs: record

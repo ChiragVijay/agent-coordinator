@@ -27,7 +27,7 @@ describe("protocol", () => {
     expect(ThreadEvent.safeParse({ ...base, type: "agent-message", payload: { text: "hi" } }).success).toBe(false);
   });
 
-  it("reads a thread written before M2, filling in the new fields", () => {
+  it("reads a thread written by an early version, filling in the new fields", () => {
     const old = {
       id: "a",
       name: "A",
