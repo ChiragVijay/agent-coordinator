@@ -1,11 +1,22 @@
 import react from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+
+const code = fileURLToPath(new URL("src/components/code.ts", import.meta.url));
 
 // Builds straight into the extension's media folder with stable file names,
 // so the extension host can reference index.js / index.css directly.
 export default defineConfig({
   plugins: [react()],
   base: "./",
+  resolve: {
+    alias: [
+      // Only the languages and themes that the app offers, in place of all that the diff library knows.
+      { find: /^(shiki\/langs|@pierre\/theming\/themes)$/, replacement: code },
+      // Its other ways to colour code are never used.
+      { find: /^(\.\/backends\/highlights\.js|@pierre\/highlights\/themes\/loader|shiki\/engine\/oniguruma|shiki\/wasm)$/, replacement: code },
+    ],
+  },
   // A small DOM in plain Node, so the tests need no browser.
   test: { environment: "happy-dom", expect: { poll: { timeout: 4_000 } } },
   build: {
