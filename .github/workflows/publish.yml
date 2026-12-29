@@ -1,6 +1,6 @@
 name: Publish
 
-# Started by hand, from the Actions tab. What to set up before the first run is in the README, under Release.
+# Started by hand, from the Actions tab. What to set up before the first run is in docs/development.md, under Release.
 # No long-lived tokens are stored in this repo: each run gets a short-lived one.
 on:
   workflow_dispatch:
@@ -139,7 +139,7 @@ jobs:
       - name: Say what is left to do
         if: failure()
         run: |
-          echo "::error::$VERSION is published, but main does not say so yet. Use Re-run failed jobs: not all jobs, and not a new run. If that fails too, the README says how to do it by hand."
+          echo "::error::$VERSION is published, but main does not say so yet. Use Re-run failed jobs: not all jobs, and not a new run. If that fails too, docs/development.md says how to do it by hand."
 
   openvsx:
     needs: record
@@ -153,14 +153,4 @@ jobs:
         with:
           name: release
       - name: Publish to Open VSX
-        env:
-          # Only while the repo is private: Open VSX shows a one-time registration
-          # code when the trusted publisher is created. Delete the secret after
-          # the first publish activates the registration.
-          OVSX_REGISTRATION_CODE: ${{ secrets.OVSX_REGISTRATION_CODE }}
-        run: |
-          args=(publish agent-coordinator.vsix --trusted-publishing)
-          if [ -n "$OVSX_REGISTRATION_CODE" ]; then
-            args+=(--registrationCode "$OVSX_REGISTRATION_CODE")
-          fi
-          npx --yes ovsx@1.5.0 "${args[@]}"
+        run: npx --yes ovsx@1.5.0 publish agent-coordinator.vsix --trusted-publishing
