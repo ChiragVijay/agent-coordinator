@@ -13,7 +13,7 @@ pnpm package      # writes agent-coordinator.vsix at the repo root
 
 `pnpm --filter @agent-coordinator/webview dev` serves the sidebar in a browser with sample data. The URL parameters for each screen and state are listed at the top of `packages/webview/src/devHost.ts`. The picture in both READMEs, `docs/sidebar.png`, shows these pages. The extension's icon, `packages/extension/media/icon.png`, is `assets/logo/icon.svg` drawn at 256 px.
 
-`pnpm --filter agent-coordinator test:vscode` runs the tests inside a real VS Code; set `AC_VSCODE` to the executable of an installed one to skip the download. In CI the download is a step of its own, which tries again when it fails. Set `AC_CODEX` to a `codex` executable and `pnpm test` also checks the adapter against the real Codex, with a scripted model and no account.
+`pnpm --filter agent-coordinator test:vscode` runs the tests inside a real VS Code; set `AC_VSCODE` to the executable of an installed one to skip the download. In CI the download is a step of its own, which tries again when it fails. Set `AC_CODEX` to a `codex` executable and `pnpm test` also checks the adapter against the real Codex, with a scripted model and no account. The oldest Codex that the extension accepts is `MIN_VERSION` in `packages/adapters/codex/src/detect.ts`. Before you call something new in Codex, try the oldest one this way too. Before 0.179.0 one check fails there: Codex does not report a command that its sandbox stopped at once.
 
 To try it, open the repo in VS Code and run the extension with **Run Extension** (F5), or install the `.vsix` with **Extensions: Install from VSIX...**.
 

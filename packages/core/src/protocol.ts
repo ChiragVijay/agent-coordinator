@@ -25,13 +25,13 @@ export type WorktreeFolder = z.infer<typeof WorktreeFolder>;
 /** Whether an agent can run here, found by looking on PATH and asking the agent itself. */
 export const AgentStatus = z.object({
   agent: AgentId,
-  state: z.enum(["ready", "signed-out", "not-found", "error"]),
+  state: z.enum(["ready", "signed-out", "not-found", "outdated", "error"]),
   /** The executable that will run, and its version, when found. */
   path: z.string().nullable(),
   version: z.string().nullable(),
   /** How the agent is signed in ("ChatGPT", "API key"), when it says. */
   account: z.string().nullable(),
-  /** A command the user can run to fix the state (install or sign in). */
+  /** A command the user can run to fix the state (install, update or sign in). */
   fix: z.string().nullable(),
   /** One plain line on the state, for when it is not ready. */
   message: z.string().nullable(),

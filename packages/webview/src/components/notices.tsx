@@ -34,7 +34,7 @@ export function Problem({ title, children, ref }: { title: string; children: Rea
   );
 }
 
-/** Codex is missing, signed out or broken: what to run, and a way to look again. */
+/** Codex is missing, too old, signed out or broken: what to run, and a way to look again. */
 export function AgentNotice({ agent }: { agent: AgentStatus }) {
   const scannedAt = useStore((s) => s.app?.agentsScannedAt);
   const [checking, check] = usePending(scannedAt);

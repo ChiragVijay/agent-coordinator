@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **The number on the icon** counts everything that waits for you: tasks that ask for approval, stopped, failed to merge or are ready to review, and new messages from the coordinator. Point at it to see which. Opening Home clears the messages, and a task counts until you deal with it.
+- **An old Codex:** the sidebar says when your Codex is too old, and which command updates it. Codex 0.151.0 or newer is needed. With some older ones, a task or the coordinator could forget its conversation after a restart.
 
 ## 0.2.0
 

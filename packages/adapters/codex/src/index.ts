@@ -1,7 +1,7 @@
 import type { AgentStatus } from "@agent-coordinator/core";
 import type { AgentAdapter, AgentSession, StartOptions } from "@agent-coordinator/core/node";
 import { commandSpec, hostPlatform, type Platform } from "./command";
-import { detectCodex, notFound, resolveCodex } from "./detect";
+import { cannotResume, detectCodex, notFound, resolveCodex } from "./detect";
 import { CodexSession } from "./session";
 
 export interface CodexAdapterOptions {
@@ -29,6 +29,9 @@ export class CodexAdapter implements AgentAdapter {
     const override = this.opts.override();
     const file = await resolveCodex(override, host);
     if (!file) throw new Error(override ? notFound(override) : `${notFound(null)} Install it, then rescan agents.`);
+    // Checked here too: a message can come before Codex was looked for, or have waited in the queue.
+    const why = options.resumeSessionId ? await cannotResume(file, override, host) : null;
+    if (why) throw new Error(why);
     return CodexSession.start(commandSpec(file, ["app-server"], host), {
       ...options,
       clientVersion: this.opts.clientVersion,
