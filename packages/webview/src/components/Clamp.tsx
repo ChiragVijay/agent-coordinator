@@ -29,18 +29,23 @@ export function UserMessage({
   text,
   ts,
   from,
+  children,
 }: {
   text: string;
   /** When it was sent, if it has been. */
   ts?: string;
   /** Whose words they are, when not the user's own. */
   from?: string | undefined;
+  /** What can be done with it. */
+  children?: ReactNode;
 }) {
   return (
     <div className="said mine">
       <div className="msg">
         {from && <p className="muted small">{from}</p>}
-        <Clamp text={text} lines={12} />
+        <Clamp text={text} lines={12}>
+          {children}
+        </Clamp>
       </div>
       {ts && <MessageFoot text={text} ts={ts} />}
     </div>

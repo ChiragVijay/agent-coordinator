@@ -5,7 +5,7 @@ import type { DiffStats } from "../diff";
 import { count, nameFromTask } from "../ids";
 import { parseMemory, serializeMemory } from "../memory";
 import type { MemoryView, Place, Thread } from "../schema";
-import { setupWaits, waitsFor } from "../queue";
+import { notStarted, setupWaits, waitsFor } from "../queue";
 
 /** The most memory an agent is given up front, in characters; past it, it is told where the rest is. */
 const MEMORY_LIMIT = 16_000;
@@ -148,7 +148,8 @@ function threadLine({ thread: t, changes }: ThreadBrief, all: readonly Thread[])
   return JSON.stringify({
     id: t.id,
     name: t.name,
-    status: t.limited && !archived && !t.merged ? "paused, as the user's Codex plan ran out; it goes on after the reset, or when the user says so" : setupWaits(t) && !archived && !t.merged ? "waits for the user to finish setting up its copy" : t.queued && t.status === "idle" ? "queued" : t.status,
+    status: t.limited && !archived && !t.merged ? "paused, as the user's Codex plan ran out; it goes on after the reset, or when the user says so" : setupWaits(t) && !archived && !t.merged ? "waits for the user to finish setting up its copy" : t.queued && t.status === "idle" ? "queued" : notStarted(t) && !archived ? "not started" : t.status,
+    ...(t.takenBack && !archived ? { takenBack: "the user took back the last message that waited for it; do not send it again unless they ask" } : {}),
     ...(t.discarded ? { discarded: true } : {}),
     ...(wait && wait.until !== "never" ? { waitsFor: `${wait.for.id} to be ${wait.until === "merged" ? "merged" : "done"}` } : {}),
     ...(wait?.until === "never" ? { cannotStart: `the user ${wait.for.discarded ? "discarded" : "archived"} ${wait.for.id}, which it builds on. Only the user can start it anyway, or archive it` } : {}),

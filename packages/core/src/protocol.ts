@@ -176,6 +176,8 @@ export const HostMessage = z.discriminatedUnion("type", [
     message: z.string(),
   }),
   z.object({ type: z.literal("mergeResult"), threadId: z.string(), result: MergeResult }),
+  /** The message that waited, in answer to `takeBack`. It goes back into the box of the page that asked. */
+  z.object({ type: z.literal("takenBack"), threadId: z.string(), text: z.string() }),
   z.object({ type: z.literal("cleanup"), candidates: z.array(CleanupCandidate) }),
   z.object({ type: z.literal("openCleanup") }),
   /**
@@ -210,6 +212,8 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   }),
   /** Starts a queued thread now, whatever it was waiting for. `setup`: the user's answer, when setting up its copy waits for them. */
   z.object({ type: z.literal("startThread"), id, setup: z.enum(["confirmed", "skip"]).optional() }),
+  /** Takes back the message that a thread has not been given yet. */
+  z.object({ type: z.literal("takeBack"), id }),
   /** Goes on now with a thread that the plan's limit stopped. */
   z.object({ type: z.literal("resumeThread"), id }),
   /** Whether a thread that the plan's limit stopped goes on by itself. */

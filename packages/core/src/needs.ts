@@ -2,7 +2,7 @@ import { type ChatEvent, isAsk, startsTurn } from "./chat";
 import { count } from "./ids";
 import { chatLimit, resumesAt } from "./limits";
 import type { AppState } from "./protocol";
-import { cannotStart, setupWaits } from "./queue";
+import { cannotStart, notStarted, setupWaits } from "./queue";
 import type { Thread } from "./schema";
 
 /**
@@ -22,7 +22,8 @@ export function wantOf(app: Pick<AppState, "elsewhere" | "merging" | "mergeFaile
   // One that goes on by itself once the plan resets needs nobody.
   if (t.limited) return resumesAt(t, app.settings.autoResume) ? null : "Stopped";
   if (t.note) return "Stopped";
-  return app.stats[t.id] ? "Ready to review" : null;
+  // What a setup left behind in the copy of one that no agent has worked on is nothing to review.
+  return app.stats[t.id] && !notStarted(t) ? "Ready to review" : null;
 }
 
 /**

@@ -4,7 +4,7 @@ import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
 import { setupWaits, startsWithSetup } from "../queue";
-import { type AgentId, hasCopy, hasSetup, type MergeStrategy, NO_SETUP, type Place, type Queued, type Setup, type SetupState, type Thread, type ThreadEvent } from "../schema";
+import { type AgentId, hasCopy, hasSetup, type MergeStrategy, NO_SETUP, type Place, type Queued, type Setup, type SetupState, TAKEN_BACK, type Thread, type ThreadEvent } from "../schema";
 import { exists, isAmongFolders, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
 import { TurnLeases } from "./lease";
@@ -335,7 +335,36 @@ export class ThreadService {
       if (t.status === "archived") throw new ThreadError(`${t.name} is archived. Restore it before sending it a message.`);
       if (t.merged) throw new ThreadError("This task was merged. Start a new task to keep going.");
       const text = [t.queued?.text, message.text].filter(Boolean).join("\n\n");
-      return this.commitAll(id, [{ type: "queued", payload: { ...message, text, after: message.after ?? t.queued?.after ?? null } }]);
+      const after = message.after ?? t.queued?.after ?? null;
+      const done = await this.commitAll(id, [{ type: "queued", payload: { ...message, text, after } }]);
+      // Another window sent the one that waited, or took it back, just before this was written: it must not come along again.
+      const ours = done.events.findLastIndex((e) => e.type === "queued" && e.payload.text === text);
+      const gone = done.events.slice(0, ours).some((e) => e.type === "user-message" || (e.type === "queued" && !e.payload.text));
+      if (!t.queued || !gone || done.thread.queued?.text !== text) return done;
+      const again = await this.commitAll(id, [{ type: "queued", payload: message }]);
+      return { thread: again.thread, events: [...done.events, ...again.events] };
+    });
+  }
+
+  /**
+   * Takes back the message that waits, and returns its text. Null when none waits any more. The
+   * caller has the thread's lease, so nobody sends it meanwhile. `inTurn`: only while the turn that
+   * it waits for is still under way.
+   */
+  takeBack(id: string, inTurn: boolean): Promise<{ text: string | null; events: ThreadEvent[] }> {
+    return this.serial(id, async () => {
+      const missed = await this.catchUp(id);
+      const t = this.get(id);
+      if (!t.queued || (inTurn && !hasTurnInProgress(t))) return { text: null, events: missed };
+      const { text, by } = t.queued;
+      const events: NewEvent[] = [{ type: "queued", payload: TAKEN_BACK(id, by) }];
+      // The user was asked how to go on with this message. The next one sets up the copy afresh.
+      if (setupWaits(t)) events.unshift({ type: "setup", payload: { result: "due", note: null } });
+      const done = await this.commitAll(id, events);
+      // Another window can have added to it just before. What it adds from here on waits on its own (see `queue`).
+      const back = done.events.findLastIndex((e) => e.type === "queued" && !e.payload.text);
+      const last = done.events.slice(0, back).findLast((e) => e.type === "queued");
+      return { text: last?.type === "queued" && last.payload.text ? last.payload.text : text, events: [...missed, ...done.events] };
     });
   }
 

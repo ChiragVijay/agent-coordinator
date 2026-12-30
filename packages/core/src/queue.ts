@@ -14,6 +14,9 @@ export const startsWithSetup = (t: Pick<Thread, "setup" | "queued">): boolean =>
 /** Setting up its copy did not go through, and the user has to say how to go on. */
 export const setupWaits = (t: Pick<Thread, "setup">): boolean => t.setup === "asks" || t.setup === "failed";
 
+/** The user took back its first message, so no agent has worked on it yet. */
+export const notStarted = (t: Pick<Thread, "takenBack" | "agentSessionId">): boolean => !!t.takenBack && t.agentSessionId === null;
+
 /** What a thread that has not started its queued message waits for, besides a free slot. */
 export interface Wait {
   for: Thread;
@@ -30,7 +33,7 @@ export function waitsFor(t: Thread, all: readonly Thread[]): Wait | null {
   const before = t.queued?.after && !t.worktreePath && !t.setup ? all.find((x) => x.id === t.queued?.after) : undefined;
   if (before) {
     // A copy is made from what is merged, so work that is only in another copy would be missing from it.
-    if (hasCopy(before) ? !before.merged : before.queued || hasTurnInProgress(before)) {
+    if (hasCopy(before) ? !before.merged : before.queued || notStarted(before) || hasTurnInProgress(before)) {
       // Restored, it can still get there, and this one goes back to waiting for that.
       return { for: before, until: before.status === "archived" ? "never" : hasCopy(before) ? "merged" : "done" };
     }

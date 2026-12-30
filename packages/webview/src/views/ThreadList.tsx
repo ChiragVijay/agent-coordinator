@@ -60,6 +60,8 @@ export function ThreadList() {
     ["Paused", marked("paused")],
     // The oldest starts first.
     ["Queued", marked("queued").toReversed()],
+    // Its message was taken back.
+    ["Not started", marked("not-started")],
     ["Done", marked("done")],
   ];
 

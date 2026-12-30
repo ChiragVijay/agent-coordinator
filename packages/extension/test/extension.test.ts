@@ -93,6 +93,10 @@ describe("Agent Coordinator in VS Code", () => {
       assert.deepEqual(errors, ["A task in another VS Code window is working in your folder. This one starts when that is done."]);
       assert.equal(posted.flatMap((m) => (m.type === "activity" && m.threadId === id ? [m.text] : [])).at(-1), null);
       assert.ok((await ac.snapshot()).threads.find((t) => t.id === id)!.queued, "it should still be waiting");
+      await ac.receive({ type: "takeBack", id });
+      const thread = (await ac.snapshot()).threads.find((t) => t.id === id)!;
+      assert.deepEqual([thread.queued, thread.takenBack], [null, true]);
+      assert.deepEqual(posted.flatMap((m) => (m.type === "takenBack" ? [[m.threadId, m.text]] : [])), [[id, "hello"]]);
       await ac.receive({ type: "archiveThread", id });
     } finally {
       sub.dispose();

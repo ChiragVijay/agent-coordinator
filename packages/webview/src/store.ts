@@ -191,8 +191,8 @@ export const useStore = create<UiStore>((set, get) => ({
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
           live: { ...s.live, [id]: settle(s.live[id] ?? QUIET, msg.events) },
         });
-        // One that waits for its copy to be set up is safe in the log too.
-        const asked = msg.events.find((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user"));
+        // One that waits for its copy to be set up is safe in the log too. An empty one was taken back.
+        const asked = msg.events.find((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user" && e.payload.text));
         // Its first message is in the log from the start, and waits there for as long as the setup needs the user.
         if (s.firstTask?.id === id && msg.events.some((e) => e.type === "setup")) set({ firstTask: null });
         if (asked && "text" in asked.payload) {
@@ -255,6 +255,16 @@ export const useStore = create<UiStore>((set, get) => ({
           }
         }
         return;
+      case "takenBack": {
+        const box = threadBox(msg.threadId);
+        const draft = (s.drafts[box] ?? "").trimStart();
+        set({
+          drafts: { ...s.drafts, [box]: draft ? `${msg.text}\n\n${draft}` : msg.text },
+          // It is in the box now, so an error does not have to bring it back.
+          firstTask: s.firstTask?.id === msg.threadId ? null : s.firstTask,
+        });
+        return;
+      }
       case "cleanup":
         set({ cleanup: msg.candidates });
         return;
@@ -269,8 +279,9 @@ export const useStore = create<UiStore>((set, get) => ({
         return;
       case "error": {
         // Whatever was being sent is still in its box. A new thread's task has lost its box, so
-        // it moves to the thread's own.
-        const lost = s.firstTask && !s.events[s.firstTask.id]?.events.some((e) => e.type === "user-message") ? s.firstTask : null;
+        // it moves to the thread's own. One that still waits is not lost.
+        const waits = s.app?.threads.some((t) => t.id === s.firstTask?.id && t.queued);
+        const lost = s.firstTask && !waits && !s.events[s.firstTask.id]?.events.some((e) => e.type === "user-message") ? s.firstTask : null;
         set({
           error: msg.message,
           notice: null,
@@ -334,7 +345,10 @@ function delivered(s: UiStore, box: string, text: string): Partial<UiStore> {
   // The page may have been opened again since it was sent, and know only what is in the box.
   const sent = s.sending[box] ?? (draft.trimEnd() === text ? text : undefined);
   if (sent === undefined) return {};
-  const rest = draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft;
+  // What was taken back meanwhile stands before it.
+  const after = `\n\n${sent}`;
+  const all = draft.trimEnd();
+  const rest = all.endsWith(after) ? all.slice(0, -after.length) : draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft;
   return { sending: without(s.sending, box), drafts: rest ? { ...s.drafts, [box]: rest } : without(s.drafts, box) };
 }
 

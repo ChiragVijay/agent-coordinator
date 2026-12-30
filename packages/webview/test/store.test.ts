@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type AppState, applyEvent, type ChatEvent, type HostMessage, type Thread, type ThreadEvent, type WebviewMessage } from "@agent-coordinator/core";
+import { type AppState, applyEvent, type ChatEvent, type HostMessage, TAKEN_BACK, type Thread, type ThreadEvent, type WebviewMessage } from "@agent-coordinator/core";
 import { setDevHost } from "../src/host";
 import { back, readSaved } from "../src/screen";
 import { catchUp, CHAT_BOX, TASK_BOX, threadBox, useStore, withNew } from "../src/store";
@@ -246,4 +246,43 @@ it("empties the box when a message that waited is passed on, also after the page
   hear({ type: "appendChat", events: [chat(2, "turn-complete", { status: "completed", error: null }), chat(2, "user-message", { text: "And the docs" })] });
   expect(store().app?.chat.running).toBe(true);
   expect(store().drafts).toEqual({});
+});
+
+it("puts a message that was taken back into the box, before what is there already", () => {
+  const waits = { text: "Write docs", by: "user" as const, after: null };
+  hear(app([{ ...thread("t1"), queued: waits }]));
+  const box = threadBox("t1");
+  store().setDraft(box, "and tests");
+  store().submit(box, "and tests", { type: "sendMessage", id: "t1", text: "and tests" });
+  hear({ type: "appendEvents", threadId: "t1", events: [ev(1, "queued", TAKEN_BACK("t1", "user"))] });
+  // Nothing was delivered: that is still on its way.
+  expect(store().sending[box]).toBe("and tests");
+  expect(store().app?.threads[0]).toMatchObject({ queued: null, takenBack: true });
+  hear({ type: "takenBack", threadId: "t1", text: "Write docs" });
+  expect(store().drafts[box]).toBe("Write docs\n\nand tests");
+  hear({ type: "appendEvents", threadId: "t1", events: [ev(2, "user-message", { text: "and tests", by: "user" })] });
+  expect(store().drafts[box]).toBe("Write docs");
+});
+
+it("takes only what was sent out of a box that has text taken back in front of it", () => {
+  hear(app([thread("t1")]));
+  const box = threadBox("t1");
+  store().submit(box, "Fix", { type: "sendMessage", id: "t1", text: "Fix" });
+  store().setDraft(box, "Fix the bug\n\nFix\n");
+  hear({ type: "appendEvents", threadId: "t1", events: [ev(1, "user-message", { text: "Fix", by: "user" })] });
+  expect(store().drafts[box]).toBe("Fix the bug");
+});
+
+it("does not bring the first message of a task back twice", () => {
+  hear(app([{ ...thread("t2"), queued: { text: "Write docs", by: "user", after: null } }]));
+  useStore.setState({ firstTask: { id: "t2", text: "Write docs" } });
+  // It still waits, so nothing is lost.
+  hear({ type: "error", message: "No." });
+  expect(store().drafts[threadBox("t2")]).toBeUndefined();
+  hear({ type: "takenBack", threadId: "t2", text: "Write docs" });
+  expect(store().drafts[threadBox("t2")]).toBe("Write docs");
+
+  useStore.setState({ firstTask: { id: "t1", text: "Write docs" } });
+  hear({ type: "takenBack", threadId: "t1", text: "Write docs" }, { type: "error", message: "No." });
+  expect(store().drafts[threadBox("t1")]).toBe("Write docs");
 });

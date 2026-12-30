@@ -642,8 +642,8 @@ export class Controller implements vscode.Disposable {
 
   post(message: HostMessage): void {
     if (this.viewReady) void this.view?.webview.postMessage(message);
-    // A page that opens later asks for the rest itself, but nothing else would tell it of an error.
-    else if (message.type === "error") this.waiting.push(message);
+    // A page that opens later asks for the rest itself, but nothing else would tell it of an error, or have the text that was taken back.
+    else if (message.type === "error" || message.type === "takenBack") this.waiting.push(message);
     for (const l of this.postListeners) l(message);
   }
 
@@ -866,6 +866,8 @@ export class Controller implements vscode.Disposable {
         return this.agentRunner().send(msg.id, msg.text);
       case "startThread":
         return this.startNow(msg.id, msg.setup);
+      case "takeBack":
+        return this.takeBack(msg.id);
       case "resumeThread":
         return this.resumeNow(msg.id);
       case "setAutoResume":
@@ -1100,6 +1102,15 @@ export class Controller implements vscode.Disposable {
       throw err;
     }
     if (!started) throw new Error(FOLDER_TAKEN);
+  }
+
+  /** Takes back a message that waits. Its text goes into the message box, to change it or send it later. */
+  private async takeBack(id: string): Promise<void> {
+    const { text, events } = await this.agentRunner().takeBack(id);
+    if (events.length) this.post({ type: "appendEvents", threadId: id, events });
+    if (text !== null) this.post({ type: "takenBack", threadId: id, text });
+    await this.pushState();
+    if (text === null) throw new Error("This message was not taken back. If it still waits, try again.");
   }
 
   /** Hands a thread a message from the coordinator, which it gets once it can take it. */

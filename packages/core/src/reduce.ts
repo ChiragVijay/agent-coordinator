@@ -42,12 +42,17 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
       const { result, note } = event.payload;
       return { ...t, setup: result === "done" || result === "skipped" ? null : result, note, markedDone: false };
     }
-    case "queued":
-      return { ...t, queued: event.payload, markedDone: false };
+    case "queued": {
+      const { text, after } = event.payload;
+      // 0.2.0 hands on what a message that was taken back waits for, which is its own task.
+      return text
+        ? { ...t, queued: { ...event.payload, after: after === t.id ? null : after }, takenBack: undefined, markedDone: false }
+        : { ...t, queued: null, takenBack: true, markedDone: false };
+    }
     case "marked-done":
       return { ...t, markedDone: event.payload.done, ...(event.payload.done && OVER) };
     case "user-message":
-      return { ...t, note: null, queued: null, askedBy: event.payload.by, markedDone: false, ...OVER };
+      return { ...t, note: null, queued: null, takenBack: undefined, askedBy: event.payload.by, markedDone: false, ...OVER };
     case "agent-message":
       return { ...gotOn(t), said: start(event.payload.text) || t.said };
     case "tool-call":

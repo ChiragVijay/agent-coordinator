@@ -11,7 +11,7 @@ export type Mark = keyof typeof LOOKS | "Stopped" | "Merge failed";
 
 /**
  * The ring from the logo: spinning blue while there is work in progress, amber when it needs
- * you, grey when done, an empty core when it waits its turn or is archived, two bars when it is paused. A thread that broke, or whose merge failed, has
+ * you, grey when done, an empty core when it waits its turn, was not started or is archived, two bars when it is paused. A thread that broke, or whose merge failed, has
  * no ring: it shows the sign that every problem has.
  */
 export function Ring({ mark }: { mark: Mark }) {
@@ -43,6 +43,7 @@ const LOOKS = {
   "needs-you": { label: "Needs you", arcs: ["var(--needs-you)", QUIET, QUIET], core: "var(--needs-you)" },
   done: { label: "Done", arcs: [QUIET, QUIET, QUIET], core: "var(--muted)" },
   queued: { label: "Queued", arcs: [QUIET, QUIET, QUIET], core: "none" },
+  "not-started": { label: "Not started", arcs: [QUIET, QUIET, QUIET], core: "none" },
   paused: { label: "Paused", arcs: [QUIET, QUIET, QUIET], core: "var(--muted)" },
   archived: { label: "Archived", arcs: [QUIET, QUIET, QUIET], core: "none" },
 } satisfies Record<string, { label: string; arcs: [string, string, string]; core: string }>;

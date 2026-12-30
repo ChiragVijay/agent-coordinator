@@ -149,6 +149,34 @@ export class AgentRunner {
     return this.busy.has(threadId) || (await this.deliver(threadId, null, "auto", "user"));
   }
 
+  /**
+   * Takes back the message that waits for the thread, and returns its text. Null when it does not
+   * wait any more: it is on its way to the agent, or was taken back in another window.
+   */
+  async takeBack(threadId: string): Promise<{ text: string | null; events: ThreadEvent[] }> {
+    if (this.busy.has(threadId)) {
+      // During a turn this window has the lease, and nothing is sent before the turn is over.
+      return hasTurnInProgress(this.threads.get(threadId)) ? this.threads.takeBack(threadId, true) : { text: null, events: [] };
+    }
+    // Held like a turn, so that neither this window nor another one sends the message meanwhile.
+    this.busy.add(threadId);
+    try {
+      if (await this.threads.leases.acquire(threadId)) throw new ThreadError(ELSEWHERE_TAKE_BACK);
+      // Another window may have run a turn that this one's agent process has not seen.
+      const missed = await this.threads.sync(threadId);
+      if (missed.length) await this.close(threadId);
+      this.observe(threadId, missed);
+      // The project closed meanwhile, and nobody is left to give the text to. The message goes on waiting.
+      if (this.disposed) return { text: null, events: missed };
+      const { text, events } = await this.threads.takeBack(threadId, false);
+      return { text, events: [...missed, ...events] };
+    } finally {
+      await this.free(threadId);
+      // "Start now" may have been pressed meanwhile, and shows it as starting.
+      if (!this.busy.has(threadId)) this.hooks.activity(threadId, null);
+    }
+  }
+
   /** The plan has reset since the limit stopped the thread, and it goes on by itself. */
   private due(t: Thread): boolean {
     const at = resumesAt(t, this.hooks.autoResume?.() ?? false);
@@ -294,6 +322,11 @@ export class AgentRunner {
     if (t.status !== "idle") throw new ThreadError("The agent is still working on the last message.");
     /** How the turn begins in the log. Going on is not something that anyone said. */
     const opening = (): NewEvent => (resume ? { type: "resumed", payload: { by: resume } } : { type: "user-message", payload: { text, by } });
+    // Making the copy takes a moment, and so does the agent, and the thread is not running yet: say what is going on.
+    const starts = () => {
+      if (!this.live.get(threadId)?.session) this.hooks.activity(threadId, `Starting ${agentLabel(t.agent)}`);
+    };
+    starts();
     let ready: Awaited<ReturnType<ThreadService["prepare"]>>;
     try {
       ready = await this.threads.prepare(threadId);
@@ -321,8 +354,7 @@ export class AgentRunner {
     await this.store(threadId, [opening()]);
 
     let session: AgentSession;
-    // Starting takes a moment, and the thread is not running yet: say what is going on.
-    if (!this.live.get(threadId)?.session) this.hooks.activity(threadId, `Starting ${agentLabel(t.agent)}`);
+    starts();
     try {
       session = await this.session(this.threads.get(threadId), ready.cwd);
     } catch (err) {
@@ -584,4 +616,5 @@ const failedToStart = (message: string, paused: boolean): NewEvent[] => [
 
 const ELSEWHERE = "This task is working in another VS Code window. Send your message there, or wait for it to finish.";
 const ELSEWHERE_ANSWER = "This task is working in another VS Code window. Answer it there.";
+const ELSEWHERE_TAKE_BACK = "This task is working in another VS Code window. Take the message back there.";
 const ELSEWHERE_STOP = "This task is working in another VS Code window. Stop it there.";

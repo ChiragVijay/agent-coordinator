@@ -16,6 +16,9 @@ describe("what a queued thread waits for", () => {
     expect(until(t({ id: "fix", place: "read-only", status: "running" }))).toBe("done");
     expect(until(t({ id: "fix", place: "read-only", queued: queued() }))).toBe("done");
     expect(until(t({ id: "fix", place: "read-only" }))).toBeNull();
+    // Its message was taken back before an agent saw it, so there is nothing to build on yet.
+    expect(until(t({ id: "fix", place: "read-only", takenBack: true, agentSessionId: null }))).toBe("done");
+    expect(until(t({ id: "fix", place: "read-only", takenBack: true, agentSessionId: "s" }))).toBeNull();
     expect(waitsFor(docs, [docs])).toBeNull();
   });
 
