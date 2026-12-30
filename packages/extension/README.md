@@ -24,6 +24,7 @@ If Codex is not installed, too old or not signed in yet, the sidebar says what t
 - **Their own worktree:** a task that changes code gets its own git worktree and branch. One that only looks reads your folder and cannot change it. For a quick edit, pick **My folder**.
 - **Ready to work in:** give a command such as `pnpm install` and files to copy such as `.env`, and each new worktree gets both before Codex starts.
 - **Side by side:** the coordinator keeps to 5 tasks at once unless you say otherwise, and the rest wait in a queue. Start one yourself with **+**, or open any task to talk to it.
+- **When your plan runs out:** tasks pause and go on by themselves once your Codex plan resets. Settings shows how much of it is used.
 
 **You decide**
 

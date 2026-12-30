@@ -56,7 +56,7 @@ export class ChatLog {
   seen(): Promise<void> {
     return this.queue.run("log", async () => {
       await this.read();
-      if (!unseenAnswers(this.events).length) return;
+      if (!unseenAnswers(this.events, false).length) return;
       await this.append({ type: "seen", payload: {} });
       await this.read();
     });

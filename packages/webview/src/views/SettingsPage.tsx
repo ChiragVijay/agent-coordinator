@@ -4,6 +4,7 @@ import { Icon } from "../components/Icon";
 import { ModelPicker } from "../components/ModelPicker";
 import { PageHead } from "../components/PageHead";
 import { type Option, Pick } from "../components/Pick";
+import { UsageRow, usePlan } from "../components/usage";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, backLabel, type Screen } from "../screen";
@@ -71,6 +72,15 @@ export function SettingsPage({ screen }: { screen: Screen }) {
             <Stepper what="tasks at once" value={s.tasksAtOnce} max={MAX_LIMIT} onChange={(tasksAtOnce) => save({ tasksAtOnce })} />
           </Row>
         </Group>
+        <Group name="Codex usage">
+          <PlanRows account={app.agents.find((a) => a.agent === "codex")?.account ?? null} />
+          <Switch
+            name="Resume by itself"
+            hint="When your plan runs out, work pauses and goes on once it resets"
+            on={s.autoResume}
+            onChange={(autoResume) => save({ autoResume })}
+          />
+        </Group>
         <Group name="Memory">
           <Switch name="Update by itself" hint="Asks before changing what you wrote" on={s.autoMemory} onChange={(autoMemory) => save({ autoMemory })} />
           {project && (
@@ -99,6 +109,30 @@ export function SettingsPage({ screen }: { screen: Screen }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** What is left of the ChatGPT plan, or why there is nothing to show. */
+function PlanRows({ account }: { account: string | null }) {
+  const usage = usePlan();
+  const say = (text: string) => <p className="set usage muted small">{text}</p>;
+  if (!usage) return say("Asking Codex…");
+  if (usage.state === "failed") return say(`Codex could not say how much of your plan is used. ${usage.message}`);
+  if (usage.state === "none") {
+    return say(account === "API key" ? "Codex uses an API key here, which has no plan limits. OpenAI bills what you use." : "Codex is not signed in with ChatGPT here, so there is no plan to show.");
+  }
+  return (
+    <>
+      {usage.windows.map((w) => (
+        <UsageRow key={w.name} window={w} />
+      ))}
+      {!usage.windows.length && say("Your plan has no limits that Codex tells of.")}
+      {(usage.plan || usage.credits) && (
+        <Row name="Plan">
+          <span className="muted">{[usage.plan && `ChatGPT ${usage.plan}`, usage.credits && (usage.credits === "Unlimited" ? "unlimited credits" : `${usage.credits} credits left`)].filter(Boolean).join(", ")}</span>
+        </Row>
+      )}
+    </>
   );
 }
 

@@ -271,6 +271,12 @@
           "scope": "resource",
           "markdownDescription": "When you merge a task, remove its worktree and its branch, and archive the task. You can change this for each merge."
         },
+        "agentCoordinator.usage.autoResume": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "When your Codex plan runs out, tasks and the coordinator pause, and go on by themselves once it resets. VS Code has to be open for that; otherwise they go on when you open the project again. When off, each waits for your click."
+        },
         "agentCoordinator.codex.path": {
           "type": "string",
           "default": "",

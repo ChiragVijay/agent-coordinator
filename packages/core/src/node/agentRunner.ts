@@ -1,5 +1,6 @@
 import { agentLabel } from "../agents";
 import { messageOf } from "../ids";
+import { hasReset, modelBack, resumesAt } from "../limits";
 import { layered, type ModelChoice, NO_CHOICE } from "../models";
 import { isWorking, setupWaits, waitsFor } from "../queue";
 import { hasTurnInProgress } from "../reduce";
@@ -14,7 +15,7 @@ export interface RunnerHooks {
   changed(threadId: string, events: ThreadEvent[]): void;
   delta(threadId: string, itemId: string, text: string): void;
   activity(threadId: string, text: string | null): void;
-  /** The thread's turn is over, or its agent never got to it. Not called when the user stopped it, or when it goes on with a message that waited. */
+  /** The thread's turn is over, or its agent never got to it. Not called when the user or the plan's limit stopped it, or when it goes on with a message that waited. */
   finished?(threadId: string, status: "completed" | "failed"): void;
   /** The thread can take a message again, and its slot is free. */
   freed?(threadId: string): void;
@@ -24,7 +25,14 @@ export interface RunnerHooks {
   setupStarts?(threadId: string): (text: string) => void;
   /** The model for threads that have none of their own. */
   defaultModel?(): ModelChoice;
+  /** The setting: what the plan's limit stopped goes on by itself. */
+  autoResume?(): boolean;
+  /** Something else is being done with the thread, such as merging it, so it does not go on by itself now. */
+  taken?(threadId: string): boolean;
 }
+
+/** What an agent is told when it goes on with a turn that the plan's limit had stopped. */
+export const GO_ON = "The usage limit that stopped you has reset. Go on where you left off.";
 
 interface Live {
   session: AgentSession | null;
@@ -56,11 +64,67 @@ export class AgentRunner {
   private readonly settingUp = new Map<string, { stop: AbortController; over: Promise<unknown> }>();
   private disposed = false;
 
+  /** The plan has run out: when that was last said, and until when, if that is known. */
+  private noPlan: { at: string; until: string | null } | null = null;
+  /** When the last turn of each thread, and of the coordinator, began. */
+  private readonly began = new Map<string, string>();
+  /** When the latest of the turns began that got something done, so there was more of the plan then. */
+  private provenAt = "";
+
   constructor(
     private readonly threads: ThreadService,
     private readonly adapterFor: (agent: AgentId) => AgentAdapter | null,
     private readonly hooks: RunnerHooks,
-  ) {}
+  ) {
+    for (const t of threads.list()) {
+      if (t.turnAt) this.began.set(t.id, t.turnAt);
+      this.proves(t.workedAt);
+    }
+    for (const { status, merged, limited } of threads.list()) {
+      // Without a time, the next turn shows whether there is more by now.
+      if (limited?.why === "plan" && limited.until && status !== "archived" && !merged) this.planRanOut(limited.until, limited.at);
+    }
+  }
+
+  /** The agent said at `at` that the plan has run out. Nothing in the queue starts until there is more. */
+  planRanOut(until: string | null, at: string): void {
+    if (at <= this.provenAt) return;
+    const known = this.hold();
+    // The last of the limits counts, and one refusal can leave out what another had said.
+    const last = [known?.until, until].filter((u) => u != null).sort().at(-1) ?? null;
+    this.noPlan = { at: this.noPlan && this.noPlan.at > at ? this.noPlan.at : at, until: last };
+  }
+
+  /**
+   * A turn of `who` (a thread, or the coordinator) began at `at`, or got something done. One that
+   * began after the plan ran out and gets something done shows that there is more.
+   */
+  noteTurn(who: string, did: "began" | "worked", at: string): void {
+    if (did === "began") this.began.set(who, at);
+    else this.proves(this.began.get(who));
+  }
+
+  private proves(began: string | undefined): void {
+    if (!began || began <= this.provenAt) return;
+    this.provenAt = began;
+    if (this.noPlan && began > this.noPlan.at) this.noPlan = null;
+  }
+
+  /** What the queue waits for, when the plan has run out. */
+  hold(): { until: string | null } | null {
+    if (this.noPlan?.until && hasReset(this.noPlan.until)) this.noPlan = null;
+    return this.noPlan && { until: this.noPlan.until };
+  }
+
+  /** Follows from what happened on a thread, here or in another window, whether the plan has run out. */
+  observe(threadId: string, events: readonly ThreadEvent[]): void {
+    for (const e of events) {
+      if (e.type === "turn-started") this.noteTurn(threadId, "began", e.ts);
+      else if (WORKED.has(e.type)) this.noteTurn(threadId, "worked", e.ts);
+    }
+    const { limited } = this.threads.get(threadId);
+    if (limited?.why === "plan" && events.some((e) => e.type === "turn-complete" && e.ts === limited.at)) this.planRanOut(limited.until, limited.at);
+  }
 
   /** Sends the user's message, after one that waited, and starts a turn. Resolves once the agent has accepted it. */
   async send(threadId: string, text: string, setup: "auto" | "later" = "auto"): Promise<void> {
@@ -77,16 +141,40 @@ export class AgentRunner {
     return this.busy.has(threadId) || (await this.deliver(threadId, null, setup));
   }
 
-  /** Starts what is queued and need not wait any longer, oldest first, for as long as fewer than `limit` threads work. */
+  /**
+   * Goes on now with a thread that the plan's limit stopped, because the user asked. Does nothing when
+   * it is not stopped any more. False when it has to wait for the user's folder.
+   */
+  async resume(threadId: string): Promise<boolean> {
+    return this.busy.has(threadId) || (await this.deliver(threadId, null, "auto", "user"));
+  }
+
+  /** The plan has reset since the limit stopped the thread, and it goes on by itself. */
+  private due(t: Thread): boolean {
+    const at = resumesAt(t, this.hooks.autoResume?.() ?? false);
+    return at !== null && hasReset(at) && !this.hooks.taken?.(t.id);
+  }
+
+  /**
+   * Goes on with what the plan's limit stopped, once that has reset, then starts what is queued and
+   * need not wait any longer. Oldest first, for as long as fewer than `limit` threads work.
+   */
   startQueued(limit: number): void {
     if (this.disposed) return;
+    const full = () => this.threads.list().filter((x) => isWorking(x) || (x.status === "idle" && this.busy.has(x.id))).length >= limit;
+    const paused = this.threads.list().filter((t) => this.due(t)).sort((a, b) => a.limited!.at.localeCompare(b.limited!.at));
+    for (const t of paused) {
+      if (this.busy.has(t.id) || this.editing(t) || full()) continue;
+      void this.deliver(t.id, null, "auto", "app").catch((err: unknown) => this.hooks.failed(t.id, err));
+    }
+    // Each would start only to fail.
+    if (this.hold()) return;
     const waiting = this.threads.list().filter((t) => t.queued && !t.merged && t.status === "idle" && !setupWaits(t)).reverse();
     for (const t of waiting) {
-      const all = this.threads.list();
-      if (this.busy.has(t.id) || waitsFor(t, all) || this.editing(t)) continue;
-      const working = all.filter((x) => isWorking(x) || (x.status === "idle" && this.busy.has(x.id))).length;
+      if (modelBack(t, this.threads.list(), this.hooks.defaultModel?.() ?? NO_CHOICE)) continue;
+      if (this.busy.has(t.id) || waitsFor(t, this.threads.list()) || this.editing(t)) continue;
       // What the user started themselves waits only for their folder.
-      if (t.queued?.by === "coordinator" && working >= limit) continue;
+      if (t.queued?.by === "coordinator" && full()) continue;
       void this.start(t.id).catch((err: unknown) => this.hooks.failed(t.id, err));
     }
   }
@@ -111,8 +199,11 @@ export class AgentRunner {
     });
   }
 
-  /** False when a queued message has to wait for the user's folder. */
-  private async deliver(threadId: string, text: string | null, setup: SetupChoice): Promise<boolean> {
+  /**
+   * Sends a message, the one that waited, or (`resume`) word to go on after a limit. False when
+   * what waited has to wait longer, for the user's folder.
+   */
+  private async deliver(threadId: string, text: string | null, setup: SetupChoice, resume: "app" | "user" | null = null): Promise<boolean> {
     const editing = this.editing(this.threads.get(threadId));
     if (editing) throw new ThreadError(`${editing.name} is working in your folder. Wait for it to finish, or stop it.`);
     // The turn's own events reach the log a moment after the agent accepts the message, so the
@@ -135,13 +226,18 @@ export class AgentRunner {
       // Another window may have run a turn since this one last looked; this window's agent
       // process has not seen it, so start afresh from the agent's own record.
       if ((await this.threads.sync(threadId)).length) await this.close(threadId);
-      const { queued } = this.threads.get(threadId);
-      if (text === null && !queued) return true;
+      const t = this.threads.get(threadId);
+      const { queued } = t;
+      // Another window was first, or the user has decided otherwise there.
+      if (resume && (resume === "app" ? !this.due(t) : !t.limited)) return true;
+      if (text === null && !queued && !resume) return true;
       if (text !== null && setupWaits(this.threads.get(threadId))) throw new ThreadError("Its copy is not set up yet. Choose how to go on first.");
       // The queue looked before the sync: another window may have found since that the user has to answer.
       if (setup === "auto" && setupWaits(this.threads.get(threadId))) return true;
-      const message = [queued?.text, text].filter(Boolean).join("\n\n");
-      started = await this.sendNow(threadId, message, queued?.by ?? "user", text === null, setup);
+      // A message that waited says what comes next, and the agent knows what it was in the middle of.
+      const goesOn = resume && !queued ? resume : null;
+      const message = goesOn ? GO_ON : [queued?.text, text].filter(Boolean).join("\n\n");
+      started = await this.sendNow(threadId, message, queued?.by ?? (goesOn ? t.askedBy : "user"), text === null, setup, goesOn);
       return true;
     } finally {
       if (!started) {
@@ -191,22 +287,21 @@ export class AgentRunner {
   }
 
   /** True once the agent has accepted the message and a turn is under way. */
-  private async sendNow(threadId: string, text: string, by: Editor, wasQueued: boolean, setup: SetupChoice): Promise<boolean> {
+  private async sendNow(threadId: string, text: string, by: Editor, wasQueued: boolean, setup: SetupChoice, resume: "app" | "user" | null = null): Promise<boolean> {
     const t = this.threads.get(threadId);
     if (t.merged) throw new ThreadError("This task was merged. Start a new task to keep going.");
     if (t.status === "archived") throw new ThreadError("Restore the task before sending it a message.");
     if (t.status !== "idle") throw new ThreadError("The agent is still working on the last message.");
+    /** How the turn begins in the log. Going on is not something that anyone said. */
+    const opening = (): NewEvent => (resume ? { type: "resumed", payload: { by: resume } } : { type: "user-message", payload: { text, by } });
     let ready: Awaited<ReturnType<ThreadService["prepare"]>>;
     try {
       ready = await this.threads.prepare(threadId);
     } catch (err) {
       // The user still has what they typed. A message that waited has no other place to say why it stopped.
       if (!wasQueued) throw err;
-      await this.store(threadId, [
-        { type: "user-message", payload: { text, by } },
-        { type: "error", payload: { message: messageOf(err), detail: null } },
-      ]);
-      this.hooks.finished?.(threadId, "failed");
+      await this.store(threadId, [opening(), ...failedToStart(messageOf(err), resume !== null)]);
+      if (!resume) this.hooks.finished?.(threadId, "failed");
       return false;
     }
     if (ready.events.length) this.hooks.changed(threadId, ready.events);
@@ -217,12 +312,13 @@ export class AgentRunner {
     }
     if (ready.thread.setup && setup !== "later") {
       // The message waits in the log meanwhile, so it is not lost when VS Code closes or the setup fails.
-      if (!wasQueued) await this.store(threadId, [{ type: "queued", payload: { text, by, after: null } }]);
+      if (!wasQueued || resume) await this.store(threadId, [{ type: "queued", payload: { text, by, after: null } }]);
       if (!(await this.setUp(threadId, setup))) return false;
+      resume = null;
       // The coordinator may have added to it since.
       ({ text, by } = this.threads.get(threadId).queued ?? { text, by });
     }
-    await this.store(threadId, [{ type: "user-message", payload: { text, by } }]);
+    await this.store(threadId, [opening()]);
 
     let session: AgentSession;
     // Starting takes a moment, and the thread is not running yet: say what is going on.
@@ -231,12 +327,14 @@ export class AgentRunner {
       session = await this.session(this.threads.get(threadId), ready.cwd);
     } catch (err) {
       const stopped = err instanceof StoppedStarting;
-      await this.store(threadId, [
-        stopped
-          ? { type: "turn-complete", payload: { turnId: null, status: "interrupted", error: null } }
-          : { type: "error", payload: { message: messageOf(err), detail: null } },
-      ]);
-      if (!stopped) this.hooks.finished?.(threadId, "failed");
+      // The window closes. The thread is still paused, and goes on when the project is open again.
+      if (stopped && resume && this.disposed) return false;
+      await this.store(
+        threadId,
+        stopped ? [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: null } }] : failedToStart(messageOf(err), resume !== null),
+      );
+      // Its turn ended in the log, which has told of it.
+      if (!stopped && !resume) this.hooks.finished?.(threadId, "failed");
       return false;
     } finally {
       this.hooks.activity(threadId, null);
@@ -462,16 +560,27 @@ export class AgentRunner {
         return this.free(threadId, false);
       }
       const done = await this.threads.record(threadId, events);
+      // Before the thread is free, as that starts what is queued.
+      this.observe(threadId, done.events);
       // Free the thread before anyone hears the turn is over, so a reply to that news goes through.
       if (events.some((e) => e.type === "turn-complete")) await this.free(threadId);
       this.hooks.changed(threadId, done.events);
       const end = events.find((e) => e.type === "turn-complete");
-      if (end && end.payload.status !== "interrupted" && !done.thread.queued) this.hooks.finished?.(threadId, end.payload.status);
+      if (end && end.payload.status !== "interrupted" && !done.thread.queued && !done.thread.limited) this.hooks.finished?.(threadId, end.payload.status);
     } catch (err) {
       this.hooks.failed(threadId, err);
     }
   }
 }
+
+/** What only an agent that gets answers does. */
+const WORKED: ReadonlySet<ThreadEvent["type"]> = new Set(["agent-message", "tool-call", "file-change"]);
+
+/** The error that kept the agent from starting. After a limit it also ends the pause, so the thread waits for the user and is not tried again. */
+const failedToStart = (message: string, paused: boolean): NewEvent[] => [
+  { type: "error", payload: { message, detail: null } },
+  ...(paused ? [{ type: "turn-complete", payload: { turnId: null, status: "failed", error: message } } satisfies NewEvent] : []),
+];
 
 const ELSEWHERE = "This task is working in another VS Code window. Send your message there, or wait for it to finish.";
 const ELSEWHERE_ANSWER = "This task is working in another VS Code window. Answer it there.";

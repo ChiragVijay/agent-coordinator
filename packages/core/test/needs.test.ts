@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { badgeOf, type ChatEvent, isDealtWith, type MergeFailure, type Thread, unseenAnswers, type Want, wantOf } from "../src/index";
+import { badgeOf, type ChatEvent, DEFAULT_SETTINGS, isDealtWith, type MergeFailure, type Thread, unseenAnswers, type Want, wantOf } from "../src/index";
 
 const event = (type: ChatEvent["type"], payload: unknown = {}) => ({ v: 1, ts: "2026-01-01T00:00:00.000Z", type, payload }) as ChatEvent;
 const asked = event("user-message", { text: "What next?" });
@@ -11,27 +11,37 @@ const started = (by: string) => event("suggestion-done", { suggestionId: "s", ou
 
 describe("the coordinator's answers that nobody has seen", () => {
   it("count once each when they are finished, however much was said on the way", () => {
-    expect(unseenAnswers([asked, said])).toEqual([]);
-    expect(unseenAnswers([asked, said, said, end()])).toEqual([[]]);
-    expect(unseenAnswers([asked, said, end(), news("a", "b"), said, end()])).toEqual([[], ["a", "b"]]);
+    expect(unseenAnswers([asked, said], true)).toEqual([]);
+    expect(unseenAnswers([asked, said, said, end()], true)).toEqual([[]]);
+    expect(unseenAnswers([asked, said, end(), news("a", "b"), said, end()], true)).toEqual([[], ["a", "b"]]);
   });
 
   it("are seen with the conversation in front of the user, or before they send the next message", () => {
-    expect(unseenAnswers([asked, end(), seen])).toEqual([]);
-    expect(unseenAnswers([asked, end(), news("a"), end(), asked])).toEqual([]);
+    expect(unseenAnswers([asked, end(), seen], true)).toEqual([]);
+    expect(unseenAnswers([asked, end(), news("a"), end(), asked], true)).toEqual([]);
     // Seen half-way: the end came after they had left.
-    expect(unseenAnswers([asked, said, seen, end()])).toEqual([[]]);
+    expect(unseenAnswers([asked, said, seen, end()], true)).toEqual([[]]);
   });
 
   it("include one that failed, not one that was stopped", () => {
-    expect(unseenAnswers([asked, end("failed")])).toEqual([[]]);
-    expect(unseenAnswers([asked, end("interrupted")])).toEqual([]);
+    expect(unseenAnswers([asked, end("failed")], true)).toEqual([[]]);
+    expect(unseenAnswers([asked, end("interrupted")], true)).toEqual([]);
+  });
+
+  it("counts one that a limit stopped only when it waits for the user", () => {
+    const ts = new Date().toISOString();
+    const out = { v: 1, ts, type: "turn-complete", payload: { status: "failed", error: "limit", limit: { resetsAt: new Date(Date.now() + 60_000).toISOString() } } } as ChatEvent;
+    expect(unseenAnswers([asked, out], true)).toEqual([]);
+    expect(unseenAnswers([asked, out], false)).toEqual([[]]);
+    expect(unseenAnswers([asked, out, seen], false)).toEqual([]);
+    const resumed = { v: 1, ts, type: "resumed", payload: { by: "app" } } as ChatEvent;
+    expect(unseenAnswers([asked, out, resumed, said, end()], true)).toEqual([[]]);
   });
 
   it("leave out news after which the coordinator went on by itself", () => {
-    expect(unseenAnswers([news("a"), said, started("coordinator"), end()])).toEqual([]);
-    expect(unseenAnswers([news("a"), said, started("coordinator"), end(), news("t"), said, end()])).toEqual([["t"]]);
-    expect(unseenAnswers([asked, said, started("coordinator"), end()])).toEqual([[]]);
+    expect(unseenAnswers([news("a"), said, started("coordinator"), end()], true)).toEqual([]);
+    expect(unseenAnswers([news("a"), said, started("coordinator"), end(), news("t"), said, end()], true)).toEqual([["t"]]);
+    expect(unseenAnswers([asked, said, started("coordinator"), end()], true)).toEqual([[]]);
   });
 });
 
@@ -72,7 +82,7 @@ describe("what a thread wants from the user", () => {
   const t = (over: Partial<Thread> = {}) => ({ id: "t", status: "idle", queued: null, merged: null, note: null, markedDone: false, setup: null, ...over }) as Thread;
   const stats = { t: { files: 1, added: 1, removed: 0 } };
   const failure: MergeFailure = { ok: false, message: "Conflict", output: null, conflicts: [] };
-  const now = { stats: {}, merging: [], mergeFailed: {}, elsewhere: [] };
+  const now = { stats: {}, merging: [], mergeFailed: {}, elsewhere: [], settings: DEFAULT_SETTINGS };
 
   it("is the most pressing thing, until they have dealt with it", () => {
     expect(wantOf(now, t())).toBeNull();
@@ -83,6 +93,16 @@ describe("what a thread wants from the user", () => {
     expect(wantOf({ ...now, stats }, t({ markedDone: true }))).toBeNull();
     expect(wantOf({ ...now, stats }, t({ status: "running" }))).toBeNull();
     expect(wantOf({ ...now, stats }, t({ status: "archived" }))).toBeNull();
+  });
+
+  it("is nothing while a paused one goes on by itself, and their word once it does not", () => {
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    const paused = (until: string | null, auto: boolean | null = null) => t({ note: "You've hit your usage limit.", limited: { at: "", until, why: "plan" as const }, resume: { auto, tries: 0 } });
+    expect(wantOf({ ...now, stats }, paused(soon))).toBeNull();
+    expect(wantOf(now, paused(soon, false))).toBe("Stopped");
+    expect(wantOf(now, paused(null))).toBe("Stopped");
+    const off = { ...now, settings: { ...DEFAULT_SETTINGS, autoResume: false } };
+    expect([wantOf(off, paused(soon)), wantOf(off, paused(soon, true))]).toEqual(["Stopped", null]);
   });
 
   it("is nothing while it is being merged, or another window runs it", () => {

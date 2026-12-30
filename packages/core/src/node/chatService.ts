@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
 import * as path from "node:path";
-import { type ChatEvent, type ChatState, type MemoryChange, startsTurn, type Suggestion } from "../chat";
+import { type ChatEvent, type ChatState, lastAsk, type MemoryChange, startsTurn, type Suggestion } from "../chat";
 import type { DiffStats } from "../diff";
 import { messageOf } from "../ids";
+import { chatLimit, type ChatLimit, hasReset } from "../limits";
 import { unseenAnswers } from "../needs";
 import type { Settings } from "../protocol";
-import type { AgentEvent, Editor } from "../schema";
+import type { AgentEvent, Editor, PlanLimit } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
 import { ChatLog, type NewChatEvent } from "./chatLog";
 import { coordinatorInstructions, earlierChat, finishedTasks, projectContext, type ReadReply, readReply, ROLE_ID, type Situation } from "./coordinatorPrompt";
@@ -31,13 +32,15 @@ export interface ChatHooks {
   settings(): ChatSettings;
   /** What the thread has changed so far, when that is known. */
   changesOf(threadId: string): DiffStats | null;
+  /** The plan has run out, as a thread found out, so there is no use in telling the coordinator anything now. */
+  held?(): boolean;
   /** Something failed that nobody is waiting for. */
   failed(err: unknown): void;
   /** A line for the output channel. */
   log(line: string): void;
 }
 
-export type ChatSettings = Pick<Settings, "startTasks" | "autoMemory">;
+export type ChatSettings = Pick<Settings, "startTasks" | "autoMemory" | "autoResume">;
 
 /** A thread that the coordinator had put to work, and how that ended. */
 export type Finished = Extract<ChatEvent, { type: "threads-finished" }>["payload"]["threads"][number];
@@ -59,9 +62,15 @@ interface Turn {
   free: () => void;
 }
 
+/** What the coordinator is told when it goes on with a turn that the plan's limit had stopped. What the turn was about follows. */
+const GO_ON =
+  "The usage limit that stopped your last turn has reset. Go on with it from where you were: do not say again what you said, or ask for tasks and memory changes that you asked for already. It was about this:";
+
 /** After this many follow-ups in a row the coordinator checks with the user before it starts more. */
 export const MAX_FOLLOW_UPS = 3;
 
+/** When Codex is signed out, say, there is no use in looking every few seconds. */
+const TRY_AGAIN_MS = 5 * 60_000;
 /** The chat's lease, kept in a folder of its own (`live/chat/`), where no thread's lease can be. */
 const LEASE = "turn";
 /** A turn that was asked to stop and has not by then is ended by closing the agent. */
@@ -90,6 +99,8 @@ export class ChatService {
   private unused: string[] = [];
   /** Finished threads the coordinator has not been told of yet. */
   private readonly finished = new Map<string, Finished>();
+  /** What it does by itself failed before it was in the log. It is not tried again before then. */
+  private notBefore = 0;
   /** The user's message waits for the turn under way. It goes before any news of finished threads. */
   private waiting = false;
   private disposed = false;
@@ -136,7 +147,7 @@ export class ChatService {
 
   /** The answers the user has not seen in any window (see `unseenAnswers`). */
   unseen(): string[][] {
-    return unseenAnswers(this.log.events);
+    return unseenAnswers(this.log.events, this.hooks.settings().autoResume);
   }
 
   /** The user has the conversation in front of them. */
@@ -169,21 +180,111 @@ export class ChatService {
 
   private async tellFinished(): Promise<void> {
     // If another window owns an open turn, sync() wakes us when it ends.
-    if (this.turn || this.log.open || this.waiting || this.disposed || !this.finished.size) return;
-    const threads = [...this.finished.values()];
+    if (this.turn || this.log.open || this.waiting || this.disposed || !this.hasNews()) return;
+    const limit = this.limit();
+    if (limit || this.hooks.held?.()) {
+      await this.keepNews([...this.finished.values()]);
+      // The turn that was stopped comes first, or stays the user's to go on with. Otherwise this
+      // would only fail. `goOn` comes back to it, in whichever window is open by then.
+      if (limit?.resumesAt && hasReset(limit.resumesAt)) await this.goOn("app");
+      return;
+    }
+    const kept = this.keptNews();
+    if (!this.finished.size && Date.now() < this.notBefore) return;
+    const threads = [...new Map([...kept, ...this.finished.values()].map((t) => [t.id, t])).values()];
     this.finished.clear();
+    // Another window may have told of them in between.
+    const still = () => {
+      const left = new Set(this.keptNews().map((t) => t.id));
+      return kept.every((t) => left.has(t.id));
+    };
     try {
-      await this.run({ type: "threads-finished", payload: { threads } }, () => this.finishedNow(threads));
+      if (await this.run({ type: "threads-finished", payload: { threads } }, () => this.finishedNow(threads), { still })) return;
+      for (const t of threads) if (!kept.some((k) => k.id === t.id)) this.finished.set(t.id, t);
     } catch (err) {
-      // Another window's turn comes first: `sync` tries again after it. Nobody typed this, so nobody is waiting.
-      if (this.log.open) for (const t of threads) this.finished.set(t.id, this.finished.get(t.id) ?? t);
+      this.notBefore = Date.now() + TRY_AGAIN_MS;
+      // Nobody typed this, so nobody is waiting: it is told later, as after another window's turn.
+      await this.keepNews(threads.filter((t) => !kept.some((k) => k.id === t.id)));
       this.hooks.log(`the coordinator could not be told that ${threads.map((t) => t.name).join(", ")} finished: ${messageOf(err)}`);
     }
   }
 
-  /** One turn: `event` starts it in the log, and `words` are what the agent is told. */
-  private async run(event: NewChatEvent, words: () => Promise<string>): Promise<void> {
-    const turn = this.begin(event.type === "threads-finished");
+  /** The conversation as it is in the log. */
+  history(): readonly ChatEvent[] {
+    return this.log.events;
+  }
+
+  /** Set when the plan's limit stopped the last turn. */
+  limit(): ChatLimit | null {
+    return chatLimit(this.log.events, this.hooks.settings().autoResume);
+  }
+
+  /** What the last turn is about. */
+  about(): "user-message" | "threads-finished" | null {
+    return lastAsk(this.log.events)?.type ?? null;
+  }
+
+  /** Threads have finished that the coordinator has not been told of. */
+  hasNews(): boolean {
+    return this.finished.size > 0 || this.keptNews().length > 0;
+  }
+
+  private async keepNews(threads: Finished[]): Promise<void> {
+    this.finished.clear();
+    if (threads.length) await this.log.write([{ type: "news", payload: { threads } }]);
+  }
+
+  /** Those among them that the log keeps, as the coordinator could not be told yet. */
+  private keptNews(): Finished[] {
+    const kept = new Map<string, Finished>();
+    for (const e of this.log.events) {
+      if (e.type === "news") for (const t of e.payload.threads) kept.set(t.id, t);
+      else if (e.type === "threads-finished") for (const t of e.payload.threads) kept.delete(t.id);
+    }
+    return [...kept.values()];
+  }
+
+  /**
+   * Goes on with a turn that the plan's limit stopped: once that has reset, or now when the user
+   * asked. Then tells of the threads that finished meanwhile. Called every so often, so it does
+   * nothing when there is nothing to do.
+   */
+  async goOn(by: "app" | "user"): Promise<void> {
+    if (this.turn || this.waiting || this.disposed) return;
+    const still = () => {
+      const limit = this.limit();
+      return !!limit && (by === "user" || (limit.resumesAt !== null && hasReset(limit.resumesAt)));
+    };
+    const ask = lastAsk(this.log.events);
+    if (!ask || !still()) return this.tellFinished();
+    if (by === "app" && Date.now() < this.notBefore) return;
+    const about = async () => (ask.type === "user-message" ? ask.payload.text : this.finishedNow(ask.payload.threads));
+    try {
+      await this.run({ type: "resumed", payload: { by } }, async () => `${GO_ON}\n\n${await about()}`, { report: ask.type === "threads-finished", still });
+    } catch (err) {
+      // Nobody waits for it when it goes on by itself, and it is tried again later.
+      if (by === "user") throw err;
+      this.notBefore = Date.now() + TRY_AGAIN_MS;
+      this.hooks.log(`the coordinator could not go on after the limit: ${messageOf(err)}`);
+    }
+  }
+
+  /** Whether the turn that the plan's limit stopped goes on by itself. */
+  async setAutoResume(on: boolean): Promise<void> {
+    await this.log.sync();
+    if (this.limit()) await this.log.write([{ type: "auto-resume", payload: { on } }]);
+  }
+
+  /**
+   * One turn: `event` starts it in the log, and `words` are what the agent is told. `still` says,
+   * once no other window can come in between, whether it is needed after all. False when it was not.
+   */
+  private async run(
+    event: NewChatEvent,
+    words: () => Promise<string>,
+    { report = event.type === "threads-finished", still }: { report?: boolean; still?: () => boolean } = {},
+  ): Promise<boolean> {
+    const turn = this.begin(report);
     let before: readonly ChatEvent[];
     this.hooks.state();
     try {
@@ -192,6 +293,10 @@ export class ChatService {
         throw new ChatError(`${ELSEWHERE} Wait for it to finish, or ask there.`);
       }
       await this.settle();
+      if (still && !still()) {
+        await this.free(turn);
+        return false;
+      }
       if (!this.knowsChat()) await this.checkAgent();
       if (turn.stopping) throw new ChatError("Stopped before your message was sent.");
       before = this.log.events;
@@ -204,7 +309,10 @@ export class ChatService {
     try {
       const { session, isNew } = await this.agent(turn);
       const message = [await this.context(before, turn, isNew), isNew && earlierChat(before), await words()].filter(Boolean).join("\n\n");
-      if (turn.stopping) return await this.end(turn, "interrupted", null);
+      if (turn.stopping) {
+        await this.end(turn, "interrupted", null);
+        return true;
+      }
       const told = this.unused.length;
       await session.send(message);
       this.unused.splice(0, told);
@@ -213,6 +321,7 @@ export class ChatService {
     } catch (err) {
       await this.end(turn, "failed", messageOf(err));
     }
+    return true;
   }
 
   /** Stops the answer and keeps what has been said of it, even when the agent does not listen. */
@@ -341,7 +450,7 @@ export class ChatService {
   }
 
   /** Writes the end of the turn, once, after what had streamed in of a message it cut off. */
-  private async end(turn: Turn, status: "completed" | "interrupted" | "failed", error: string | null): Promise<void> {
+  private async end(turn: Turn, status: "completed" | "interrupted" | "failed", error: string | null, limit?: PlanLimit | null): Promise<void> {
     if (turn.ended) return;
     turn.ended = true;
     const events: NewChatEvent[] = [];
@@ -349,7 +458,7 @@ export class ChatService {
       const { text } = readReply(reply, new Set());
       if (text) events.push({ type: "agent-message", payload: { itemId, text, suggestions: [], memory: [] } });
     }
-    events.push({ type: "turn-complete", payload: { status, error } });
+    events.push({ type: "turn-complete", payload: { status, error, ...(limit && { limit }) } });
     try {
       // Free before anyone hears that the turn is over, so an answer to that news goes through.
       await this.log.write(events, () => this.free(turn));
@@ -523,7 +632,7 @@ export class ChatService {
           if (!turn.ended) await this.log.write([{ type: "usage", payload: { usage: e.payload.usage } }]);
         });
       case "turn-complete":
-        return this.inOrder(() => this.end(turn, e.payload.status, e.payload.error));
+        return this.inOrder(() => this.end(turn, e.payload.status, e.payload.error, e.payload.limit));
       case "approval-request":
         // An agent that may only read has nothing to ask for; if it does anyway, it is not kept waiting.
         session.respond(e.payload.requestId, "deny");

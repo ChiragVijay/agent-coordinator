@@ -235,8 +235,8 @@ describe("Agent Coordinator in VS Code", () => {
     const config = () => vscode.workspace.getConfiguration("agentCoordinator");
     const none = { model: null, effort: null };
     const usual = (await ac.snapshot()).settings;
-    assert.deepEqual(usual, { theme: "auto", coordinatorModel: none, startTasks: true, taskModel: none, tasksAtOnce: 5, autoMemory: true, removeAfterMerge: true });
-    const changed = { theme: "nord" as const, coordinatorModel: { model: "some-model", effort: "high" }, startTasks: false, tasksAtOnce: 2, autoMemory: false, removeAfterMerge: false };
+    assert.deepEqual(usual, { theme: "auto", coordinatorModel: none, startTasks: true, taskModel: none, tasksAtOnce: 5, autoMemory: true, removeAfterMerge: true, autoResume: true });
+    const changed = { theme: "nord" as const, coordinatorModel: { model: "some-model", effort: "high" }, startTasks: false, tasksAtOnce: 2, autoMemory: false, removeAfterMerge: false, autoResume: false };
     try {
       await ac.receive({ type: "saveSettings", settings: changed });
       assert.deepEqual([config().get("coordinator.model"), config().get("coordinator.reasoning"), config().get("tasks.atOnce")], ["some-model", "high", 2]);
@@ -510,6 +510,25 @@ describe("Agent Coordinator in VS Code", () => {
         await ac.receive({ type: "saveSetup", setup: { command: "", files: [] } });
         for (const terminal of vscode.window.terminals) terminal.dispose();
       }
+    });
+
+    it("pauses a task when the plan runs out, and goes on by itself after the reset", async () => {
+      const ac = await api();
+      const find = (s: AppState) => s.threads.find((t) => t.name === "Runs out");
+      await ac.receive({ type: "createThread", name: "Runs out", agent: "codex", place: "read-only", task: "limit 3" });
+      const paused = await waitFor(ac, (s) => !!find(s)?.limited, (s) => find(s));
+      const { id, limited } = find(paused)!;
+      assert.ok(limited!.until);
+      assert.deepEqual(paused.hold, { until: limited!.until });
+      assert.equal(paused.usage?.state, "plan");
+      // The reset is in a few seconds, and it is looked for every 20 after a short wait.
+      for (const end = Date.now() + 50_000; Date.now() < end && !(await ac.events(id)).some((e) => e.type === "resumed"); ) await new Promise((r) => setTimeout(r, 500));
+      const done = await waitFor(ac, (s) => find(s)?.status === "idle" && find(s)?.limited === null, (s) => find(s));
+      assert.equal(done.hold, null);
+      const events = await ac.events(id);
+      assert.deepEqual(events.filter((e) => e.type === "resumed" || e.type === "user-message").map((e) => e.type), ["user-message", "resumed"]);
+      assert.equal(events.findLast((e) => e.type === "turn-complete")?.payload.status, "completed");
+      await ac.receive({ type: "archiveThread", id });
     });
 
     it("keeps a working agent through a refresh, and refuses to archive it mid-turn", async () => {

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ACTIONS_FENCE, type ChatEvent, type MemoryChange, replyParts, startsTurn, type Suggestion, type Thread } from "@agent-coordinator/core";
+import { ACTIONS_FENCE, chatLimit, type ChatEvent, isAsk, lastAsk, type MemoryChange, replyParts, startsTurn, type Suggestion, type Thread } from "@agent-coordinator/core";
 import { Clamp, UserMessage } from "../components/Clamp";
 import { Composer, focusComposer } from "../components/Composer";
 import { ContextRing } from "../components/ContextRing";
@@ -11,6 +11,7 @@ import { ModelPicker } from "../components/ModelPicker";
 import { Activity, AgentNotice, Announce, CommitFirst, noCommit, NoRepo, OfferSetup, Problem } from "../components/notices";
 import { ThreadRow } from "../components/ThreadRow";
 import { markOf, needsYou, type Now, useNow, wants } from "../components/threads";
+import { Paused, PlanDetails } from "../components/usage";
 import { usePending } from "../components/usePending";
 import { Worked, Working } from "../components/Working";
 import { send } from "../host";
@@ -82,7 +83,7 @@ export function ChatView() {
           onStop={elsewhere ? undefined : () => send({ type: "stopCoordinator" })}
           blocked={!!notReady || elsewhere}
         >
-          <ContextRing usage={usageOf(events)} fresh="Your project memory stays." />
+          <ContextRing usage={usageOf(events)} fresh="Your project memory stays.">{codex?.account === "ChatGPT" && <PlanDetails />}</ContextRing>
           <ModelPicker
             catalog={codex?.models}
             value={app.settings.coordinatorModel}
@@ -211,7 +212,7 @@ function cardsOf(events: readonly ChatEvent[], done: Map<string, Done>): Cards {
     reply = null;
   };
   for (const e of events) {
-    if (startsTurn(e)) close();
+    if (isAsk(e)) close();
     if (e.type === "threads-finished") news = e.payload.threads.map((t) => t.id);
     if (e.type !== "agent-message") continue;
     reply = e;
@@ -268,6 +269,8 @@ const Conversation = memo(function Conversation({
 }) {
   const undone = new Set(events.flatMap((e) => (e.type === "memory-undone" ? [e.payload.changeId] : [])));
   const passing = passingOf(events);
+  // What comes after it, such as the user's choice to wait, does not change where the conversation stands.
+  const end = events.findLastIndex((e) => startsTurn(e) || e.type === "turn-complete" || e.type === "restarted");
   return events.map((e, i) => {
     switch (e.type) {
       case "user-message":
@@ -279,6 +282,12 @@ const Conversation = memo(function Conversation({
               <Finished key={t.id} {...t} />
             ))}
           </div>
+        );
+      case "resumed":
+        return (
+          <p key={i} className="event">
+            {e.payload.by === "app" ? "The plan has reset, so the coordinator went on" : "You had the coordinator go on"}
+          </p>
         );
       case "restarted":
         return (
@@ -327,6 +336,9 @@ const Conversation = memo(function Conversation({
         );
       }
       case "turn-complete":
+        // Going on after a limit can fail for another reason, and is tried again as well.
+        if (i === end && !busy && chatLimit(events, true)) return <ChatPaused key={i} events={events} error={e.payload.error} blocked={!canAct} />;
+        if (e.payload.limit) return <p key={i} className="event">Paused: {e.payload.error}</p>;
         return <TurnEnd key={i} event={e} retry={i === events.length - 1 && canAct && !busy ? lastAsked(events) : null} />;
       default:
         return null;
@@ -336,8 +348,22 @@ const Conversation = memo(function Conversation({
 
 /** What the user asked in the last turn. Null when it was about tasks that finished. */
 function lastAsked(events: readonly ChatEvent[]): string | null {
-  const last = events.findLast(startsTurn);
+  const last = lastAsk(events);
   return last?.type === "user-message" ? last.payload.text : null;
+}
+
+/** The plan ran out before the coordinator could answer. */
+function ChatPaused({ events, error, blocked }: { events: readonly ChatEvent[]; error: string | null; blocked: boolean }) {
+  const auto = useStore((s) => s.app!.settings.autoResume);
+  // Looks at the clock again whenever the host's state changes, as it does at the reset.
+  useStore((s) => s.app);
+  const limit = chatLimit(events, auto);
+  if (!limit) return null;
+  return (
+    <Paused {...limit} blocked={blocked} onResume={() => send({ type: "resumeCoordinator" })} onAuto={(on) => send({ type: "setCoordinatorResume", on })}>
+      {!limit.until && error && <p>{error}</p>}
+    </Paused>
+  );
 }
 
 /** Nothing for a turn that went well: the reply says it all. */

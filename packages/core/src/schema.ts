@@ -100,6 +100,15 @@ export const hasSetup = (s: Setup): boolean => s.command !== "" || s.files.lengt
 export const SetupState = z.enum(["due", "asks", "failed"]);
 export type SetupState = z.infer<typeof SetupState>;
 
+/** The agent could not go on because its plan, or the credit behind its API key, has run out. */
+export const PlanLimit = z.object({
+  /** When there is more. Null when that was not said, as for a key: then it takes the user to change something. */
+  resetsAt: z.string().nullable(),
+  /** Set when only this model has run out, so others can still go on. Null is the agent's default. */
+  model: z.string().nullable().optional(),
+});
+export type PlanLimit = z.infer<typeof PlanLimit>;
+
 /** What the user sees as a task: one piece of work for an agent, with its own conversation. */
 export const Thread = z.object({
   id: z.string().min(1),
@@ -133,6 +142,21 @@ export const Thread = z.object({
   note: z.string().nullable().default(null),
   /** Approval requests in the current turn that have no answer yet. */
   pendingApprovals: z.array(z.string()).default([]),
+  /**
+   * Its last turn was stopped by the plan's limit, or by that of its `model`, or going on after one
+   * ended in another `error`. `until` is when it can go on; null when that is not known. `model` is
+   * the one that ran out.
+   */
+  limited: z.object({ at: z.string(), until: z.string().nullable(), why: z.enum(["plan", "model", "error"]).default("plan"), model: z.string().nullable().optional() }).nullable().default(null),
+  /**
+   * Going on after a limit. `auto`: what the user chose for this thread, null follows the settings.
+   * `tries`: how often it went on by itself since it last got something done. `reset`: the last
+   * reset that was named since then, for a refusal that names none.
+   */
+  resume: z.object({ auto: z.boolean().nullable(), tries: z.number().int().nonnegative(), reset: z.string().optional() }).default({ auto: null, tries: 0 }),
+  /** When its last turn began, and the last one that got something done. */
+  turnAt: z.string().optional(),
+  workedAt: z.string().optional(),
   /** The user is done with it as it is, merged or not. Anything that happens in it afterwards takes that back. */
   markedDone: z.boolean().default(false),
   /** Set once the thread's branch has been merged. */
@@ -196,6 +220,8 @@ export const AgentEventPayloads = {
     turnId: z.string().nullable(),
     status: z.enum(["completed", "interrupted", "failed"]),
     error: z.string().nullable(),
+    /** Set when the turn failed because the plan ran out. */
+    limit: PlanLimit.nullish(),
   }),
   /** The agent stopped or reported a problem; `detail` is its own words (a stderr line). */
   error: z.object({ message: z.string(), detail: z.string().nullable() }),
@@ -256,6 +282,10 @@ export const ThreadEvent = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("queued"), payload: Queued }),
   z.object({ ...base, type: z.literal("marked-done"), payload: z.object({ done: z.boolean() }) }),
   z.object({ ...base, type: z.literal("user-message"), payload: z.object({ text: z.string(), by: Editor.default("user") }) }),
+  /** A turn that the plan's limit had stopped goes on: at the reset, or because the user asked. */
+  z.object({ ...base, type: z.literal("resumed"), payload: z.object({ by: z.enum(["app", "user"]) }) }),
+  /** Whether the thread goes on by itself after a limit, when the user chose that for this one. */
+  z.object({ ...base, type: z.literal("auto-resume"), payload: z.object({ on: z.boolean() }) }),
   z.object({
     ...base,
     type: z.literal("merged"),

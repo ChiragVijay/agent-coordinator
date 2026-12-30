@@ -17,11 +17,13 @@
 //   "fail fast" reports the turn finished, as failed, before answering turn/start
 //   "show settings" replies with what the client asked for, as JSON
 //   "say: X"  replies with X
+//   "limit N" does a step, then finds the plan used up, with the reset N seconds from now ("limit" alone: not said when)
 //   "fail"    retries once, then fails with the same message twice, as Codex does
 // Anything else gets a short streamed reply.
 // Only the user's own words count: the last part of the input, without what the coordinator is told along with them.
 // FAKE_CODEX_SANDBOX=none makes it report a session without a sandbox.
 // FAKE_CODEX_PROVIDER=own signs out but needs no sign-in, like a local model.
+// FAKE_CODEX_PLAN=<percent> signs in with ChatGPT, with that much of the 5-hour limit used.
 // FAKE_CODEX_VERSION is the version it says it is.
 // FAKE_CODEX_LOG names a file that gets every request it is sent, one JSON line each.
 import { appendFileSync, writeFileSync } from "node:fs";
@@ -90,6 +92,17 @@ function item(type, fields) {
   return { type, id: `item_${++itemSeq}`, ...fields };
 }
 
+const rateLimits = (usedPercent, resetsAt) => ({
+  limitId: "codex",
+  limitName: null,
+  primary: { usedPercent, windowDurationMins: 300, resetsAt },
+  secondary: { usedPercent: 18, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 300_000 },
+  credits: { hasCredits: false, unlimited: false, balance: null },
+  individualLimit: null,
+  planType: "plus",
+  rateLimitReachedType: null,
+});
+
 const shell = (command) => `/bin/bash -lc '${command}'`;
 
 /** Whether Codex would ask about writing `file`. */
@@ -130,6 +143,17 @@ async function runTurn(turnId, text) {
   if (text.startsWith("say: ")) {
     await message(turnId, text.slice(5));
     return finish(turnId, "completed");
+  }
+  const limit = text.match(/^limit ?([-\d.]*)$/);
+  if (limit) {
+    await message(turnId, "Half of it is done.");
+    const resetsAt = limit[1] ? Math.ceil(Date.now() / 1000 + Number(limit[1])) : null;
+    if (resetsAt) notify("account/rateLimits/updated", { rateLimits: rateLimits(100, resetsAt) });
+    const error = { message: "You’ve hit your usage limit. Try again later.", codexErrorInfo: "usageLimitExceeded", additionalDetails: null };
+    notify("error", { threadId, turnId, error, willRetry: false });
+    notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error, items: [] } });
+    current = null;
+    return;
   }
   if (text.includes("crash")) {
     process.stderr.write("fatal: fake crash\n");
@@ -255,7 +279,12 @@ rl.on("line", (line) => {
     case "model/list":
       return send({ id: msg.id, result: { data: MODELS, nextCursor: null } });
     case "account/read":
-      return send({ id: msg.id, result: { account: null, requiresOpenaiAuth: process.env.FAKE_CODEX_PROVIDER !== "own" } });
+      return send({ id: msg.id, result: { account: process.env.FAKE_CODEX_PLAN ? { type: "chatgpt", email: null, planType: "plus" } : null, requiresOpenaiAuth: process.env.FAKE_CODEX_PROVIDER !== "own" } });
+    case "account/rateLimits/read": {
+      if (!process.env.FAKE_CODEX_PLAN) return send({ id: msg.id, error: { code: -32600, message: "chatgpt authentication required to read rate limits" } });
+      const plan = rateLimits(Number(process.env.FAKE_CODEX_PLAN), Math.floor(Date.now() / 1000) + 3600);
+      return send({ id: msg.id, result: { ordinaryUsageAllowed: true, rateLimits: plan, rateLimitsByLimitId: { codex: plan }, rateLimitResetCredits: null } });
+    }
     case "thread/start":
       started = { method: msg.method, ...p };
       threadId = "thr_new";

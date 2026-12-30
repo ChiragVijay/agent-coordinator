@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentEvent, type AgentStatus, type ChatEvent, startsTurn, type Suggestion } from "../src/index";
 import {
   type AgentAdapter,
@@ -59,6 +59,10 @@ class FakeSession implements AgentSession {
   end(status: "completed" | "interrupted" | "failed" = "completed", error: string | null = null): void {
     this.emit("turn-complete", { turnId: "t", status, error });
   }
+  /** The plan runs out in the middle of the turn. */
+  runOut(resetsAt: string | null): void {
+    this.emit("turn-complete", { turnId: "t", status: "failed", error: "You've hit your usage limit.", limit: { resetsAt } });
+  }
   /** What the process does when it dies: tells of the turn, then closes. */
   die(during = true): void {
     if (during) this.end("failed", "Codex stopped (exit 3).");
@@ -97,7 +101,7 @@ class FakeAgent implements AgentAdapter {
 async function windowOn(root: string, repo: string | null, agent = new FakeAgent(), name = "one", stopGraceMs = 5_000) {
   const ws = await openWorkspace({ root, mode: "extension", name: "app", repoRoot: repo, window: name, ...(repo ? { worktreeRoot: `${repo}.worktrees` } : {}) });
   const heard: ChatEvent[] = [];
-  const settings = { startTasks: false, autoMemory: true };
+  const settings = { startTasks: false, autoMemory: true, autoResume: true };
   const seen = { deltas: "", replaced: 0, activity: [] as (string | null)[], failed: [] as unknown[], logged: [] as string[], messages: [] as [string, string][] };
   const hooks: ChatHooks = {
     changed: (events) => void heard.push(...events),
@@ -921,5 +925,141 @@ describe("the memory", () => {
     await w.chat.ask("and now?");
     await w.idle();
     expect(w.agent.last.sent.at(-1)).not.toContain("could not be used");
+  });
+});
+
+describe("when the plan runs out", () => {
+  afterEach(() => void vi.useRealTimers());
+  const HOUR = 60 * 60_000;
+  const inAnHour = () => new Date(Date.now() + HOUR).toISOString();
+  const later = (ms: number) => vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ms });
+  const pause = () => new Promise((r) => setTimeout(r, 50));
+
+  it("answers after the reset by itself, once, with the question and word to go on", async () => {
+    const w = await open();
+    w.agent.onSend = (s) => s.runOut(inAnHour());
+    await w.chat.ask("What broke the build?");
+    await w.idle();
+    expect(w.chat.limit()?.resumesAt).not.toBeNull();
+    // Nothing to come back for yet.
+    expect(w.chat.unseen()).toEqual([]);
+    await w.chat.goOn("app");
+    expect(w.agent.last.sent).toHaveLength(1);
+
+    const other = await windowOn(path.dirname(w.file), null, new FakeAgent(), "two");
+    later(HOUR + 60_000);
+    w.agent.onSend = other.agent.onSend = (s) => {
+      s.say("The lexer did.");
+      s.end();
+    };
+    await Promise.all([w.chat.goOn("app"), other.chat.goOn("app")]);
+    await w.until(async () => (await w.chat.sync(), w.types().includes("agent-message") && !w.chat.state().running));
+    await Promise.all([w.chat.goOn("app"), other.chat.goOn("app")]);
+    await pause();
+    await w.chat.sync();
+    expect(w.types().filter((t) => t !== "session-started")).toEqual(["user-message", "turn-complete", "resumed", "agent-message", "turn-complete"]);
+    const [message] = [...w.agent.sessions, ...other.agent.sessions].flatMap((s) => s.sent).slice(1);
+    expect(message).toMatch(/usage limit that stopped your last turn has reset[\s\S]*\n\nWhat broke the build\?$/);
+    expect(w.chat.unseen()).toEqual([[]]);
+    expect([w.seen.failed, other.seen.failed]).toEqual([[], []]);
+  });
+
+  it("does not when the user says so, or asks something else", async () => {
+    const w = await open();
+    w.agent.onSend = (s) => s.runOut(inAnHour());
+    await w.chat.ask("One");
+    await w.idle();
+    await w.chat.setAutoResume(false);
+    later(HOUR + 60_000);
+    await w.chat.goOn("app");
+    expect(w.agent.last.sent).toHaveLength(1);
+    // Their click still does it.
+    w.agent.onSend = (s) => (s.say("Yes."), s.end());
+    await w.chat.goOn("user");
+    await w.idle();
+    expect(w.types().at(-3)).toBe("resumed");
+    expect(w.chat.limit()).toBeNull();
+  });
+
+  it("hears of them in another window too, once, when the first has closed", async () => {
+    const one = await open(tempRepo());
+    const t = await one.ws.threads!.create({ name: "Fix login", agent: "codex" });
+    one.agent.onSend = (s) => s.runOut(inAnHour());
+    await one.chat.ask("One");
+    await one.idle();
+    await one.chat.report({ id: t.id, name: t.name, status: "completed" });
+    await expect.poll(async () => (await one.chat.sync(), one.types().includes("news"))).toBe(true);
+    await one.chat.dispose("closed");
+
+    later(HOUR + 60_000);
+    const two = await windowOn(path.dirname(one.file), null, new FakeAgent(), "two");
+    two.agent.onSend = (s) => (s.say("Fine.", `m${s.sent.length}`), s.end());
+    await two.chat.sync();
+    await two.chat.goOn("app");
+    await two.until(() => two.types().includes("threads-finished") && !two.chat.state().running);
+    await two.idle();
+    expect(two.chat.hasNews()).toBe(false);
+    await two.chat.goOn("app");
+    await pause();
+    // What the user had asked comes first.
+    expect(two.types().filter((x) => ["resumed", "threads-finished"].includes(x))).toEqual(["resumed", "threads-finished"]);
+  });
+
+  it("keeps news to itself for as long as the user's question waits for their word", async () => {
+    const w = await open(tempRepo());
+    const t = await w.ws.threads!.create({ name: "Fix login", agent: "codex" });
+    w.agent.onSend = (s) => s.runOut(inAnHour());
+    await w.chat.ask("One");
+    await w.idle();
+    await w.chat.setAutoResume(false);
+    await w.chat.report({ id: t.id, name: t.name, status: "completed" });
+    later(HOUR + 60_000);
+    await w.chat.sync();
+    await w.chat.goOn("app");
+    await pause();
+    expect([w.agent.last.sent.length, w.chat.limit() !== null, w.chat.hasNews()]).toEqual([1, true, true]);
+    w.agent.onSend = (s) => (s.say("Fine.", `m${s.sent.length}`), s.end());
+    await w.chat.goOn("user");
+    await w.until(() => w.types().includes("threads-finished") && !w.chat.state().running);
+    expect(w.chat.hasNews()).toBe(false);
+  });
+
+  it("does not keep trying every few seconds when the agent is not ready", async () => {
+    const w = await open();
+    w.agent.onSend = (s) => s.runOut(inAnHour());
+    await w.chat.ask("One");
+    await w.idle();
+    await w.chat.dispose("closed");
+    later(HOUR + 60_000);
+    const agent = new FakeAgent();
+    let looked = 0;
+    agent.detect = async () => (looked++, { ...(await new FakeAgent().detect()), state: "signed-out" as never, message: "Codex is signed out." });
+    const next = await windowOn(path.dirname(w.file), null, agent, "two");
+    await next.chat.sync();
+    for (let i = 0; i < 4; i++) await next.chat.goOn("app");
+    expect(looked).toBe(1);
+    later(5 * 60_000 + 1000);
+    await next.chat.goOn("app");
+    expect(looked).toBe(2);
+  });
+
+  it("hears of tasks that finished meanwhile once there is more", async () => {
+    const w = await open(tempRepo());
+    const t = await w.ws.threads!.create({ name: "Fix login", agent: "codex" });
+    w.agent.onSend = (s) => s.runOut(inAnHour());
+    await w.chat.ask("One");
+    await w.idle();
+    await w.chat.report({ id: t.id, name: t.name, status: "completed" });
+    await pause();
+    expect([w.agent.last.sent.length, w.chat.hasNews()]).toEqual([1, true]);
+
+    later(HOUR + 60_000);
+    w.agent.onSend = (s) => (s.say("Fine.", `m${s.sent.length}`), s.end());
+    await w.chat.goOn("app");
+    await w.until(() => w.types().includes("threads-finished") && !w.chat.state().running);
+    await w.idle();
+    expect(w.agent.last.sent).toHaveLength(3);
+    expect(w.agent.last.sent[2]).toContain("<finished-tasks>");
+    expect(w.chat.hasNews()).toBe(false);
   });
 });

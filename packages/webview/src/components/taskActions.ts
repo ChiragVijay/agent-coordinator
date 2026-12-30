@@ -3,7 +3,7 @@ import { send } from "../host";
 import type { Screen } from "../screen";
 import { useStore } from "../store";
 import type { MenuItem } from "./Menu";
-import { type Now, restorable, wants } from "./threads";
+import { goesOnAt, type Now, restorable, wants } from "./threads";
 
 /** What can be done with a task without opening it. The menus and the buttons in the list agree on this. */
 export interface Can {
@@ -19,7 +19,7 @@ export function can(now: Now, t: Thread): Can {
   const free = !hasTurnInProgress(t) && !starting.includes(t.id) && !app.merging.includes(t.id) && !app.elsewhere.includes(t.id);
   const active = free && t.status !== "archived";
   return {
-    settle: active && wants(now, t) !== null,
+    settle: active && (wants(now, t) !== null || goesOnAt(now, t) !== null),
     unsettle: active && t.markedDone,
     archive: active,
     restore: free && t.status === "archived" && restorable(t),
@@ -41,6 +41,7 @@ export function taskMenu(now: Now, t: Thread, { rename, review }: { rename: () =
     !!review && (want === "Ready to review" || want === "Merge failed") && { label: "Review and merge", icon: "branch", run: () => useStore.getState().go(review) },
     // One whose setup waits for an answer gets it on its own page, which says what running it means.
     !!review && !!t.queued && !setupWaits(t) && t.status === "idle" && may.archive && { label: "Start now", icon: "send", run: () => send({ type: "startThread", id: t.id }) },
+    !!review && !!t.limited && !t.queued && !t.merged && may.archive && { label: "Resume now", icon: "send", run: () => send({ type: "resumeThread", id: t.id }) },
     !!review && hasTurnInProgress(t) && !now.app.elsewhere.includes(t.id) && { label: "Stop", icon: "stop", run: () => send({ type: "interruptTurn", id: t.id }) },
     may.settle && { label: "Mark as done", icon: "check", run: () => settle(t) },
     may.unsettle && { label: "Mark as not done", icon: "undo", run: () => send({ type: "markDone", id: t.id, done: false }) },

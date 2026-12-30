@@ -8,6 +8,7 @@ import { ChatEvent, ChatState } from "./chat";
 import { DiffStats, ThreadDiff } from "./diff";
 import { MAX_COMMIT_MESSAGE } from "./ids";
 import { DEFAULT_LIMIT, MAX_LIMIT } from "./queue";
+import { UsageReport } from "./usage";
 import { AgentId, ApprovalDecision, MemoryView, MergeStrategy, Place, Setup, StorageMode, Thread, ThreadEvent } from "./schema";
 
 export const RepoState = z.discriminatedUnion("ok", [
@@ -66,6 +67,8 @@ export const Settings = z.object({
   /** The coordinator's changes to the memory are made at once; otherwise each waits for the user's OK. */
   autoMemory: z.boolean(),
   removeAfterMerge: z.boolean(),
+  /** What the plan's limit stopped goes on by itself once the plan resets; otherwise it waits for the user's click. */
+  autoResume: z.boolean(),
 });
 export type Settings = z.infer<typeof Settings>;
 
@@ -77,6 +80,7 @@ export const DEFAULT_SETTINGS: Settings = {
   tasksAtOnce: DEFAULT_LIMIT,
   autoMemory: true,
   removeAfterMerge: true,
+  autoResume: true,
 };
 
 /** A worktree that "Clean up" can remove, or one it keeps and why. */
@@ -143,6 +147,10 @@ export const AppState = z.object({
   merging: z.array(z.string()).default([]),
   /** Threads whose last merge failed, until they are merged, sent a message or archived. */
   mergeFailed: z.record(z.string(), MergeFailure).default({}),
+  /** What is left of the agent's plan. Null until a page has asked for it, or an agent has told. */
+  usage: UsageReport.nullable().default(null),
+  /** The plan has run out, so nothing in the queue starts before `until`, or before a turn goes through when that is null. */
+  hold: z.object({ until: z.string().nullable() }).nullable().default(null),
 });
 export type AppState = z.infer<typeof AppState>;
 
@@ -202,6 +210,12 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   }),
   /** Starts a queued thread now, whatever it was waiting for. `setup`: the user's answer, when setting up its copy waits for them. */
   z.object({ type: z.literal("startThread"), id, setup: z.enum(["confirmed", "skip"]).optional() }),
+  /** Goes on now with a thread that the plan's limit stopped. */
+  z.object({ type: z.literal("resumeThread"), id }),
+  /** Whether a thread that the plan's limit stopped goes on by itself. */
+  z.object({ type: z.literal("setAutoResume"), id, on: z.boolean() }),
+  /** Reads what is left of the plan again, for a page that shows it. */
+  z.object({ type: z.literal("loadUsage") }),
   /** Opens what the setup of a thread's copy printed. */
   z.object({ type: z.literal("showSetup"), id }),
   /** From its next message on. Null goes back to the settings. */
@@ -259,6 +273,9 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("showsChat"), shows: z.boolean() }),
   z.object({ type: z.literal("askCoordinator"), text: message }),
   z.object({ type: z.literal("stopCoordinator") }),
+  /** The same two for the coordinator's last turn. */
+  z.object({ type: z.literal("resumeCoordinator") }),
+  z.object({ type: z.literal("setCoordinatorResume"), on: z.boolean() }),
   /** A new session for the coordinator; the conversation, memory and threads stay. */
   z.object({ type: z.literal("restartCoordinator") }),
   /** Takes back a change that the coordinator made to the memory. */

@@ -19,6 +19,8 @@ const thread: Thread = {
   discarded: false,
   usage: null,
   pendingApprovals: [],
+  limited: null,
+  resume: { auto: null, tries: 0 },
   note: null,
   model: null,
   markedDone: false,

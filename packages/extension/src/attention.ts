@@ -3,8 +3,11 @@ import { type HostMessage, setupWaits, type Thread, type ThreadEvent } from "@ag
 
 /** Long enough for a burst of questions, or a turn that goes straight on to the next, to settle. */
 const SETTLE_MS = 800;
-/** The coordinator's place among the threads' timers; no thread's id looks like this. */
+/** Limits this close together are the same one to the user. */
+const SAME_MS = 30 * 60_000;
+/** The places of the coordinator and the plan among the threads' timers; no thread's id looks like this. */
 const COORDINATOR = "(coordinator)";
+const PLAN = "(plan)";
 
 /**
  * Tells the user that a thread waits for them or is done, or that the coordinator answered, when
@@ -16,6 +19,8 @@ export class Attention implements vscode.Disposable {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   /** Threads whose open question the user has been told about. */
   private readonly told = new Set<string>();
+  /** When the user was last told that the plan ran out, and until when. */
+  private last: { at: number; until: number | null; why: string } | null = null;
 
   constructor(
     private readonly find: (threadId: string) => Thread | null,
@@ -27,6 +32,8 @@ export class Attention implements vscode.Disposable {
   events(threadId: string, events: readonly ThreadEvent[]): void {
     if (this.find(threadId)?.status !== "awaiting-approval") this.told.delete(threadId);
     const status = events.find((e) => e.type === "turn-complete")?.payload.status;
+    // Every thread stops on the plan's limit at once: that is one piece of news (see `planRanOut`).
+    if (status === "failed" && this.find(threadId)?.limited) return clearTimeout(this.timers.get(threadId));
     // The user stopped it, and what it asked goes with it.
     if (status === "interrupted") clearTimeout(this.timers.get(threadId));
     else if (status || events.some((e) => e.type === "approval-request")) {
@@ -41,6 +48,25 @@ export class Attention implements vscode.Disposable {
   answered(failed: boolean, unasked: boolean): void {
     this.soon(COORDINATOR, () =>
       this.show(failed ? "The coordinator could not answer." : unasked ? "The coordinator has news for you." : "The coordinator has answered.", failed, { type: "navigate", view: "chat" }),
+    );
+  }
+
+  /**
+   * The plan ran out, or (`why`) that of one model. `resumesAt` is when work goes on by itself, or
+   * null when that waits for the user. Tasks can stop on it minutes apart, and be refused again
+   * right after the reset: that is no news.
+   */
+  planRanOut(resumesAt: string | null, why: "plan" | "model" | "error" = "plan"): void {
+    const now = Date.now();
+    const until = resumesAt === null ? null : Date.parse(resumesAt);
+    const { last } = this;
+    if (last && why === last.why && (until === null || last.until === null ? until === last.until && now - last.at < SAME_MS : Math.abs(until - last.until) < SAME_MS)) return;
+    // It is about to be tried again, and the user knows of the limit before it.
+    if (why === "error") return;
+    this.last = { at: now, until, why };
+    const when = resumesAt && new Date(resumesAt).toLocaleString(undefined, { ...(new Date(resumesAt).toDateString() !== new Date().toDateString() && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" });
+    this.soon(PLAN, () =>
+      this.show(when ? `${why === "model" ? "A model's usage limit is reached" : "Your Codex plan has run out"}. Work goes on by itself after it resets, at ${when}.` : why === "model" ? "A model's usage limit is reached, so a task has stopped." : "Codex's usage limit is reached, so work has stopped.", true, { type: "navigate", view: "threads" }),
     );
   }
 

@@ -4,7 +4,7 @@
  * it wants done is started for it, or waits for the user's click. Browser-safe.
  */
 import { z } from "zod";
-import { Editor, Place, ThreadUsage } from "./schema";
+import { Editor, Place, PlanLimit, ThreadUsage } from "./schema";
 
 /** Work the coordinator wants done: started at once, or a card for the user, as the settings say. */
 export const Suggestion = z.discriminatedUnion("type", [
@@ -35,6 +35,9 @@ export type MemoryChange = z.infer<typeof MemoryChange>;
 
 const base = { v: z.literal(1), ts: z.string() };
 
+/** A thread that the coordinator had put to work, and how that ended. */
+const FinishedThread = z.object({ id: z.string(), name: z.string(), status: z.enum(["completed", "failed"]) });
+
 /** One line of the chat's append-only log (`chat.jsonl` in the project's store). */
 export const ChatEvent = z.discriminatedUnion("type", [
   z.object({
@@ -51,7 +54,7 @@ export const ChatEvent = z.discriminatedUnion("type", [
     ...base,
     type: z.literal("threads-finished"),
     payload: z.object({
-      threads: z.array(z.object({ id: z.string(), name: z.string(), status: z.enum(["completed", "failed"]) })).min(1),
+      threads: z.array(FinishedThread).min(1),
     }),
   }),
   z.object({
@@ -84,13 +87,29 @@ export const ChatEvent = z.discriminatedUnion("type", [
   z.object({
     ...base,
     type: z.literal("turn-complete"),
-    payload: z.object({ status: z.enum(["completed", "interrupted", "failed"]), error: z.string().nullable() }),
+    payload: z.object({ status: z.enum(["completed", "interrupted", "failed"]), error: z.string().nullable(), limit: PlanLimit.nullish() }),
   }),
+  /** The plan's limit had stopped the last turn. It goes on: at the reset, or because the user asked. */
+  z.object({ ...base, type: z.literal("resumed"), payload: z.object({ by: z.enum(["app", "user"]) }) }),
+  /** Threads that finished while the coordinator could not be told, as the plan had run out. It hears of them later. */
+  z.object({ ...base, type: z.literal("news"), payload: z.object({ threads: z.array(FinishedThread) }) }),
+  /** Whether that happens by itself, when the user chose it for the turn that was stopped. */
+  z.object({ ...base, type: z.literal("auto-resume"), payload: z.object({ on: z.boolean() }) }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEvent>;
 
-/** These start a turn: the user said something, or work came in. A `turn-complete` ends it. */
-export const startsTurn = (e: ChatEvent): boolean => e.type === "user-message" || e.type === "threads-finished";
+/** What a turn is about: the user said something, or work came in. */
+export const isAsk = (e: ChatEvent) => e.type === "user-message" || e.type === "threads-finished";
+/** These start a turn: something to answer, or going on with that after a limit. A `turn-complete` ends it. */
+export const startsTurn = (e: ChatEvent): boolean => isAsk(e) || e.type === "resumed";
+/** What the last turn is about, also when it took more than one go. */
+export function lastAsk(events: readonly ChatEvent[]): Extract<ChatEvent, { type: "user-message" | "threads-finished" }> | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.type === "user-message" || e.type === "threads-finished") return e;
+  }
+  return null;
+}
 
 /** Whether the coordinator is answering now, and whether another VS Code window asked it. */
 export const ChatState = z.object({ running: z.boolean(), elsewhere: z.boolean() });

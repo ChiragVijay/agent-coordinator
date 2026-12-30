@@ -23,6 +23,7 @@ export function readSettings(): Settings {
     tasksAtOnce: Number.isFinite(atOnce) ? Math.min(MAX_LIMIT, Math.max(1, atOnce)) : DEFAULT_SETTINGS.tasksAtOnce,
     autoMemory: flag("memory.automatic", DEFAULT_SETTINGS.autoMemory),
     removeAfterMerge: flag("worktrees.removeAfterMerge", DEFAULT_SETTINGS.removeAfterMerge),
+    autoResume: flag("usage.autoResume", DEFAULT_SETTINGS.autoResume),
   };
 }
 
@@ -37,6 +38,7 @@ export async function saveSettings(s: Partial<Settings>): Promise<void> {
     ["tasks.atOnce", s.tasksAtOnce],
     ["memory.automatic", s.autoMemory],
     ["worktrees.removeAfterMerge", s.removeAfterMerge],
+    ["usage.autoResume", s.autoResume],
   ];
   for (const [key, value] of values) if (value !== undefined) await save(key, value);
 }

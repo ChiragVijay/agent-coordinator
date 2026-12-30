@@ -27,6 +27,9 @@
  *   merge=failed                    a hook has refused memory-page-ui already
  *   merge=slow|running              a merge that takes 8 seconds, or one that memory-page-ui is in the middle of
  *   usage=high                      conversations that are well filled
+ *   plan=out                        the Codex plan has run out: diff-libraries and Home are paused, store-docs waits
+ *   plan=wait|unknown               the same, but nothing goes on by itself, or nobody knows when there is more
+ *   plan=high|key|failed            the usage on the settings page: nearly used up, an API key, or not to be had
  *   cleanup=none                    nothing to clean up
  *   theme=light|hc|hc-light         VS Code's Light Modern or high contrast colors
  *   look=nord                       one of the sidebar's own themes
@@ -282,6 +285,15 @@ export function installDevHost(search = location.search): void {
             keptBecause: t.keptReason ? "2 uncommitted files" : null,
           }));
 
+  /** The plan has reset, or the user wants to try. */
+  const goOn = async (id: string) => {
+    const run = (runs.get(id) ?? 0) + 1;
+    runs.set(id, run);
+    record(id, { type: "resumed", payload: { by: "user" } }, { type: "turn-started", payload: { turnId: `turn-${run}` } });
+    state.hold = null;
+    await finish(id, "allow");
+  };
+
   setDevHost((msg: WebviewMessage) => {
     void handle(msg).catch((err: unknown) => fail(String(err)));
   });
@@ -498,6 +510,24 @@ export function installDevHost(search = location.search): void {
         return take(msg.id, true);
       case "dismissSuggestion":
         return take(msg.id, false);
+      case "resumeThread":
+        return goOn(msg.id);
+      case "setAutoResume":
+        return record(msg.id, { type: "auto-resume", payload: { on: msg.on } });
+      case "resumeCoordinator":
+        state.hold = null;
+        say({ type: "resumed", payload: { by: "user" } });
+        state.chat = { running: true, elsewhere: false };
+        push();
+        await wait(700);
+        say({ type: "agent-message", payload: { itemId: `a${++items}`, text: ANSWER, suggestions: [], memory: [] } });
+        return end("completed");
+      case "setCoordinatorResume":
+        return say({ type: "auto-resume", payload: { on: msg.on } });
+      case "loadUsage":
+        await wait(300);
+        state.usage = usageNow(is);
+        return push();
       case "openFolder":
       case "initRepository":
       case "openSourceControl":
@@ -573,6 +603,31 @@ const HOOK_REFUSED: MergeFailure = {
 
 type Is = (key: string, value: string) => boolean;
 
+/** Later today, so it reads as a time of the day. */
+const RESET = min(-134);
+
+/** How a turn ends when the plan has run out. */
+function ranOut(is: Is): { status: "failed"; error: string; limit: { resetsAt: string | null } } | null {
+  const until = is("plan", "out") || is("plan", "wait");
+  if (!until && !is("plan", "unknown")) return null;
+  return { status: "failed", error: `You’ve hit your usage limit. Try again ${until ? "at the reset" : "later"}.`, limit: { resetsAt: until ? RESET : null } };
+}
+
+function usageNow(is: Is): AppState["usage"] {
+  if (is("plan", "key")) return { state: "none" };
+  if (is("plan", "failed")) return { state: "failed", message: "failed to fetch codex rate limits: connection reset" };
+  const used = is("plan", "out") || is("plan", "wait") ? 100 : is("plan", "high") ? 93 : 42;
+  return {
+    state: "plan",
+    plan: "Plus",
+    windows: [
+      { name: "5-hour limit", usedPercent: used, resetsAt: RESET },
+      { name: "Weekly limit", usedPercent: 18, resetsAt: min(-4 * 1440) },
+    ],
+    credits: null,
+  };
+}
+
 function agents(is: Is): AppState["agents"] {
   if (is("codex", "scanning")) return [];
   if (is("codex", "missing")) {
@@ -616,7 +671,9 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
     worktreeUsage: repo
       ? { count, bytes: Object.values(perThread).reduce((a, b) => a + b, 0), perThread }
       : null,
-    settings: { ...DEFAULT_SETTINGS, theme: Theme.catch("auto").parse(new URLSearchParams(location.search).get("look")), coordinatorModel: { model: null, effort: "high" }, startTasks: !is("start", "ask") },
+    settings: { ...DEFAULT_SETTINGS, theme: Theme.catch("auto").parse(new URLSearchParams(location.search).get("look")), coordinatorModel: { model: null, effort: "high" }, startTasks: !is("start", "ask"), autoResume: !is("plan", "wait") },
+    usage: null,
+    hold: is("plan", "out") || is("plan", "wait") ? { until: RESET } : is("plan", "unknown") ? { until: null } : null,
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
     chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere") },
     merging: is("merge", "running") ? ["memory-page-ui"] : [],
@@ -665,6 +722,8 @@ function created(id: string, name: string, ago: number, place: Place = "worktree
     discarded: false,
     usage: null,
     pendingApprovals: [],
+    limited: null,
+    resume: { auto: null, tries: 0 },
     note: null,
     model: null,
     markedDone: false,
@@ -729,7 +788,7 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
     add(id, name, ago, ...events);
     logs.get(id)![0] = created(id, name, ago, "read-only");
   };
-  readOnly("diff-libraries", "Compare diff libraries", 4, [4, asked("Which diff library fits us best? Look at size, theming and wrapping.", "coordinator")], [4, session()], [4, started]);
+  readOnly("diff-libraries", "Compare diff libraries", 4, [4, asked("Which diff library fits us best? Look at size, theming and wrapping.", "coordinator")], [4, session()], [4, started], ...(ranOut(is) ? [[3, { type: "turn-complete", payload: { turnId: "t", ...ranOut(is)! } }] as [number, NewEvent]] : []));
   readOnly(
     "unsafe-writes",
     "Find other unsafe writes",
@@ -740,7 +799,7 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
     [36, said("Two more places write the same way: `lease.ts` and `projects.ts`.")],
     [36, ended()],
   );
-  add("store-docs", "Docs for the store", 2, [2, { type: "queued", payload: { text: "Write docs for the store: what it keeps, where, and how it survives a crash.", by: "coordinator", after: "memory-page-ui" } }]);
+  add("store-docs", "Docs for the store", 2, [2, { type: "queued", payload: { text: "Write docs for the store: what it keeps, where, and how it survives a crash.", by: "coordinator", after: ranOut(is) ? null : "memory-page-ui" } }]);
   const docs = logs.get("store-docs")![0]!;
   if (docs.type === "thread-created") Object.assign(docs.payload, { place: "auto", worktreePath: null, branch: null });
   add(
@@ -805,6 +864,7 @@ function sampleChat(is: Is): ChatEvent[] {
   if (is("chat", "empty") || is("chat", "busy") || is("chat", "refused")) return [];
   if (is("chat", "elsewhere")) return [asked];
   if (is("chat", "failed")) return [asked, at(8, { type: "turn-complete", payload: { status: "failed", error: "Codex reached its usage limit. It resets at 14:00." } })];
+  if (ranOut(is)) return [asked, at(3, { type: "turn-complete", payload: ranOut(is)! })];
   if (is("chat", "stopped")) return [asked, at(8, { type: "turn-complete", payload: { status: "interrupted", error: null } })];
   const exchange = (m: number, n: number): ChatEvent[] => [
     at(m, { type: "user-message", payload: { text: n ? `Question ${n}: what changed in the store?` : "Where do things stand?" } }),

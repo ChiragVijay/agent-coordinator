@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { type AgentStatus, messageOf, type ModelCatalog } from "@agent-coordinator/core";
+import { type AgentStatus, messageOf, type ModelCatalog, type UsageReport } from "@agent-coordinator/core";
 import {
   type CommandSpec,
   commandSpec,
@@ -15,6 +15,7 @@ import {
 import { readModels } from "./models";
 import { JsonRpcConnection } from "./rpc";
 import { CLIENT_NAME } from "./session";
+import { readUsage } from "./usage";
 
 export const INSTALL_COMMAND = "npm install -g @openai/codex";
 export const LOGIN_COMMAND = "codex login";
@@ -157,20 +158,30 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
  * to use needs its sign-in, and which models there are.
  */
 async function askServer(spec: CommandSpec, cwd: string): Promise<{ needsSignIn: boolean; models: ModelCatalog | null }> {
-  const unknown = { needsSignIn: true, models: null };
+  const answer = withServer(spec, cwd, async (rpc) => {
+    const [account, models] = await Promise.all([rpc.request<{ requiresOpenaiAuth?: unknown }>("account/read", {}, 15_000), readModels(rpc, cwd)]);
+    return { needsSignIn: account.requiresOpenaiAuth !== false, models };
+  });
+  return answer.catch(() => ({ needsSignIn: true, models: null }));
+}
+
+/** How much of the plan is used, asked of a Codex of its own, as no task may be running. */
+export async function askUsage(spec: CommandSpec, cwd: string): Promise<UsageReport> {
+  return withServer(spec, cwd, (rpc) => readUsage(rpc, 20_000)).catch((err: unknown) => ({ state: "failed", message: messageOf(err) }));
+}
+
+/** Starts a Codex for a few questions, and ends it again. */
+async function withServer<T>(spec: CommandSpec, cwd: string, ask: (rpc: JsonRpcConnection) => Promise<T>): Promise<T> {
   const child = spawnCommand(spec, cwd);
   child.once("error", () => undefined);
-  if (!child.stdout || !child.stdin) return unknown;
+  if (!child.stdout || !child.stdin) throw new Error("Codex started without its pipes.");
   const rpc = new JsonRpcConnection(child.stdout, child.stdin);
   child.once("exit", () => rpc.close(new Error("Codex exited.")));
   child.stderr?.resume();
   try {
     await rpc.request("initialize", { clientInfo: { name: CLIENT_NAME, title: null, version: "0.0.0" }, capabilities: null }, 15_000);
     rpc.notify("initialized");
-    const [account, models] = await Promise.all([rpc.request<{ requiresOpenaiAuth?: unknown }>("account/read", {}, 15_000), readModels(rpc, cwd)]);
-    return { needsSignIn: account.requiresOpenaiAuth !== false, models };
-  } catch {
-    return unknown;
+    return await ask(rpc);
   } finally {
     child.stdin.end();
     killTree(child);

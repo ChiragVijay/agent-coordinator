@@ -17,6 +17,7 @@ import {
 } from "./map";
 import { readModels } from "./models";
 import { JsonRpcConnection, RpcError, type RpcId } from "./rpc";
+import { type CodexRateLimits, planLimit } from "./usage";
 
 /** Sent as `clientInfo.name`, so Codex can tell which client a session came from. */
 export const CLIENT_NAME = "agent-coordinator";
@@ -63,7 +64,6 @@ const UNUSED = [
   "item/reasoning/textDelta",
   "item/plan/delta",
   "turn/diff/updated",
-  "account/rateLimits/updated",
 ];
 
 /** What `thread/start` and `thread/resume` answer, as far as it is used here. */
@@ -92,6 +92,8 @@ const toolDecided = (d: ApprovalDecision) => ({
 export interface SessionOptions extends StartOptions {
   clientVersion: string;
   log?: (line: string) => void;
+  /** What Codex heard about the plan along with an answer. */
+  limits?: (limits: CodexRateLimits) => void;
 }
 
 /**
@@ -122,6 +124,12 @@ export class CodexSession implements AgentSession {
   private named = false;
   /** The turn's own error, kept for when the turn ends: that is where it is shown. */
   private turnError: string | null = null;
+  /** Codex's code for that error. */
+  private turnErrorCode: unknown = null;
+  /** What this turn heard about the plan. When the turn ends for want of more, this says until when. */
+  private limits: CodexRateLimits | null = null;
+  /** The model that was chosen for the turn. Null is Codex's default. */
+  private chosen: string | null = null;
   private interrupting = false;
   private disposing: Promise<void> | null = null;
   private exited = false;
@@ -209,6 +217,7 @@ export class CodexSession implements AgentSession {
   /** What to tell Codex about the model: nothing, as long as nobody has chosen one. */
   private async model(): Promise<{ model?: string; effort?: string }> {
     const choice: ModelChoice = this.opts.model?.() ?? NO_CHOICE;
+    this.chosen = choice.model;
     if (!choice.model && !choice.effort && !this.named && !this.resumed) return {};
     const catalog = await readModels(this.rpc, this.opts.cwd);
     const { model, effort } = catalog ? resolveModel(catalog, choice) : choice;
@@ -335,6 +344,8 @@ export class CodexSession implements AgentSession {
     this.usageAtTurnStart = this.usage?.total ?? null;
     this.baselinePending = this.usage === null;
     this.turnError = null;
+    this.turnErrorCode = null;
+    this.limits = null;
     this.interrupting = false;
     this.emit({ type: "turn-started", payload: { turnId } });
   }
@@ -383,7 +394,7 @@ export class CodexSession implements AgentSession {
         return;
       }
       case "turn/completed": {
-        const turn = (p.turn ?? {}) as { id?: string; status?: string; error?: { message?: string } | null };
+        const turn = (p.turn ?? {}) as { id?: string; status?: string; error?: { message?: string; codexErrorInfo?: unknown } | null };
         if (this.usage) {
           this.emit({ type: "usage", payload: { turnId: turn.id ?? "", usage: usage(this.usage, this.usageAtTurnStart) } });
         }
@@ -394,7 +405,8 @@ export class CodexSession implements AgentSession {
           if (event) this.emit(event);
         }
         const error = turn.error?.message ?? this.turnError;
-        this.emit({ type: "turn-complete", payload: { turnId: turn.id ?? this.turnId, status, error } });
+        const limit = status === "failed" ? planLimit(turn.error?.codexErrorInfo ?? this.turnErrorCode, error, this.limits, this.chosen) : null;
+        this.emit({ type: "turn-complete", payload: { turnId: turn.id ?? this.turnId, status, error, ...(limit && { limit }) } });
         if (turn.id) this.finishedTurns.add(turn.id);
         this.turnId = null;
         this.baselinePending = false;
@@ -411,6 +423,13 @@ export class CodexSession implements AgentSession {
         }
         return;
       }
+      case "account/rateLimits/updated": {
+        const limits = p.rateLimits as CodexRateLimits | undefined;
+        if (!limits) return;
+        this.limits = limits;
+        this.opts.limits?.(limits);
+        return;
+      }
       case "serverRequest/resolved": {
         // Codex dropped a question before it was answered. When the user stopped the turn, its end says so.
         const open = [...this.approvals].find(([, q]) => q.id === p.requestId);
@@ -420,14 +439,16 @@ export class CodexSession implements AgentSession {
         return;
       }
       case "error": {
-        const e = p as { error?: { message?: string }; willRetry?: boolean };
+        const e = p as { error?: { message?: string; codexErrorInfo?: unknown }; willRetry?: boolean };
         const message = e.error?.message;
         if (!message) return;
         // Codex tries again by itself ("Reconnecting... 2/5"): say so, or the thread looks stuck.
         if (e.willRetry) {
           if (!this.disposing) listener.activity(message);
-        } else if (this.turnId) this.turnError = message;
-        else this.emit({ type: "error", payload: { message, detail: null } });
+        } else if (this.turnId) {
+          this.turnError = message;
+          this.turnErrorCode = e.error?.codexErrorInfo;
+        } else this.emit({ type: "error", payload: { message, detail: null } });
         return;
       }
       case "warning":

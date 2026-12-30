@@ -13,7 +13,8 @@ import { PageHead } from "../components/PageHead";
 import { RenameField } from "../components/RenameField";
 import { taskMenu } from "../components/taskActions";
 import { DiffCount } from "../components/ThreadRow";
-import { markOf, placeOf, restorable, settingUp, useNow, waiting, wants } from "../components/threads";
+import { goesOnAt, markOf, placeOf, restorable, settingUp, useNow, waiting, wants } from "../components/threads";
+import { Paused, PlanDetails } from "../components/usage";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, backLabel, type Screen } from "../screen";
@@ -99,6 +100,7 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
             working={working}
             setup={setup}
             want={wants(now, thread)}
+            goesOn={goesOnAt(now, thread)}
             waits={queued && !setup && !setupWaits(thread) && thread.status === "idle" ? waiting(now, thread) : null}
           />
         )
@@ -116,6 +118,7 @@ function Footer({
   working,
   setup,
   want,
+  goesOn,
   waits,
 }: {
   thread: Thread;
@@ -126,6 +129,8 @@ function Footer({
   /** Its copy is being set up. */
   setup: boolean;
   want: Want | null;
+  /** When it goes on by itself, after the plan's limit stopped it. */
+  goesOn: string | null;
   /** What its first or next message waits for. */
   waits: string | null;
 }) {
@@ -141,6 +146,8 @@ function Footer({
   const failed = want === "Merge failed";
   // With a message in the box, sending it comes next.
   const writing = useStore((s) => !!s.drafts[threadBox(t.id)]?.trim());
+  // A message that waits says all there is to say about when it goes on, and starts it.
+  const queues = waits !== null;
 
   return (
     <footer className="foot">
@@ -215,6 +222,16 @@ function Footer({
               </button>
             </div>
           )}
+          {t.limited && !working && !elsewhere && !setupWaits(t) && !queues && (
+            <Paused
+              why={t.limited.why}
+              until={t.limited.until}
+              resumesAt={goesOn}
+              blocked={!!notReady}
+              onResume={() => send({ type: "resumeThread", id: t.id })}
+              onAuto={(on) => send({ type: "setAutoResume", id: t.id, on })}
+            />
+          )}
           {setup && (
             <div className="row">
               <span className="grow muted">{label} starts once its copy is set up.</span>
@@ -238,6 +255,7 @@ function Footer({
                 <>
                   <dt>Plan</dt>
                   <dd>ChatGPT</dd>
+                  <PlanDetails />
                 </>
               )}
               {bytes !== undefined && (

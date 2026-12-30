@@ -1,5 +1,6 @@
-import type { ChatEvent } from "./chat";
+import { type ChatEvent, isAsk, startsTurn } from "./chat";
 import { count } from "./ids";
+import { chatLimit, resumesAt } from "./limits";
 import type { AppState } from "./protocol";
 import { setupWaits } from "./queue";
 import type { Thread } from "./schema";
@@ -12,12 +13,14 @@ export const WANTS = ["Needs approval", "Merge failed", "Stopped", "Ready to rev
 export type Want = (typeof WANTS)[number];
 
 /** What a thread wants from the user here, or null when it can go on, or rest, without them. */
-export function wantOf(app: Pick<AppState, "elsewhere" | "merging" | "mergeFailed" | "stats">, t: Thread): Want | null {
+export function wantOf(app: Pick<AppState, "elsewhere" | "merging" | "mergeFailed" | "stats" | "settings">, t: Thread): Want | null {
   if (app.elsewhere.includes(t.id) || app.merging.includes(t.id)) return null;
   if (t.status === "awaiting-approval") return "Needs approval";
   if (t.status !== "idle" || t.merged || (t.queued && !setupWaits(t))) return null;
   if (t.markedDone) return null;
   if (app.mergeFailed[t.id]) return "Merge failed";
+  // One that goes on by itself once the plan resets needs nobody.
+  if (t.limited) return resumesAt(t, app.settings.autoResume) ? null : "Stopped";
   if (t.note) return "Stopped";
   return app.stats[t.id] ? "Ready to review" : null;
 }
@@ -25,14 +28,23 @@ export function wantOf(app: Pick<AppState, "elsewhere" | "merging" | "mergeFaile
 /**
  * The coordinator's answers that the user has not seen yet: for each, the finished threads it is
  * about, or none when the user had asked. Whoever sends a message has seen what came before it.
+ * `auto` is the setting: one that a limit stopped and that goes on by itself is not there yet.
  */
-export function unseenAnswers(events: readonly ChatEvent[]): string[][] {
+export function unseenAnswers(events: readonly ChatEvent[], auto: boolean): string[][] {
   let unseen: string[][] = [];
   let about: string[] = [];
   let wentOn = false;
+  /** Going on after a limit, with nothing to show for it yet. */
+  let resumed = false;
+  /** The last turn ended there, and the user has not seen that. */
+  let stopped = false;
   for (const e of events) {
-    if (e.type === "seen") unseen = [];
-    else if (e.type === "user-message") {
+    if (startsTurn(e)) stopped = false;
+    if (e.type === "agent-message" || isAsk(e)) resumed = false;
+    if (e.type === "seen") {
+      unseen = [];
+      stopped = false;
+    } else if (e.type === "user-message") {
       unseen = [];
       about = [];
       wentOn = false;
@@ -40,10 +52,16 @@ export function unseenAnswers(events: readonly ChatEvent[]): string[][] {
       about = e.payload.threads.map((t) => t.id);
       wentOn = false;
     }
+    else if (e.type === "resumed") {
+      wentOn = false;
+      resumed = true;
+    }
     // After news it went on by itself, so there is nothing to come back for yet.
     else if (e.type === "suggestion-done" && e.payload.by === "coordinator") wentOn = about.length > 0;
+    else if (e.type === "turn-complete" && e.payload.status === "failed" && (e.payload.limit || resumed)) stopped = true;
     else if (e.type === "turn-complete" && e.payload.status !== "interrupted" && !wentOn) unseen.push(about);
   }
+  if (stopped && !chatLimit(events, auto)?.resumesAt) unseen.push(about);
   return unseen;
 }
 

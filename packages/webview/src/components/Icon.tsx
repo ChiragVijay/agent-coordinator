@@ -28,6 +28,7 @@ const PATHS = {
   down: <path d="M8 3v9.5M4 8.8l4 3.7 4-3.7" />,
   send: <path d="M8 13V3.5M4 7.2l4-3.7 4 3.7" />,
   stop: <rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor" />,
+  pause: <path d="M6 4.5v7M10 4.5v7" />,
   archive: (
     <>
       <rect x="2" y="3" width="12" height="3" rx=".8" />
