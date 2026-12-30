@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { badgeOf, type ChatEvent, type MergeFailure, type Thread, unseenAnswers, type Want, wantOf } from "../src/index";
+import { badgeOf, type ChatEvent, isDealtWith, type MergeFailure, type Thread, unseenAnswers, type Want, wantOf } from "../src/index";
 
 const event = (type: ChatEvent["type"], payload: unknown = {}) => ({ v: 1, ts: "2026-01-01T00:00:00.000Z", type, payload }) as ChatEvent;
 const asked = event("user-message", { text: "What next?" });
@@ -53,8 +53,18 @@ describe("the number on the icon", () => {
     expect(badgeOf(review, [["a"]])).toEqual({ value: 1, tooltip: "1 task ready to review" });
     // It also tells of a task that left nothing to review.
     expect(badgeOf(review, [["a", "b"]])?.value).toBe(2);
-    // The task has been merged since, and the news of it is still new.
+    // It left nothing to review, so the news is all there is.
     expect(badgeOf(wants(), [["a"]])?.value).toBe(1);
+  });
+
+  it("goes down when the user deals with the task, wherever they read about it", () => {
+    expect(badgeOf(wants(), [["a"]], new Set(["a"]))).toBeNull();
+    expect(badgeOf(wants(), [["a", "b"]], new Set(["a"]))?.value).toBe(1);
+    expect(badgeOf(wants(), [[]], new Set(["a"]))?.value).toBe(1);
+    const t = { status: "idle", merged: null, markedDone: false, queued: null } as Thread;
+    const merged = { commit: "c", into: "main", at: "", tip: "" };
+    expect(isDealtWith(t)).toBe(false);
+    for (const over of [{ merged }, { markedDone: true }, { status: "archived" }, { status: "running" }] as Partial<Thread>[]) expect(isDealtWith({ ...t, ...over })).toBe(true);
   });
 });
 

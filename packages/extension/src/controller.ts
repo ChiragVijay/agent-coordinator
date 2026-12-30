@@ -10,6 +10,7 @@ import {
   type Badge,
   badgeOf,
   hasTurnInProgress,
+  isDealtWith,
   type HostMessage,
   type MemoryView,
   type MergeFailure,
@@ -334,7 +335,10 @@ export class Controller implements vscode.Disposable {
         activity: (threadId, text) => this.live.activity(threadId, text),
         failed: (_id, err) => this.notifyError(err),
         finished: (id, status) => void this.onFinished(threads, id, status),
-        freed: () => this.runQueue(),
+        freed: () => {
+          this.runQueue();
+          this.schedulePush();
+        },
         setupStarts: (id) => this.setupOutput.start(id),
         defaultModel: () => readSettings().taskModel,
       });
@@ -585,7 +589,8 @@ export class Controller implements vscode.Disposable {
     const list = threads?.list() ?? [];
     const now = {
       stats: threads ? this.worktrees.changes(threads) : {},
-      merging: [...this.merging],
+      // Its agent may be starting: at work, though the thread itself is still idle.
+      merging: [...this.merging, ...list.filter((t) => t.status === "idle" && this.runner?.isBusy(t.id)).map((t) => t.id)],
       mergeFailed: Object.fromEntries(this.mergeFailed),
       // The window that runs the turn is the one that can answer its agent.
       elsewhere: list.filter((t) => hasTurnInProgress(t) && !threads?.leases.holds(t.id)).map((t) => t.id),
@@ -596,7 +601,7 @@ export class Controller implements vscode.Disposable {
         return want ? [[t.id, want] as const] : [];
       }),
     );
-    return badgeOf(wants, this.seesChat() ? [] : this.coordinator.unseen());
+    return badgeOf(wants, this.seesChat() ? [] : this.coordinator.unseen(), new Set(list.filter(isDealtWith).map((t) => t.id)));
   }
 
   /** The conversation on Home is in front of the user. */

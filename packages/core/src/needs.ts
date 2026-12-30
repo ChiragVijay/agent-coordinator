@@ -47,6 +47,9 @@ export function unseenAnswers(events: readonly ChatEvent[]): string[][] {
   return unseen;
 }
 
+/** The user has dealt with how a finished thread ended: they closed it, or it is on to the next thing. */
+export const isDealtWith = (t: Thread): boolean => t.status !== "idle" || t.merged !== null || t.markedDone || t.queued !== null;
+
 /** The number on the sidebar's icon, and what it is made of. */
 export interface Badge {
   value: number;
@@ -62,10 +65,11 @@ const COUNTED: Record<Want, string> = {
 
 /**
  * Each thread that wants something counts once, and so does each answer the user has not seen. One
- * that only tells of threads that are counted already adds nothing. Null when nothing is left.
+ * that only tells of threads that are counted already, or that they have `dealtWith` since, adds
+ * nothing. Null when nothing is left.
  */
-export function badgeOf(wants: ReadonlyMap<string, Want>, unseen: readonly string[][]): Badge | null {
-  const messages = unseen.filter((about) => !about.length || about.some((id) => !wants.has(id))).length;
+export function badgeOf(wants: ReadonlyMap<string, Want>, unseen: readonly string[][], dealtWith: ReadonlySet<string> = new Set()): Badge | null {
+  const messages = unseen.filter((about) => !about.length || about.some((id) => !wants.has(id) && !dealtWith.has(id))).length;
   const value = wants.size + messages;
   if (!value) return null;
   const parts = WANTS.flatMap((want) => {
