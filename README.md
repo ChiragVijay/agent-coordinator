@@ -6,7 +6,7 @@ A project coordinator for [Codex](https://github.com/openai/codex) in VS Code. S
 
 ## Get started
 
-1. Install the [Codex CLI](https://github.com/openai/codex) with `npm install -g @openai/codex`, and sign in with `codex login`.
+1. Install the [Codex CLI](https://github.com/openai/codex) with `npm install -g @openai/codex`, and sign in with `codex login`. It has to be 0.151.0 or newer.
 2. Install [Agent Coordinator](https://marketplace.visualstudio.com/items?itemName=chiragvijay.agent-coordinator) in VS Code.
 3. Open a git repository with at least one commit, open **Agent Coordinator** in the activity bar, and say what you want done.
 

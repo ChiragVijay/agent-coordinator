@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 
-/** What tells that the user may just have installed Codex or signed in to it. */
+/** What tells that the user may just have installed or updated Codex, or signed in to it. */
 export type Signs = Pick<typeof vscode.window, "onDidChangeWindowState" | "onDidEndTerminalShellExecution">;
 
 export interface Lookout {

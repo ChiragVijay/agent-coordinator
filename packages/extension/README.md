@@ -6,11 +6,11 @@ A project coordinator for Codex. Say what you want in one chat. It starts the ta
 
 ## Get started
 
-1. Install the Codex CLI with `npm install -g @openai/codex`. Then run `codex login` to sign in with a ChatGPT plan that includes Codex. For an OpenAI API key, `codex login --help` shows the way.
+1. Install the Codex CLI with `npm install -g @openai/codex`. Then run `codex login` to sign in with a ChatGPT plan that includes Codex. For an OpenAI API key, `codex login --help` shows the way. Codex 0.151.0 or newer is needed.
 2. Open a folder that is a git repository, and trust it when VS Code asks. In a folder without git, the sidebar has a button that sets it up. Tasks need a first commit to start from.
 3. Open **Agent Coordinator** in the activity bar and say what you want done.
 
-If Codex is not installed or signed in yet, the sidebar says what to run, and notices when you are back. If it still says that Codex is missing after you installed it, restart VS Code, or put the full path to Codex in the setting `agentCoordinator.codex.path`.
+If Codex is not installed, too old or not signed in yet, the sidebar says what to run, and notices when you are back. If it still says that Codex is missing after you installed it, restart VS Code, or put the full path to Codex in the setting `agentCoordinator.codex.path`.
 
 ## What you get
 

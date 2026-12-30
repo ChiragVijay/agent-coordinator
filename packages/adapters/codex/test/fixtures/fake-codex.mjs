@@ -24,6 +24,7 @@
 // FAKE_CODEX_SANDBOX=none makes it report a session without a sandbox.
 // FAKE_CODEX_PROVIDER=own signs out but needs no sign-in, like a local model.
 // FAKE_CODEX_PLAN=<percent> signs in with ChatGPT, with that much of the 5-hour limit used.
+// FAKE_CODEX_VERSION is the version it says it is.
 // FAKE_CODEX_LOG names a file that gets every request it is sent, one JSON line each.
 import { appendFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -32,7 +33,7 @@ import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 
 if (args[0] === "--version") {
-  process.stdout.write("codex-cli 9.9.9-fake\n");
+  process.stdout.write(`codex-cli ${process.env.FAKE_CODEX_VERSION ?? "9.9.9-fake"}\n`);
   process.exit(0);
 }
 if (args[0] === "login" && args[1] === "status") {

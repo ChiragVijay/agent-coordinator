@@ -32,6 +32,7 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?chat=many", /Restart test.*Lease between two windows.*Docs for the store.*Show all/],
   ["?theme=hc-light", "Three tasks need you"],
   ["?codex=missing", "npm install -g @openai/codex"],
+  ["?codex=outdated", /Codex 0\.150\.0 is too old.*needs 0\.151\.0 or newer\. Run npm install -g @openai\/codex@latest in a terminal/],
   ["?codex=signed-out", "codex login"],
   ["?codex=broken", "Codex didn't start"],
   ["?codex=scanning", "Three tasks need you"],
