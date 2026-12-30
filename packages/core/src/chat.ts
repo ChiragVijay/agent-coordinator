@@ -35,6 +35,9 @@ export type MemoryChange = z.infer<typeof MemoryChange>;
 
 const base = { v: z.literal(1), ts: z.string() };
 
+/** A thread that the coordinator had put to work, and how that ended. */
+const FinishedThread = z.object({ id: z.string(), name: z.string(), status: z.enum(["completed", "failed"]) });
+
 /** One line of the chat's append-only log (`chat.jsonl` in the project's store). */
 export const ChatEvent = z.discriminatedUnion("type", [
   z.object({
@@ -51,7 +54,7 @@ export const ChatEvent = z.discriminatedUnion("type", [
     ...base,
     type: z.literal("threads-finished"),
     payload: z.object({
-      threads: z.array(z.object({ id: z.string(), name: z.string(), status: z.enum(["completed", "failed"]) })).min(1),
+      threads: z.array(FinishedThread).min(1),
     }),
   }),
   z.object({
@@ -88,6 +91,8 @@ export const ChatEvent = z.discriminatedUnion("type", [
   }),
   /** The plan's limit had stopped the last turn. It goes on: at the reset, or because the user asked. */
   z.object({ ...base, type: z.literal("resumed"), payload: z.object({ by: z.enum(["app", "user"]) }) }),
+  /** Threads that finished while the plan had run out. The coordinator hears of them once there is more. */
+  z.object({ ...base, type: z.literal("news"), payload: z.object({ threads: z.array(FinishedThread) }) }),
   /** Whether that happens by itself, when the user chose it for the turn that was stopped. */
   z.object({ ...base, type: z.literal("auto-resume"), payload: z.object({ on: z.boolean() }) }),
 ]);

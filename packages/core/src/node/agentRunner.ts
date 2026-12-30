@@ -1,6 +1,6 @@
 import { agentLabel } from "../agents";
 import { messageOf } from "../ids";
-import { hasReset, resumesAt } from "../limits";
+import { hasReset, modelBack, resumesAt } from "../limits";
 import { layered, type ModelChoice, NO_CHOICE } from "../models";
 import { isWorking, setupWaits, waitsFor } from "../queue";
 import { hasTurnInProgress } from "../reduce";
@@ -64,31 +64,50 @@ export class AgentRunner {
   private readonly settingUp = new Map<string, { stop: AbortController; over: Promise<unknown> }>();
   private disposed = false;
 
-  /** The plan has run out: until when, if that is known, and the threads whose turn began after that. */
-  private noPlan: { until: string | null; since: Set<string> } | null = null;
+  /** The plan has run out: when that was last said, and until when, if that is known. */
+  private noPlan: { at: string; until: string | null } | null = null;
+  /** When the last turn of each thread, and of the coordinator, began. */
+  private readonly began = new Map<string, string>();
+  /** When the latest of the turns began that got something done, so there was more of the plan then. */
+  private provenAt = "";
 
   constructor(
     private readonly threads: ThreadService,
     private readonly adapterFor: (agent: AgentId) => AgentAdapter | null,
     private readonly hooks: RunnerHooks,
   ) {
-    // Without a time, the next turn shows whether there is more by now.
-    const until = threads.list().flatMap((t) => t.limited?.until ?? []).sort().at(-1);
-    if (until) this.planRanOut(until);
+    for (const t of threads.list()) {
+      if (t.turnAt) this.began.set(t.id, t.turnAt);
+      this.proves(t.workedAt);
+    }
+    for (const { status, merged, limited } of threads.list()) {
+      // Without a time, the next turn shows whether there is more by now.
+      if (limited?.why === "plan" && limited.until && status !== "archived" && !merged) this.planRanOut(limited.until, limited.at);
+    }
   }
 
-  /** The agent refused to go on because the plan has run out. Nothing in the queue starts until there is more. */
-  planRanOut(until: string | null): void {
-    this.noPlan = { until, since: new Set() };
+  /** The agent said at `at` that the plan has run out. Nothing in the queue starts until there is more. */
+  planRanOut(until: string | null, at: string): void {
+    if (at <= this.provenAt) return;
+    const known = this.hold();
+    // The last of the limits counts, and one refusal can leave out what another had said.
+    const last = [known?.until, until].filter((u) => u != null).sort().at(-1) ?? null;
+    this.noPlan = { at: this.noPlan && this.noPlan.at > at ? this.noPlan.at : at, until: last };
   }
 
   /**
-   * A turn of `who` (a thread, or the coordinator) began, or got something done. One that began after
-   * the plan ran out and gets something done shows that there is more.
+   * A turn of `who` (a thread, or the coordinator) began at `at`, or got something done. One that
+   * began after the plan ran out and gets something done shows that there is more.
    */
-  noteTurn(who: string, did: "began" | "worked"): void {
-    if (did === "began") this.noPlan?.since.add(who);
-    else if (this.noPlan?.since.has(who)) this.noPlan = null;
+  noteTurn(who: string, did: "began" | "worked", at: string): void {
+    if (did === "began") this.began.set(who, at);
+    else this.proves(this.began.get(who));
+  }
+
+  private proves(began: string | undefined): void {
+    if (!began || began <= this.provenAt) return;
+    this.provenAt = began;
+    if (this.noPlan && began > this.noPlan.at) this.noPlan = null;
   }
 
   /** What the queue waits for, when the plan has run out. */
@@ -100,12 +119,11 @@ export class AgentRunner {
   /** Follows from what happened on a thread, here or in another window, whether the plan has run out. */
   observe(threadId: string, events: readonly ThreadEvent[]): void {
     for (const e of events) {
-      if (e.type === "turn-started") this.noteTurn(threadId, "began");
-      else if (WORKED.has(e.type)) this.noteTurn(threadId, "worked");
+      if (e.type === "turn-started") this.noteTurn(threadId, "began", e.ts);
+      else if (WORKED.has(e.type)) this.noteTurn(threadId, "worked", e.ts);
     }
-    const end = events.findLast((e) => e.type === "turn-complete" || e.type === "turn-started");
     const { limited } = this.threads.get(threadId);
-    if (end?.type === "turn-complete" && end.payload.limit && limited) this.planRanOut(limited.until);
+    if (limited?.why === "plan" && events.some((e) => e.type === "turn-complete" && e.ts === limited.at)) this.planRanOut(limited.until, limited.at);
   }
 
   /** Sends the user's message, after one that waited, and starts a turn. Resolves once the agent has accepted it. */
@@ -153,6 +171,7 @@ export class AgentRunner {
     if (this.hold()) return;
     const waiting = this.threads.list().filter((t) => t.queued && !t.merged && t.status === "idle" && !setupWaits(t)).reverse();
     for (const t of waiting) {
+      if (modelBack(t, this.threads.list(), this.hooks.defaultModel?.() ?? NO_CHOICE)) continue;
       if (this.busy.has(t.id) || waitsFor(t, this.threads.list()) || this.editing(t)) continue;
       // What the user started themselves waits only for their folder.
       if (t.queued?.by === "coordinator" && full()) continue;

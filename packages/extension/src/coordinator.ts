@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { type ChatEvent, type ChatState, startsTurn, type HostMessage, type WebviewMessage } from "@agent-coordinator/core";
+import { type ChatEvent, type ChatLimit, type ChatState, startsTurn, type HostMessage, type WebviewMessage } from "@agent-coordinator/core";
 import { type ChatHooks, ChatService, type AgentAdapter, type Finished, type Workspace } from "@agent-coordinator/core/node";
 
 type ChatMessage = Extract<
@@ -21,9 +21,9 @@ export interface CoordinatorHost extends Pick<ChatHooks, "startThread" | "messag
    */
   answered(failed: boolean, unasked: boolean): void;
   /** A turn began or got something done, here or in another window. */
-  turn(did: "began" | "worked"): void;
+  turn(did: "began" | "worked", at: string): void;
   /** The plan has run out, in this window (`here`) or another. */
-  planRanOut(until: string | null, here: boolean): void;
+  planRanOut(limit: ChatLimit, here: boolean): void;
 }
 
 /** How often to look at the log while another window's coordinator answers, besides watching it. */
@@ -31,8 +31,8 @@ const ELSEWHERE_POLL_MS = 5000;
 /** How often the views hear about a streaming answer, as for a thread's (see LiveStream). */
 const BEAT_MS = 50;
 
-/** What the user has seen is for the icon's number. The views have nothing to show for it. */
-const shown = (events: readonly ChatEvent[]): ChatEvent[] => events.filter((e) => e.type !== "seen");
+/** What the user has seen is for the icon's number, and news waits to be told. The views have nothing to show for either. */
+const shown = (events: readonly ChatEvent[]): ChatEvent[] => events.filter((e) => e.type !== "seen" && e.type !== "news");
 
 /** Connects the coordinator chat to the views, and keeps it in step with other windows on the project. */
 export class Coordinator implements vscode.Disposable {
@@ -47,6 +47,8 @@ export class Coordinator implements vscode.Disposable {
   /** Text that streamed in since the views last heard of it. ChatService keeps the whole of it. */
   private readonly unsent = new Map<string, string>();
   private beat: NodeJS.Timeout | undefined;
+  /** What was in the log when the project was opened has been read. */
+  private following = false;
 
   constructor(private readonly host: CoordinatorHost) {
     this.focus = vscode.window.onDidChangeWindowState((e) => {
@@ -82,16 +84,21 @@ export class Coordinator implements vscode.Disposable {
           host.stateChanged();
           const { running, elsewhere } = this.state();
           const here = running && !elsewhere;
+          // The end of the log, as earlier ones in it may be long over.
+          const limit = this.chat?.limit();
           for (const e of events) {
-            if (startsTurn(e)) host.turn("began");
-            else if (e.type === "agent-message") host.turn("worked");
+            if (startsTurn(e)) host.turn("began", e.ts);
+            else if (e.type === "agent-message") host.turn("worked", e.ts);
             if (e.type === "user-message") this.answering = here ? "user" : null;
             else if (e.type === "threads-finished") this.answering = here ? "news" : null;
             else if (e.type === "resumed") this.answering = !here ? null : this.chat?.about() === "threads-finished" ? "news" : "user";
             // It went on by itself, so there is nothing to come back for yet.
             else if (e.type === "suggestion-done" && e.payload.by === "coordinator" && this.answering === "news") this.answering = null;
             else if (e.type === "turn-complete") {
-              if (e.payload.limit) host.planRanOut(this.chat?.limit()?.until ?? null, this.answering !== null);
+              if (limit?.at === e.ts) {
+                // On opening the project, the next turn shows whether there is more by now, when no time was said.
+                if (this.following || limit.until) host.planRanOut(limit, this.answering !== null);
+              }
               else if (this.answering && e.payload.status !== "interrupted") host.answered(e.payload.status === "failed", this.answering === "news");
               this.answering = null;
             }
@@ -116,6 +123,7 @@ export class Coordinator implements vscode.Disposable {
       event(() => this.scheduleSync(200));
     }
     await this.sync();
+    this.following = true;
   }
 
   state(): ChatState {
@@ -192,6 +200,7 @@ export class Coordinator implements vscode.Disposable {
     const { chat } = this;
     this.chat = null;
     this.key = null;
+    this.following = false;
     await chat?.dispose(reason);
   }
 

@@ -190,10 +190,10 @@ export class Controller implements vscode.Disposable {
       changesOf: (id) => this.worktrees.changesOf(id),
       answered: (failed, unasked) => this.attention.answered(failed, unasked),
       held: () => this.runner?.hold() != null,
-      turn: (did) => this.runner?.noteTurn(COORDINATOR, did),
-      planRanOut: (until, here) => {
-        this.runner?.planRanOut(until);
-        if (here) this.attention.planRanOut(readSettings().autoResume ? until : null);
+      turn: (did, at) => this.runner?.noteTurn(COORDINATOR, did, at),
+      planRanOut: (limit, here) => {
+        if (limit.why === "plan") this.runner?.planRanOut(limit.until, limit.at);
+        if (here) this.attention.planRanOut(limit.resumesAt, limit.why);
         this.runQueue();
       },
       failed: (err) => this.notifyError(err),
@@ -467,12 +467,12 @@ export class Controller implements vscode.Disposable {
     this.live.stored(threadId, events);
     this.post({ type: "appendEvents", threadId, events });
     this.attention.events(threadId, events);
-    if (events.some((e) => e.type === "turn-complete" && e.payload.limit)) {
+    if (events.some((e) => e.type === "turn-complete")) {
       const t = this.ws?.threads?.get(threadId);
-      if (t?.limited) this.attention.planRanOut(resumesAt(t, readSettings().autoResume));
+      if (t?.limited) this.attention.planRanOut(resumesAt(t, readSettings().autoResume), t.limited.why);
     }
     // Its changes are being worked on again, so what stood in the way of the merge may be gone.
-    if (events.some((e) => e.type === "user-message")) this.mergeFailed.delete(threadId);
+    if (events.some((e) => e.type === "user-message" || e.type === "resumed")) this.mergeFailed.delete(threadId);
     // One that waits for the user leaves its slot to another.
     if (events.some((e) => e.type === "approval-request")) this.runQueue();
     // A step (a message, a command, an edit) adds to the log alone; the state stays as it was sent.

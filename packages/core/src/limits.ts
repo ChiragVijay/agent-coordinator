@@ -2,7 +2,8 @@
  * What happens when the agent's plan runs out: a thread that stopped on it is paused, and goes on
  * by itself once the plan resets. Browser-safe, so the views and the host agree on when that is.
  */
-import { type ChatEvent, startsTurn } from "./chat";
+import { type ChatEvent, isAsk } from "./chat";
+import { layered, type ModelChoice } from "./models";
 import { setupWaits } from "./queue";
 import type { PlanLimit, Thread } from "./schema";
 
@@ -40,29 +41,48 @@ export function resumesAt(t: Thread, auto: boolean, now = Date.now()): string | 
   return (t.resume.auto ?? auto) && !isStale(until, now) ? until : null;
 }
 
+/** How often a thread has gone on without getting anything done, now that it does so again. */
+export function triesAfter(by: "app" | "user", tries: number, until: string | null): number {
+  // The user's word is not one of the tries, but it does not end them either.
+  return by === "app" ? tries + 1 : until ? Math.max(1, tries) : 0;
+}
+
+/**
+ * What a turn that failed at `at` waits for. Null when that is nothing: it was no limit. Going on
+ * after a limit can also fail because the computer just woke up and is not online yet, so that is
+ * tried again too.
+ */
+export function limitAfter(limit: PlanLimit | null | undefined, at: string, tries: number): Thread["limited"] {
+  if (limit) return { at, until: retryAt(limit, at, tries), why: limit.model ? "model" : "plan" };
+  const until = tries ? retryAt({ resetsAt: null }, at, tries) : null;
+  return until ? { at, until, why: "error" } : null;
+}
+
+/** When there is more of the model that a queued thread would use, if that ran out for another thread. `usual` is the model in the settings. */
+export function modelBack(t: Thread, threads: readonly Thread[], usual: ModelChoice, now = Date.now()): string | null {
+  const model = (x: Thread) => layered(usual, x.model).model;
+  const until = threads.flatMap((x) => (x.id !== t.id && x.limited?.why === "model" && x.limited.until && model(x) === model(t) ? [x.limited.until] : []));
+  return until.filter((u) => !hasReset(u, now)).sort().at(-1) ?? null;
+}
+
 /** The coordinator's last turn ended because the plan ran out, and nothing was asked since. */
-export interface ChatLimit {
-  until: string | null;
+export interface ChatLimit extends NonNullable<Thread["limited"]> {
   /** When it answers by itself, or null when that waits for the user. */
   resumesAt: string | null;
 }
 
 export function chatLimit(events: readonly ChatEvent[], auto: boolean, now = Date.now()): ChatLimit | null {
-  const end = events.findLastIndex((e) => startsTurn(e) || e.type === "turn-complete" || e.type === "restarted");
-  const last = events[end];
-  if (last?.type !== "turn-complete" || !last.payload.limit) return null;
+  let limited: Thread["limited"] = null;
   let tries = 0;
   let own: boolean | null = null;
-  // Back to what was asked, or to the last thing the coordinator got done.
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i]!;
-    if (e.type === "auto-resume") own ??= e.payload.on;
-    if (e.type === "agent-message" || e.type === "user-message" || e.type === "threads-finished") break;
-    if (e.type === "resumed") {
-      if (e.payload.by === "user") break;
-      tries++;
-    }
+  for (const e of events.slice(Math.max(0, events.findLastIndex(isAsk)))) {
+    if (e.type === "agent-message") tries = 0;
+    else if (e.type === "auto-resume") own = e.payload.on;
+    else if (e.type === "restarted") limited = null;
+    else if (e.type === "resumed") {
+      tries = triesAfter(e.payload.by, tries, limited?.until ?? null);
+      limited = null;
+    } else if (e.type === "turn-complete") limited = e.payload.status === "failed" ? limitAfter(e.payload.limit, e.ts, tries) : null;
   }
-  const until = retryAt(last.payload.limit, last.ts, tries);
-  return { until, resumesAt: until && (own ?? auto) && !isStale(until, now) ? until : null };
+  return limited && { ...limited, resumesAt: limited.until && (own ?? auto) && !isStale(limited.until, now) ? limited.until : null };
 }

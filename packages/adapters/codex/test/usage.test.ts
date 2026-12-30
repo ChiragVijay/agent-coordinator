@@ -26,6 +26,15 @@ describe("until when the plan has run out", () => {
     for (const words of ["Try again at 2:10 PM.", "or try again at Jan 3rd, 2036 12:05 AM.", "or try again later."]) expect(until(null, words)).toEqual({ resetsAt: null });
   });
 
+  it("is that of the limit Codex names, when another is only nearly used up", () => {
+    const limits = { primary: window(100, 300, 67), secondary: window(100, 10080, 5000) };
+    expect(until(limits, "You’ve hit your usage limit. Try again at 3:37 PM.")).toEqual({ resetsAt: iso(67) });
+  });
+
+  it("is told apart when only one model has run out", () => {
+    expect(until({ limitId: "codex_other", primary: window(100, 10080, 67) }, "You’ve hit your usage limit for GPT-X. Switch to another model now, or try again at 3:37 PM.")).toEqual({ resetsAt: iso(67), model: true });
+  });
+
   it("is nothing for other errors, and not known when a key has run out", () => {
     for (const code of ["rateLimitExceeded", "serverOverloaded", { httpConnectionFailed: { httpStatusCode: 429 } }, null, undefined]) expect(planLimit(code, "x", { primary: window(100, 300, 60) }, NOW)).toBeNull();
     expect(planLimit("organizationSpendLimitExceeded", "Your API organization has reached its spend limit.", null, NOW)).toEqual({ resetsAt: null });

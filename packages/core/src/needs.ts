@@ -1,6 +1,6 @@
-import type { ChatEvent } from "./chat";
+import { type ChatEvent, isAsk, startsTurn } from "./chat";
 import { count } from "./ids";
-import { resumesAt } from "./limits";
+import { chatLimit, resumesAt } from "./limits";
 import type { AppState } from "./protocol";
 import { setupWaits } from "./queue";
 import type { Thread } from "./schema";
@@ -28,14 +28,23 @@ export function wantOf(app: Pick<AppState, "elsewhere" | "merging" | "mergeFaile
 /**
  * The coordinator's answers that the user has not seen yet: for each, the finished threads it is
  * about, or none when the user had asked. Whoever sends a message has seen what came before it.
+ * `auto` is the setting: one that a limit stopped and that goes on by itself is not there yet.
  */
-export function unseenAnswers(events: readonly ChatEvent[]): string[][] {
+export function unseenAnswers(events: readonly ChatEvent[], auto: boolean): string[][] {
   let unseen: string[][] = [];
   let about: string[] = [];
   let wentOn = false;
+  /** Going on after a limit, with nothing to show for it yet. */
+  let resumed = false;
+  /** The last turn ended there, and the user has not seen that. */
+  let stopped = false;
   for (const e of events) {
-    if (e.type === "seen") unseen = [];
-    else if (e.type === "user-message") {
+    if (startsTurn(e)) stopped = false;
+    if (e.type === "agent-message" || isAsk(e)) resumed = false;
+    if (e.type === "seen") {
+      unseen = [];
+      stopped = false;
+    } else if (e.type === "user-message") {
       unseen = [];
       about = [];
       wentOn = false;
@@ -43,12 +52,16 @@ export function unseenAnswers(events: readonly ChatEvent[]): string[][] {
       about = e.payload.threads.map((t) => t.id);
       wentOn = false;
     }
-    else if (e.type === "resumed") wentOn = false;
+    else if (e.type === "resumed") {
+      wentOn = false;
+      resumed = true;
+    }
     // After news it went on by itself, so there is nothing to come back for yet.
     else if (e.type === "suggestion-done" && e.payload.by === "coordinator") wentOn = about.length > 0;
-    // Stopped by a limit that will pass: there is no answer yet.
-    else if (e.type === "turn-complete" && e.payload.status !== "interrupted" && !e.payload.limit?.resetsAt && !wentOn) unseen.push(about);
+    else if (e.type === "turn-complete" && e.payload.status === "failed" && (e.payload.limit || resumed)) stopped = true;
+    else if (e.type === "turn-complete" && e.payload.status !== "interrupted" && !wentOn) unseen.push(about);
   }
+  if (stopped && !chatLimit(events, auto)?.resumesAt) unseen.push(about);
   return unseen;
 }
 

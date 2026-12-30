@@ -104,6 +104,8 @@ export type SetupState = z.infer<typeof SetupState>;
 export const PlanLimit = z.object({
   /** When there is more. Null when that was not said, as for a key: then it takes the user to change something. */
   resetsAt: z.string().nullable(),
+  /** Only the model it worked with has run out. Others can still go on. */
+  model: z.boolean().optional(),
 });
 export type PlanLimit = z.infer<typeof PlanLimit>;
 
@@ -140,13 +142,19 @@ export const Thread = z.object({
   note: z.string().nullable().default(null),
   /** Approval requests in the current turn that have no answer yet. */
   pendingApprovals: z.array(z.string()).default([]),
-  /** Its last turn was stopped by the plan's limit. `until` is when it can go on; null when that is not known. */
-  limited: z.object({ at: z.string(), until: z.string().nullable() }).nullable().default(null),
+  /**
+   * Its last turn was stopped by the plan's limit, or by that of its `model`, or going on after one
+   * ended in another `error`. `until` is when it can go on; null when that is not known.
+   */
+  limited: z.object({ at: z.string(), until: z.string().nullable(), why: z.enum(["plan", "model", "error"]).default("plan") }).nullable().default(null),
   /**
    * Going on after a limit. `auto`: what the user chose for this thread, null follows the settings.
    * `tries`: how often it went on by itself since it last got something done.
    */
   resume: z.object({ auto: z.boolean().nullable(), tries: z.number().int().nonnegative() }).default({ auto: null, tries: 0 }),
+  /** When its last turn began, and the last one that got something done. */
+  turnAt: z.string().optional(),
+  workedAt: z.string().optional(),
   /** The user is done with it as it is, merged or not. Anything that happens in it afterwards takes that back. */
   markedDone: z.boolean().default(false),
   /** Set once the thread's branch has been merged. */

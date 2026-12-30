@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect } from "react";
-import { hasReset, isOver, type UsageWindow } from "@agent-coordinator/core";
+import { hasReset, isOver, type Thread, type UsageWindow } from "@agent-coordinator/core";
 import { send } from "../host";
 import { useStore } from "../store";
 import { Icon } from "./Icon";
@@ -54,8 +54,15 @@ export function goesOn(resumesAt: string | null, until: string | null): string {
   return hasReset(until) ? "It has reset since." : `It resets ${at(until)}.`;
 }
 
+const tryAgain = (resumesAt: string | null): string =>
+  !resumesAt ? "It waits for you to try again." : hasReset(resumesAt) ? "It tries again as soon as there is room for it." : `It tries again by itself ${at(resumesAt)}.`;
+
+type Why = NonNullable<Thread["limited"]>["why"];
+const WHY: Record<Why, string> = { plan: "Your Codex plan has run out.", model: "The usage limit of this model is reached.", error: "Going on after the usage limit did not work." };
+
 /** The plan ran out in the middle of this: what happens next, and the user's say in it. */
 export function Paused({
+  why,
   until,
   resumesAt,
   blocked,
@@ -63,6 +70,7 @@ export function Paused({
   onAuto,
   children,
 }: {
+  why: Why;
   until: string | null;
   resumesAt: string | null;
   blocked: boolean;
@@ -78,7 +86,8 @@ export function Paused({
       <div className="card-head">
         <Icon name="pause" />
         <p className="grow">
-          <strong>{until ? "Your Codex plan has run out." : "Codex's usage limit is reached."}</strong> {goesOn(resumesAt, until)}
+          <strong>{until || why === "model" ? WHY[why] : "Codex's usage limit is reached."}</strong>{" "}
+          {why === "error" && until ? tryAgain(resumesAt) : goesOn(resumesAt, until)}
         </p>
       </div>
       {children}
@@ -92,11 +101,11 @@ export function Paused({
             onResume();
           }}
         >
-          {canWait || !until ? "Try now" : "Resume"}
+          {canWait || !until || why === "error" ? "Try now" : "Resume"}
         </button>
         {(resumesAt || canWait) && (
           <button type="button" className="btn btn-quiet" onClick={() => onAuto(!resumesAt)}>
-            {resumesAt ? "Don't resume by itself" : "Resume when it resets"}
+            {resumesAt ? "Don't resume by itself" : why === "error" ? "Resume by itself" : "Resume when it resets"}
           </button>
         )}
       </div>

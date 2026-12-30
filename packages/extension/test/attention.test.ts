@@ -124,7 +124,7 @@ describe("Telling the user a thread needs them", () => {
   });
 
   it("tells once that the plan ran out, however many tasks stop on it", async () => {
-    Object.assign(thread, { limited: { at: "", until: null } });
+    Object.assign(thread, { limited: { at: "", until: null, why: "plan" } });
     for (const id of ["a", "b", "c"]) {
       attention.events(id, [done("failed")]);
       attention.planRanOut(new Date(2099, 0, 2, 15, 10).toISOString());
@@ -133,5 +133,12 @@ describe("Telling the user a thread needs them", () => {
     assert.equal(shown.length, 1);
     assert.match(shown[0]!, /^Your Codex plan has run out\. Work goes on by itself after it resets, at .*Jan 2/);
     assert.deepEqual(opened, [{ type: "navigate", view: "threads" }]);
+    // One that stops on it later, or is refused again right after the reset, is no news.
+    attention.planRanOut(new Date(2099, 0, 2, 15, 12).toISOString());
+    await settled();
+    assert.equal(shown.length, 1);
+    attention.planRanOut(new Date(2099, 0, 5, 9, 0).toISOString());
+    await settled();
+    assert.equal(shown.length, 2);
   });
 });

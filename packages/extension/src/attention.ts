@@ -3,6 +3,8 @@ import { type HostMessage, setupWaits, type Thread, type ThreadEvent } from "@ag
 
 /** Long enough for a burst of questions, or a turn that goes straight on to the next, to settle. */
 const SETTLE_MS = 800;
+/** Limits this close together are the same one to the user. */
+const SAME_MS = 30 * 60_000;
 /** The places of the coordinator and the plan among the threads' timers; no thread's id looks like this. */
 const COORDINATOR = "(coordinator)";
 const PLAN = "(plan)";
@@ -17,6 +19,8 @@ export class Attention implements vscode.Disposable {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   /** Threads whose open question the user has been told about. */
   private readonly told = new Set<string>();
+  /** When the user was last told that the plan ran out, and until when. */
+  private last: { at: number; until: number | null } | null = null;
 
   constructor(
     private readonly find: (threadId: string) => Thread | null,
@@ -47,11 +51,21 @@ export class Attention implements vscode.Disposable {
     );
   }
 
-  /** The plan ran out. `resumesAt` is when work goes on by itself, or null when that waits for the user. */
-  planRanOut(resumesAt: string | null): void {
+  /**
+   * The plan ran out, or (`why`) that of one model. `resumesAt` is when work goes on by itself, or
+   * null when that waits for the user. Tasks can stop on it minutes apart, and be refused again
+   * right after the reset: that is no news.
+   */
+  planRanOut(resumesAt: string | null, why: "plan" | "model" | "error" = "plan"): void {
+    const now = Date.now();
+    const until = resumesAt === null ? null : Date.parse(resumesAt);
+    const { last } = this;
+    if (last && (until === null || last.until === null ? until === last.until && now - last.at < SAME_MS : Math.abs(until - last.until) < SAME_MS)) return;
+    this.last = { at: now, until };
+    if (why === "error") return;
     const when = resumesAt && new Date(resumesAt).toLocaleString(undefined, { ...(new Date(resumesAt).toDateString() !== new Date().toDateString() && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" });
     this.soon(PLAN, () =>
-      this.show(when ? `Your Codex plan has run out. Work goes on by itself after it resets, at ${when}.` : "Codex's usage limit is reached, so work has stopped.", true, { type: "navigate", view: "threads" }),
+      this.show(when ? `${why === "model" ? "A model's usage limit is reached" : "Your Codex plan has run out"}. Work goes on by itself after it resets, at ${when}.` : "Codex's usage limit is reached, so work has stopped.", true, { type: "navigate", view: "threads" }),
     );
   }
 

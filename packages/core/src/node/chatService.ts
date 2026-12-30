@@ -69,6 +69,8 @@ const GO_ON =
 /** After this many follow-ups in a row the coordinator checks with the user before it starts more. */
 export const MAX_FOLLOW_UPS = 3;
 
+/** When Codex is signed out, say, there is no use in looking every few seconds. */
+const TRY_AGAIN_MS = 5 * 60_000;
 /** The chat's lease, kept in a folder of its own (`live/chat/`), where no thread's lease can be. */
 const LEASE = "turn";
 /** A turn that was asked to stop and has not by then is ended by closing the agent. */
@@ -97,6 +99,8 @@ export class ChatService {
   private unused: string[] = [];
   /** Finished threads the coordinator has not been told of yet. */
   private readonly finished = new Map<string, Finished>();
+  /** What it does by itself failed before it was in the log. It is not tried again before then. */
+  private notBefore = 0;
   /** The user's message waits for the turn under way. It goes before any news of finished threads. */
   private waiting = false;
   private disposed = false;
@@ -143,7 +147,7 @@ export class ChatService {
 
   /** The answers the user has not seen in any window (see `unseenAnswers`). */
   unseen(): string[][] {
-    return unseenAnswers(this.log.events);
+    return unseenAnswers(this.log.events, this.hooks.settings().autoResume);
   }
 
   /** The user has the conversation in front of them. */
@@ -176,14 +180,28 @@ export class ChatService {
 
   private async tellFinished(): Promise<void> {
     // If another window owns an open turn, sync() wakes us when it ends.
-    if (this.turn || this.log.open || this.waiting || this.disposed || !this.finished.size) return;
-    // It would only fail. `goOn` comes back to it.
-    if (this.hooks.held?.() || this.paused()) return;
-    const threads = [...this.finished.values()];
+    if (this.turn || this.log.open || this.waiting || this.disposed || !this.hasNews()) return;
+    if (this.hooks.held?.() || this.paused()) {
+      // It would only fail. `goOn` comes back to it, in whichever window is open by then.
+      const threads = [...this.finished.values()];
+      this.finished.clear();
+      if (threads.length) await this.log.write([{ type: "news", payload: { threads } }]);
+      return;
+    }
+    const kept = this.keptNews();
+    if (!this.finished.size && Date.now() < this.notBefore) return;
+    const threads = [...new Map([...kept, ...this.finished.values()].map((t) => [t.id, t])).values()];
     this.finished.clear();
+    // Another window may have told of them in between.
+    const still = () => {
+      const left = new Set(this.keptNews().map((t) => t.id));
+      return kept.every((t) => left.has(t.id));
+    };
     try {
-      await this.run({ type: "threads-finished", payload: { threads } }, () => this.finishedNow(threads));
+      if (await this.run({ type: "threads-finished", payload: { threads } }, () => this.finishedNow(threads), { still })) return;
+      for (const t of threads) if (!kept.some((k) => k.id === t.id)) this.finished.set(t.id, t);
     } catch (err) {
+      this.notBefore = Date.now() + TRY_AGAIN_MS;
       // Another window's turn comes first: `sync` tries again after it. Nobody typed this, so nobody is waiting.
       if (this.log.open) for (const t of threads) this.finished.set(t.id, this.finished.get(t.id) ?? t);
       this.hooks.log(`the coordinator could not be told that ${threads.map((t) => t.name).join(", ")} finished: ${messageOf(err)}`);
@@ -202,7 +220,17 @@ export class ChatService {
 
   /** Threads have finished that the coordinator has not been told of. */
   hasNews(): boolean {
-    return this.finished.size > 0;
+    return this.finished.size > 0 || this.keptNews().length > 0;
+  }
+
+  /** Those among them that the log keeps, as they finished while the plan had run out. */
+  private keptNews(): Finished[] {
+    const kept = new Map<string, Finished>();
+    for (const e of this.log.events) {
+      if (e.type === "news") for (const t of e.payload.threads) kept.set(t.id, t);
+      else if (e.type === "threads-finished") for (const t of e.payload.threads) kept.delete(t.id);
+    }
+    return [...kept.values()];
   }
 
   /** The last turn was stopped by the plan's limit, and there is no more yet. */
@@ -224,12 +252,14 @@ export class ChatService {
     };
     const ask = lastAsk(this.log.events);
     if (!ask || !still()) return this.tellFinished();
+    if (by === "app" && Date.now() < this.notBefore) return;
     const about = async () => (ask.type === "user-message" ? ask.payload.text : this.finishedNow(ask.payload.threads));
     try {
       await this.run({ type: "resumed", payload: { by } }, async () => `${GO_ON}\n\n${await about()}`, { report: ask.type === "threads-finished", still });
     } catch (err) {
-      // Nobody waits for it when it goes on by itself, and it is tried again in a moment.
+      // Nobody waits for it when it goes on by itself, and it is tried again later.
       if (by === "user") throw err;
+      this.notBefore = Date.now() + TRY_AGAIN_MS;
       this.hooks.log(`the coordinator could not go on after the limit: ${messageOf(err)}`);
     }
   }
@@ -242,13 +272,13 @@ export class ChatService {
 
   /**
    * One turn: `event` starts it in the log, and `words` are what the agent is told. `still` says,
-   * once no other window can come in between, whether it is needed after all.
+   * once no other window can come in between, whether it is needed after all. False when it was not.
    */
   private async run(
     event: NewChatEvent,
     words: () => Promise<string>,
     { report = event.type === "threads-finished", still }: { report?: boolean; still?: () => boolean } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const turn = this.begin(report);
     let before: readonly ChatEvent[];
     this.hooks.state();
@@ -258,7 +288,10 @@ export class ChatService {
         throw new ChatError(`${ELSEWHERE} Wait for it to finish, or ask there.`);
       }
       await this.settle();
-      if (still && !still()) return await this.free(turn);
+      if (still && !still()) {
+        await this.free(turn);
+        return false;
+      }
       if (!this.knowsChat()) await this.checkAgent();
       if (turn.stopping) throw new ChatError("Stopped before your message was sent.");
       before = this.log.events;
@@ -271,7 +304,10 @@ export class ChatService {
     try {
       const { session, isNew } = await this.agent(turn);
       const message = [await this.context(before, turn, isNew), isNew && earlierChat(before), await words()].filter(Boolean).join("\n\n");
-      if (turn.stopping) return await this.end(turn, "interrupted", null);
+      if (turn.stopping) {
+        await this.end(turn, "interrupted", null);
+        return true;
+      }
       const told = this.unused.length;
       await session.send(message);
       this.unused.splice(0, told);
@@ -280,6 +316,7 @@ export class ChatService {
     } catch (err) {
       await this.end(turn, "failed", messageOf(err));
     }
+    return true;
   }
 
   /** Stops the answer and keeps what has been said of it, even when the agent does not listen. */

@@ -224,6 +224,7 @@ function Footer({
           )}
           {t.limited && !working && !elsewhere && !setupWaits(t) && !queues && (
             <Paused
+              why={t.limited.why}
               until={t.limited.until}
               resumesAt={goesOn}
               blocked={!!notReady}

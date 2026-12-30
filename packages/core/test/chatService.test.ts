@@ -981,6 +981,48 @@ describe("when the plan runs out", () => {
     expect(w.chat.limit()).toBeNull();
   });
 
+  it("hears of them in another window too, once, when the first has closed", async () => {
+    const one = await open(tempRepo());
+    const t = await one.ws.threads!.create({ name: "Fix login", agent: "codex" });
+    one.agent.onSend = (s) => s.runOut(inAnHour());
+    await one.chat.ask("One");
+    await one.idle();
+    await one.chat.report({ id: t.id, name: t.name, status: "completed" });
+    await expect.poll(async () => (await one.chat.sync(), one.types().includes("news"))).toBe(true);
+    await one.chat.dispose("closed");
+
+    later(HOUR + 60_000);
+    const two = await windowOn(path.dirname(one.file), null, new FakeAgent(), "two");
+    two.agent.onSend = (s) => (s.say("Fine.", `m${s.sent.length}`), s.end());
+    await two.chat.sync();
+    await two.chat.goOn("app");
+    await two.until(() => two.types().includes("threads-finished") && !two.chat.state().running);
+    await two.idle();
+    expect(two.chat.hasNews()).toBe(false);
+    await two.chat.goOn("app");
+    await pause();
+    expect(two.types().filter((x) => x === "threads-finished")).toHaveLength(1);
+  });
+
+  it("does not keep trying every few seconds when the agent is not ready", async () => {
+    const w = await open();
+    w.agent.onSend = (s) => s.runOut(inAnHour());
+    await w.chat.ask("One");
+    await w.idle();
+    await w.chat.dispose("closed");
+    later(HOUR + 60_000);
+    const agent = new FakeAgent();
+    let looked = 0;
+    agent.detect = async () => (looked++, { ...(await new FakeAgent().detect()), state: "signed-out" as never, message: "Codex is signed out." });
+    const next = await windowOn(path.dirname(w.file), null, agent, "two");
+    await next.chat.sync();
+    for (let i = 0; i < 4; i++) await next.chat.goOn("app");
+    expect(looked).toBe(1);
+    later(5 * 60_000 + 1000);
+    await next.chat.goOn("app");
+    expect(looked).toBe(2);
+  });
+
   it("hears of tasks that finished meanwhile once there is more", async () => {
     const w = await open(tempRepo());
     const t = await w.ws.threads!.create({ name: "Fix login", agent: "codex" });

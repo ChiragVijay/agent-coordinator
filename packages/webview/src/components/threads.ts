@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { type AppState, count, hasCopy, hasReset, resumesAt, startsWithSetup, type Thread, waitsFor, type Want, wantOf, WANTS } from "@agent-coordinator/core";
+import { type AppState, count, hasCopy, hasReset, modelBack, resumesAt, startsWithSetup, type Thread, waitsFor, type Want, wantOf, WANTS } from "@agent-coordinator/core";
 import { useStore } from "../store";
 import type { Mark } from "./Ring";
 import { unwrapped } from "./command";
@@ -61,6 +61,8 @@ export function cardState(now: Now, t: Thread): string {
 export function waiting({ app }: Now, t: Thread): string {
   const wait = waitsFor(t, app.threads);
   if (!wait && app.hold) return app.hold.until ? `Starts ${at(app.hold.until)}, when your Codex plan resets` : "Waits, as Codex's usage limit is reached";
+  const back = !wait && modelBack(t, app.threads, app.settings.taskModel);
+  if (back) return `Starts ${at(back)}, when its model's usage limit resets`;
   if (!wait) return "Starts when another task is done";
   const { name } = wait.for;
   return { merged: `Starts when you merge ${name}`, done: `Starts when ${name} is done`, folder: `Starts when ${name} is out of your folder` }[wait.until];
@@ -90,7 +92,7 @@ export function standing(now: Now, t: Thread, activity: string | null): string {
   if (wants(now, t) === "Merge failed") return "Merge failed";
   const goesOn = goesOnAt(now, t);
   if (goesOn) return hasReset(goesOn) ? "Goes on when another task is done" : `Goes on ${at(goesOn)}`;
-  if (t.limited && t.status === "idle" && !t.merged) return t.limited.until ? "Your Codex plan ran out" : "Codex's usage limit is reached";
+  if (t.limited && t.status === "idle" && !t.merged) return t.limited.why === "error" ? "Could not go on" : t.limited.why === "model" ? "Its model's usage limit is reached" : t.limited.until ? "Your Codex plan ran out" : "Codex's usage limit is reached";
   if (t.note) return unwrapped(t.note);
   if (t.status === "awaiting-approval") return "Needs approval";
   if (t.queued) return waiting(now, t);

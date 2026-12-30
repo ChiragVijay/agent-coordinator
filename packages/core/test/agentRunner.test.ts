@@ -431,6 +431,73 @@ describe("when the plan runs out", () => {
     await w.runner.dispose();
   });
 
+  it("goes by when each turn began, in whatever order it hears of them", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+    const [soon, late] = [at(60), at(600)];
+    w.runner.planRanOut(late, at(-10));
+    // A conversation from before that, read when the project opens, says nothing about it.
+    w.runner.noteTurn("chat", "began", at(-60));
+    w.runner.noteTurn("chat", "worked", at(-59));
+    expect(w.runner.hold()).toEqual({ until: late });
+    // Neither no time nor an earlier one takes away what is known.
+    w.runner.planRanOut(null, at(-9));
+    w.runner.planRanOut(soon, at(-8));
+    expect(w.runner.hold()).toEqual({ until: late });
+    w.runner.noteTurn("chat", "began", at(-5));
+    w.runner.noteTurn("chat", "worked", at(-4));
+    expect(w.runner.hold()).toBeNull();
+    // Heard late, it is old news.
+    w.runner.planRanOut(late, at(-10));
+    expect(w.runner.hold()).toBeNull();
+    await w.runner.dispose();
+  });
+
+  it("holds nothing back after a restart for a limit that is over", async () => {
+    const [repo, root] = [tempRepo(), tempDir("ac-store-")];
+    const w = await windowOn(root, repo, 0);
+    const [a, b] = [await w.threads.create({ name: "A", agent: "codex", place: "read-only" }), await w.threads.create({ name: "B", agent: "codex", place: "read-only" })];
+    await w.runner.send(a.id, "go");
+    w.agents[0]!.event(started("1"));
+    w.agents[0]!.event(ranOut("1", inAnHour()));
+    await paused(w, a);
+    const held = async () => {
+      const next = await windowOn(root, repo, 0);
+      const hold = next.runner.hold();
+      await next.runner.dispose();
+      return hold !== null;
+    };
+    expect(await held()).toBe(true);
+    // More was bought, as another task shows.
+    await settled();
+    await w.runner.send(b.id, "go");
+    w.agents[1]!.event(started("1"));
+    w.agents[1]!.event(said);
+    w.agents[1]!.event(ended("1"));
+    await expect.poll(() => w.runner.isBusy(b.id)).toBe(false);
+    expect(await held()).toBe(false);
+    await w.runner.dispose();
+  });
+
+  it("holds back only what would use the model that ran out", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const small = { model: "small", effort: null };
+    const a = await w.threads.create({ name: "A", agent: "codex", place: "read-only", model: small });
+    await w.runner.send(a.id, "A");
+    w.agents[0]!.event(started("1"));
+    w.agents[0]!.event({ type: "turn-complete", payload: { turnId: "1", status: "failed", error: "limit", limit: { resetsAt: inAnHour(), model: true } } } as AgentEvent);
+    await paused(w, a);
+    const queued = (name: string) => ({ name, agent: "codex" as const, place: "read-only" as const, queued: { text: name, by: "coordinator" as const, after: null } });
+    await w.threads.create({ ...queued("Same"), model: small });
+    await w.threads.create(queued("Other"));
+    expect(w.runner.hold()).toBeNull();
+    w.runner.startQueued(5);
+    await expect.poll(() => w.sent).toEqual(["A", "Other"]);
+    await settled();
+    expect(w.sent).toHaveLength(2);
+    await w.runner.dispose();
+  });
+
   it("does not try a second time by itself when the agent cannot be started any more", async () => {
     const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
     const a = await w.threads.create({ name: "A", agent: "codex", place: "folder" });
