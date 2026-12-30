@@ -1,4 +1,4 @@
-import { hasTurnInProgress, setupWaits, type Thread } from "@agent-coordinator/core";
+import { cannotStart, hasTurnInProgress, setupWaits, type Thread } from "@agent-coordinator/core";
 import { send } from "../host";
 import type { Screen } from "../screen";
 import { useStore } from "../store";
@@ -19,7 +19,8 @@ export function can(now: Now, t: Thread): Can {
   const free = !hasTurnInProgress(t) && !starting.includes(t.id) && !app.merging.includes(t.id) && !app.elsewhere.includes(t.id);
   const active = free && t.status !== "archived";
   return {
-    settle: active && (wants(now, t) !== null || goesOnAt(now, t) !== null),
+    // Work that has not begun is not done: it is started anyway, or archived.
+    settle: active && !cannotStart(t, app.threads) && (wants(now, t) !== null || goesOnAt(now, t) !== null),
     unsettle: active && t.markedDone,
     archive: active,
     restore: free && t.status === "archived" && restorable(t),

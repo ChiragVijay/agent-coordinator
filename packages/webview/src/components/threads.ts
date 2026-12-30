@@ -64,8 +64,10 @@ export function waiting({ app }: Now, t: Thread): string {
   const back = !wait && modelBack(t, app.threads, app.settings.taskModel);
   if (back) return `Starts ${at(back)}, when its model's usage limit resets`;
   if (!wait) return "Starts when another task is done";
-  const { name } = wait.for;
-  return { merged: `Starts when you merge ${name}`, done: `Starts when ${name} is done`, folder: `Starts when ${name} is out of your folder` }[wait.until];
+  const { name, discarded } = wait.for;
+  // What became of it comes first, as a narrow sidebar cuts off the end.
+  const never = discarded ? `You discarded ${name}` : `You archived ${name} before it was ${hasCopy(wait.for) ? "merged" : "done"}`;
+  return { never, merged: `Starts when you merge ${name}`, done: `Starts when ${name} is done`, folder: `Starts when ${name} is out of your folder` }[wait.until];
 }
 
 /** An archived thread that can go on. A merge can delete the branch, and then there is nothing left to bring back. */

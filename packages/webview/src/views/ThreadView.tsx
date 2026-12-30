@@ -208,7 +208,7 @@ function Footer({
         <>
           {waits && (
             <div className="row">
-              <span className="grow muted">Queued. {waits}.</span>
+              <span className="grow muted">{want === "Can't start" ? `${waits}, and this task builds on it. Start it anyway, or archive it.` : `Queued. ${waits}.`}</span>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -218,7 +218,7 @@ function Footer({
                   send({ type: "startThread", id: t.id });
                 }}
               >
-                Start now
+                {want === "Can't start" ? "Start anyway" : "Start now"}
               </button>
             </div>
           )}

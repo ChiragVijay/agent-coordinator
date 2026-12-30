@@ -41,6 +41,23 @@ const started = (turnId: string) => ({ type: "turn-started", payload: { turnId }
 const ended = (turnId: string) => ({ type: "turn-complete", payload: { turnId, status: "completed", error: null } }) as AgentEvent;
 const settled = () => new Promise((r) => setTimeout(r, 150));
 
+describe("a task that builds on another", () => {
+  it("is not started by itself once that one was discarded, only when the user says so", async () => {
+    const { threads, runner, sent } = await windowOn(tempDir("ac-store-"), tempRepo());
+    const fix = await threads.create({ name: "Fix", agent: "codex" });
+    const docs = await threads.create({ name: "Docs", agent: "codex", queued: { ...queued("document it"), after: fix.id } });
+    await threads.create({ name: "Other", agent: "codex", place: "read-only", queued: queued("look") });
+    await threads.discard(fix.id);
+    runner.startQueued(5);
+    await expect.poll(() => sent).toEqual(["look"]);
+    await settled();
+    expect(sent).toEqual(["look"]);
+    expect(await runner.start(docs.id)).toBe(true);
+    expect(sent).toEqual(["look", "document it"]);
+    await runner.dispose();
+  });
+});
+
 describe("tasks in the user's folder", () => {
   it("keeps one that goes on by itself while its leases are being let go", async () => {
     const { threads, runner, agents } = await windowOn(tempDir("ac-store-"), tempRepo());

@@ -2,22 +2,22 @@ import { type ChatEvent, isAsk, startsTurn } from "./chat";
 import { count } from "./ids";
 import { chatLimit, resumesAt } from "./limits";
 import type { AppState } from "./protocol";
-import { setupWaits } from "./queue";
+import { cannotStart, setupWaits } from "./queue";
 import type { Thread } from "./schema";
 
 /**
  * What a thread wants from the user. The most pressing comes first: an agent that waits, then a
  * merge the user may think went through.
  */
-export const WANTS = ["Needs approval", "Merge failed", "Stopped", "Ready to review"] as const;
+export const WANTS = ["Needs approval", "Merge failed", "Stopped", "Can't start", "Ready to review"] as const;
 export type Want = (typeof WANTS)[number];
 
 /** What a thread wants from the user here, or null when it can go on, or rest, without them. */
-export function wantOf(app: Pick<AppState, "elsewhere" | "merging" | "mergeFailed" | "stats" | "settings">, t: Thread): Want | null {
+export function wantOf(app: Pick<AppState, "elsewhere" | "merging" | "mergeFailed" | "stats" | "settings" | "threads">, t: Thread): Want | null {
   if (app.elsewhere.includes(t.id) || app.merging.includes(t.id)) return null;
   if (t.status === "awaiting-approval") return "Needs approval";
-  if (t.status !== "idle" || t.merged || (t.queued && !setupWaits(t))) return null;
-  if (t.markedDone) return null;
+  if (t.status !== "idle" || t.merged || t.markedDone) return null;
+  if (t.queued && !setupWaits(t)) return cannotStart(t, app.threads) ? "Can't start" : null;
   if (app.mergeFailed[t.id]) return "Merge failed";
   // One that goes on by itself once the plan resets needs nobody.
   if (t.limited) return resumesAt(t, app.settings.autoResume) ? null : "Stopped";
@@ -78,6 +78,7 @@ const COUNTED: Record<Want, string> = {
   "Needs approval": "waiting for your approval",
   "Merge failed": "with a failed merge",
   Stopped: "stopped",
+  "Can't start": "unable to start",
   "Ready to review": "ready to review",
 };
 
