@@ -341,7 +341,7 @@ export class ThreadService {
       const ours = done.events.findLastIndex((e) => e.type === "queued" && e.payload.text === text);
       const gone = done.events.slice(0, ours).some((e) => e.type === "user-message" || (e.type === "queued" && !e.payload.text));
       if (!t.queued || !gone || done.thread.queued?.text !== text) return done;
-      const again = await this.commitAll(id, [{ type: "queued", payload: { ...message, after } }]);
+      const again = await this.commitAll(id, [{ type: "queued", payload: message }]);
       return { thread: again.thread, events: [...done.events, ...again.events] };
     });
   }

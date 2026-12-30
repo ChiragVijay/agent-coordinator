@@ -257,9 +257,9 @@ export const useStore = create<UiStore>((set, get) => ({
         return;
       case "takenBack": {
         const box = threadBox(msg.threadId);
-        const draft = s.drafts[box] ?? "";
+        const draft = (s.drafts[box] ?? "").trimStart();
         set({
-          drafts: { ...s.drafts, [box]: draft.trim() ? `${msg.text}\n\n${draft}` : msg.text },
+          drafts: { ...s.drafts, [box]: draft ? `${msg.text}\n\n${draft}` : msg.text },
           // It is in the box now, so an error does not have to bring it back.
           firstTask: s.firstTask?.id === msg.threadId ? null : s.firstTask,
         });
