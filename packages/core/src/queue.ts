@@ -20,19 +20,27 @@ export const notStarted = (t: Pick<Thread, "takenBack" | "agentSessionId">): boo
 /** What a thread that has not started its queued message waits for, besides a free slot. */
 export interface Wait {
   for: Thread;
-  /** Its work has to be merged, its turn has to end, or it has to let go of the user's folder. */
-  until: "merged" | "done" | "folder";
+  /**
+   * Its work has to be merged, its turn has to end, or it has to let go of the user's folder.
+   * "never": it was archived or discarded before that, so the user has to say what comes of this one.
+   */
+  until: "merged" | "done" | "folder" | "never";
 }
 
 /** Null when a free slot is all that keeps a queued thread from starting. */
 export function waitsFor(t: Thread, all: readonly Thread[]): Wait | null {
-  const before = t.queued?.after ? all.find((x) => x.id === t.queued?.after) : undefined;
+  // One with a copy, or whose setup did not go through, was started already: only the setup is left.
+  const before = t.queued?.after && !t.worktreePath && !t.setup ? all.find((x) => x.id === t.queued?.after) : undefined;
   if (before) {
     // A copy is made from what is merged, so work that is only in another copy would be missing from it.
     if (hasCopy(before) ? !before.merged : before.queued || notStarted(before) || hasTurnInProgress(before)) {
-      return { for: before, until: hasCopy(before) ? "merged" : "done" };
+      // Restored, it can still get there, and this one goes back to waiting for that.
+      return { for: before, until: before.status === "archived" ? "never" : hasCopy(before) ? "merged" : "done" };
     }
   }
   const editing = t.place === "folder" && all.find((x) => x.id !== t.id && x.place === "folder" && hasTurnInProgress(x));
   return editing ? { for: editing, until: "folder" } : null;
 }
+
+/** Its message waits for work that is not coming any more, so it starts only if the user says so. */
+export const cannotStart = (t: Thread, all: readonly Thread[]): boolean => t.queued !== null && waitsFor(t, all)?.until === "never";

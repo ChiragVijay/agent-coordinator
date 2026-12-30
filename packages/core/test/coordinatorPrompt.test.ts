@@ -174,6 +174,9 @@ describe("what agents are told", () => {
     const brief = [first, second].map((t) => ({ thread: t, changes: null }));
     const text = projectContext(brief, memory({}), { asksFirst: "setting", undone: ["Goals"], open: [], dismissed: [], unused: [] });
     expect(text).toContain('{"id":"docs","name":"Docs","status":"queued","waitsFor":"fix-login to be merged"}');
+    const gone = projectContext([{ thread: { ...first, status: "archived", discarded: true }, changes: null }, { thread: second, changes: null }], memory({}));
+    expect(gone).toContain('"status":"queued","cannotStart":"the user discarded fix-login, which it builds on. Only the user can start it anyway, or archive it"}');
+    expect(gone).not.toContain("waitsFor");
     const back = projectContext([{ thread: { ...second, queued: null, takenBack: true }, changes: null }], memory({}));
     expect(back).toContain('"status":"not started","takenBack":"the user took back');
     expect(text).toContain("nothing starts until they click");

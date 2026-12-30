@@ -89,7 +89,7 @@ describe("what a thread wants from the user", () => {
   const t = (over: Partial<Thread> = {}) => ({ id: "t", status: "idle", queued: null, merged: null, note: null, markedDone: false, setup: null, ...over }) as Thread;
   const stats = { t: { files: 1, added: 1, removed: 0 } };
   const failure: MergeFailure = { ok: false, message: "Conflict", output: null, conflicts: [] };
-  const now = { stats: {}, merging: [], mergeFailed: {}, elsewhere: [], settings: DEFAULT_SETTINGS };
+  const now = { threads: [] as Thread[], stats: {}, merging: [], mergeFailed: {}, elsewhere: [], settings: DEFAULT_SETTINGS };
 
   it("is the most pressing thing, until they have dealt with it", () => {
     expect(wantOf(now, t())).toBeNull();
@@ -110,6 +110,18 @@ describe("what a thread wants from the user", () => {
     expect(wantOf(now, paused(null))).toBe("Stopped");
     const off = { ...now, settings: { ...DEFAULT_SETTINGS, autoResume: false } };
     expect([wantOf(off, paused(soon)), wantOf(off, paused(soon, true))]).toEqual(["Stopped", null]);
+  });
+
+  it("is their word on a queued one, once what it builds on was archived or discarded", () => {
+    const docs = t({ queued: { text: "go", by: "coordinator", after: "fix" } });
+    const fix = (over: Partial<Thread>) => ({ ...now, threads: [docs, t({ id: "fix", place: "auto", ...over })] });
+    expect(wantOf(fix({}), docs)).toBeNull();
+    expect(wantOf(fix({ status: "archived" }), docs)).toBe("Can't start");
+    expect(wantOf(fix({ status: "archived", discarded: true }), docs)).toBe("Can't start");
+    expect(wantOf(fix({ status: "archived", merged: { commit: "c", into: "main", at: "", tip: "" } }), docs)).toBeNull();
+    expect(wantOf({ ...fix({ status: "archived" }), merging: ["t"] }, docs)).toBeNull();
+    expect(wantOf(fix({ status: "archived" }), { ...docs, status: "archived" })).toBeNull();
+    expect(badgeOf(new Map([["t", "Can't start"]]), [])).toEqual({ value: 1, tooltip: "1 task unable to start" });
   });
 
   it("is nothing while it is being merged, or another window runs it", () => {

@@ -1,4 +1,4 @@
-import { hasTurnInProgress, setupWaits, type Thread } from "@agent-coordinator/core";
+import { cannotStart, hasTurnInProgress, setupWaits, type Thread } from "@agent-coordinator/core";
 import { send } from "../host";
 import type { Screen } from "../screen";
 import { useStore } from "../store";
@@ -19,7 +19,8 @@ export function can(now: Now, t: Thread): Can {
   const free = !hasTurnInProgress(t) && !starting.includes(t.id) && !app.merging.includes(t.id) && !app.elsewhere.includes(t.id);
   const active = free && t.status !== "archived";
   return {
-    settle: active && (wants(now, t) !== null || goesOnAt(now, t) !== null),
+    // Work that has not begun is not done: it is started anyway, or archived.
+    settle: active && !cannotStart(t, app.threads) && (wants(now, t) !== null || goesOnAt(now, t) !== null),
     unsettle: active && t.markedDone,
     archive: active,
     restore: free && t.status === "archived" && restorable(t),
@@ -40,7 +41,7 @@ export function taskMenu(now: Now, t: Thread, { rename, review }: { rename: () =
   const items: (MenuItem | false)[] = [
     !!review && (want === "Ready to review" || want === "Merge failed") && { label: "Review and merge", icon: "branch", run: () => useStore.getState().go(review) },
     // One whose setup waits for an answer gets it on its own page, which says what running it means.
-    !!review && !!t.queued && !setupWaits(t) && t.status === "idle" && may.archive && { label: "Start now", icon: "send", run: () => send({ type: "startThread", id: t.id }) },
+    !!review && !!t.queued && !setupWaits(t) && t.status === "idle" && may.archive && { label: cannotStart(t, now.app.threads) ? "Start anyway" : "Start now", icon: "send", run: () => send({ type: "startThread", id: t.id }) },
     !!review && !!t.limited && !t.queued && !t.merged && may.archive && { label: "Resume now", icon: "send", run: () => send({ type: "resumeThread", id: t.id }) },
     !!review && hasTurnInProgress(t) && !now.app.elsewhere.includes(t.id) && { label: "Stop", icon: "stop", run: () => send({ type: "interruptTurn", id: t.id }) },
     may.settle && { label: "Mark as done", icon: "check", run: () => settle(t) },
