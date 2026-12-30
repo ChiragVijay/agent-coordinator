@@ -31,17 +31,6 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Pictures
-        if: runner.os == 'Linux'
-        run: |
-          pnpm --filter @agent-coordinator/webview dev --port 5173 --strictPort &
-          sleep 8
-          node scripts/shot.mjs
-      - uses: actions/upload-artifact@v7
-        if: runner.os == 'Linux'
-        with:
-          name: shots
-          path: shots
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
