@@ -43,6 +43,9 @@ jobs:
           npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/codex" @openai/codex@0.180.0
           pnpm --filter @agent-coordinator/adapter-codex test
       - run: pnpm package
+      # Apart from the tests, so that a failed download is tried again and a failed test is not.
+      - name: Download VS Code
+        run: pnpm --filter agent-coordinator download:vscode
       # Tests that run inside a real VS Code: thread creation, memory edits, settings.
       - name: Test in VS Code
         if: runner.os == 'Linux'
