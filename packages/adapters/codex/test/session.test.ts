@@ -342,3 +342,43 @@ describe("Codex session", () => {
     await session.dispose();
   });
 });
+
+describe("when the plan runs out", () => {
+  it("says until when, and what it heard about the plan", async () => {
+    const bin = fakeCodex();
+    let heard = 0;
+    const codex = new CodexAdapter({ override: () => bin, clientVersion: "test", usageChanged: () => heard++ });
+    const rec = recorder();
+    const session = await codex.start({ cwd: tempDir("ac-wt-"), resumeSessionId: null, instructions: null, listener: rec.listener });
+    try {
+      await session.send("limit 3600");
+      const { limit, status } = (await rec.next("turn-complete")).payload;
+      expect(status).toBe("failed");
+      expect(Math.abs(Date.parse(limit!.resetsAt!) - Date.now() - 3_600_000)).toBeLessThan(20_000);
+      expect(codex.usage).toMatchObject({ state: "plan", plan: "Plus", windows: [{ name: "5-hour limit", usedPercent: 100, resetsAt: limit!.resetsAt }, { name: "Weekly limit", usedPercent: 18 }] });
+      expect(heard).toBe(1);
+
+      rec.clear();
+      await session.send("limit");
+      expect((await rec.next("turn-complete")).payload.limit).toEqual({ resetsAt: null });
+      rec.clear();
+      await session.send("fail");
+      expect((await rec.next("turn-complete")).payload).not.toHaveProperty("limit");
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("reads how much of it is used, or that there is no plan", async () => {
+    vi.stubEnv("FAKE_CODEX_PLAN", "42");
+    const codex = adapter();
+    await codex.readUsage();
+    expect(codex.usage).toMatchObject({ state: "plan", windows: [{ name: "5-hour limit", usedPercent: 42 }, { name: "Weekly limit" }], credits: null });
+    vi.unstubAllEnvs();
+    await codex.readUsage();
+    expect(codex.usage).toEqual({ state: "none" });
+    const none = new CodexAdapter({ override: () => "/nowhere/codex", clientVersion: "test" });
+    await none.readUsage();
+    expect(none.usage).toMatchObject({ state: "failed", message: expect.stringContaining("/nowhere/codex") });
+  });
+});

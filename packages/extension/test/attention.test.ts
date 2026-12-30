@@ -122,4 +122,16 @@ describe("Telling the user a thread needs them", () => {
     await settled();
     assert.deepEqual(shown, ["[Open] (command:workbench.action.quit) is done."]);
   });
+
+  it("tells once that the plan ran out, however many tasks stop on it", async () => {
+    Object.assign(thread, { limited: { at: "", until: null } });
+    for (const id of ["a", "b", "c"]) {
+      attention.events(id, [done("failed")]);
+      attention.planRanOut(new Date(2099, 0, 2, 15, 10).toISOString());
+    }
+    await settled();
+    assert.equal(shown.length, 1);
+    assert.match(shown[0]!, /^Your Codex plan has run out\. Work goes on by itself after it resets, at .*Jan 2/);
+    assert.deepEqual(opened, [{ type: "navigate", view: "threads" }]);
+  });
 });

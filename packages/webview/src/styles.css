@@ -1338,6 +1338,35 @@ button.step-line:hover code {
   translate: 12px;
 }
 
+.set.usage {
+  justify-content: flex-start;
+  gap: 4px 8px;
+}
+
+.meter {
+  flex-basis: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  outline: 1px solid var(--contrast);
+  background: color-mix(in srgb, var(--fg) 20%, transparent);
+}
+
+.meter i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--muted);
+}
+
+.meter.warn i {
+  background: var(--warn);
+}
+
+.contents {
+  display: contents;
+}
+
 .stepper {
   display: flex;
   align-items: center;

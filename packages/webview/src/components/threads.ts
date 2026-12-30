@@ -1,8 +1,9 @@
 import { useShallow } from "zustand/react/shallow";
-import { type AppState, count, hasCopy, startsWithSetup, type Thread, waitsFor, type Want, wantOf, WANTS } from "@agent-coordinator/core";
+import { type AppState, count, hasCopy, hasReset, resumesAt, startsWithSetup, type Thread, waitsFor, type Want, wantOf, WANTS } from "@agent-coordinator/core";
 import { useStore } from "../store";
 import type { Mark } from "./Ring";
 import { unwrapped } from "./command";
+import { at } from "./usage";
 
 /** What says where threads stand: the host's state, and the agents that are starting, whose turn has not begun yet. */
 export interface Now {
@@ -35,11 +36,15 @@ export function needsYou(now: Now): { thread: Thread; want: Want }[] {
     .sort((a, b) => WANTS.indexOf(a.want) - WANTS.indexOf(b.want));
 }
 
+/** When a thread that the plan's limit stopped goes on by itself, or null when it does not. */
+export const goesOnAt = ({ app }: Now, t: Thread): string | null => resumesAt(t, app.settings.autoResume);
+
 export function markOf(now: Now, t: Thread): Mark {
   if (t.status === "archived") return "archived";
   const want = wants(now, t);
   if (want) return want === "Stopped" || want === "Merge failed" ? want : "needs-you";
   if (t.status !== "idle" || busy(now, t)) return "running";
+  if (goesOnAt(now, t)) return "paused";
   return t.queued ? "queued" : "done";
 }
 
@@ -49,12 +54,13 @@ export function cardState(now: Now, t: Thread): string {
   if (want) return want;
   if (t.merged) return "Merged";
   const mark = markOf(now, t);
-  return mark === "running" ? "Working" : mark === "queued" ? "Queued" : mark === "archived" ? "Archived" : "Done";
+  return mark === "running" ? "Working" : mark === "paused" ? "Paused" : mark === "queued" ? "Queued" : mark === "archived" ? "Archived" : "Done";
 }
 
 /** What a queued thread waits for, as a whole sentence. */
 export function waiting({ app }: Now, t: Thread): string {
   const wait = waitsFor(t, app.threads);
+  if (!wait && app.hold) return app.hold.until ? `Starts when your Codex plan resets, ${at(app.hold.until)}` : "Waits, as Codex's usage limit is reached";
   if (!wait) return "Starts when another task is done";
   const { name } = wait.for;
   return { merged: `Starts when you merge ${name}`, done: `Starts when ${name} is done`, folder: `Starts when ${name} is out of your folder` }[wait.until];
@@ -82,6 +88,9 @@ export function standing(now: Now, t: Thread, activity: string | null): string {
   if (activity && t.status !== "awaiting-approval") return unwrapped(activity);
   if (t.status === "running") return placeOf(t) ?? "Working";
   if (wants(now, t) === "Merge failed") return "Merge failed";
+  const goesOn = goesOnAt(now, t);
+  if (goesOn) return hasReset(goesOn) ? "Goes on when another task is done" : `Goes on ${at(goesOn)}`;
+  if (t.limited && t.status === "idle" && !t.merged) return t.limited.until ? "Your Codex plan ran out" : "Codex's usage limit is reached";
   if (t.note) return unwrapped(t.note);
   if (t.status === "awaiting-approval") return "Needs approval";
   if (t.queued) return waiting(now, t);

@@ -17,6 +17,7 @@ import {
   messageOf,
   nameFromTask,
   type RepoState,
+  resumesAt,
   type Settings,
   type Setup,
   type StorageMode,
@@ -60,6 +61,15 @@ import { watchForCodex } from "./readyWatch";
 import { configuration, readSettings, saveSettings } from "./settings";
 import { SetupOutput } from "./setupOutput";
 import { WorktreeCare } from "./worktreeCare";
+
+/** How often to look whether the plan has reset. A timer for the reset itself would be off after the computer slept. */
+const RESET_POLL_MS = 20_000;
+/** What is left of the plan is not asked for again sooner than this. */
+const USAGE_FRESH_MS = 30_000;
+
+const FOLDER_TAKEN = "A task in another VS Code window is working in your folder. This one starts when that is done.";
+/** The coordinator among the threads whose turns say that there is more of the plan. No thread's id looks like this. */
+const COORDINATOR = "(coordinator)";
 
 const EMPTY_MEMORY: MemoryView = { preamble: "", sections: [], proposals: [] };
 /** What a new thread shows until its agent is there, so it never looks idle in between. */
@@ -110,6 +120,8 @@ export class Controller implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private pushTimer: NodeJS.Timeout | undefined;
   private queueTimer: NodeJS.Timeout | undefined;
+  private resetTimer: NodeJS.Timeout | undefined;
+  private usageAskedAt = 0;
   private loading: Promise<void> | null = null;
   private git: Git | null = null;
 
@@ -165,6 +177,7 @@ export class Controller implements vscode.Disposable {
       cwd: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
       clientVersion: version,
       log: (line) => log.info(line),
+      usageChanged: () => this.schedulePush(),
     });
     this.coordinator = new Coordinator({
       agent: { id: this.codex.id, detect: () => this.codexNow(), start: (options) => this.codex.start({ ...options, model: () => readSettings().coordinatorModel }) },
@@ -176,6 +189,13 @@ export class Controller implements vscode.Disposable {
       settings: () => readSettings(),
       changesOf: (id) => this.worktrees.changesOf(id),
       answered: (failed, unasked) => this.attention.answered(failed, unasked),
+      held: () => this.runner?.hold() != null,
+      turn: (did) => this.runner?.noteTurn(COORDINATOR, did),
+      planRanOut: (until, here) => {
+        this.runner?.planRanOut(until);
+        if (here) this.attention.planRanOut(readSettings().autoResume ? until : null);
+        this.runQueue();
+      },
       failed: (err) => this.notifyError(err),
       log: (line) => log.info(line),
     });
@@ -196,6 +216,8 @@ export class Controller implements vscode.Disposable {
       vscode.window.onDidChangeWindowState((e) => {
         if (!e.focused) return;
         this.others.schedule(0);
+        // The plan may have reset while the computer slept.
+        this.runQueue();
         // Home may be in front of the user again, with an answer that came while they were away.
         this.schedulePush();
       }),
@@ -241,6 +263,8 @@ export class Controller implements vscode.Disposable {
       if (!keepRunner) await runner?.dispose(RELOAD_REASON);
       const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? "";
       await this.coordinator.open(this.ws, this.repo.ok ? this.repo.root : folder);
+      // The plan may have reset while the project was closed.
+      this.runQueue();
     }
   }
 
@@ -341,6 +365,8 @@ export class Controller implements vscode.Disposable {
         },
         setupStarts: (id) => this.setupOutput.start(id),
         defaultModel: () => readSettings().taskModel,
+        autoResume: () => readSettings().autoResume,
+        taken: (id) => this.merging.has(id),
       });
       // Background work: none of it holds up the first render.
       const all = threads.list().map((t) => t.id);
@@ -419,6 +445,11 @@ export class Controller implements vscode.Disposable {
     this.scanning ??= (async () => {
       try {
         const codex = await this.codex.detect();
+        // Another account has another plan.
+        if (this.agents[0] && this.agents[0].account !== codex.account) {
+          this.codex.usage = null;
+          this.usageAskedAt = 0;
+        }
         this.agents = [codex];
         this.agentsScannedAt = new Date().toISOString();
         this.log.info(`agents: codex ${codex.state}${codex.version ? ` ${codex.version}` : ""}${codex.path ? ` at ${codex.path}` : ""}`);
@@ -436,6 +467,10 @@ export class Controller implements vscode.Disposable {
     this.live.stored(threadId, events);
     this.post({ type: "appendEvents", threadId, events });
     this.attention.events(threadId, events);
+    if (events.some((e) => e.type === "turn-complete" && e.payload.limit)) {
+      const t = this.ws?.threads?.get(threadId);
+      if (t?.limited) this.attention.planRanOut(resumesAt(t, readSettings().autoResume));
+    }
     // Its changes are being worked on again, so what stood in the way of the merge may be gone.
     if (events.some((e) => e.type === "user-message")) this.mergeFailed.delete(threadId);
     // One that waits for the user leaves its slot to another.
@@ -458,10 +493,49 @@ export class Controller implements vscode.Disposable {
     await this.coordinator.report({ id, name, status });
   }
 
-  /** Starts what waits for a slot or for another thread, as far as it can go ahead now. */
+  /** Starts what waits for a slot, for another thread or for the plan to reset, as far as it can go ahead now. */
   private runQueue(): void {
     clearTimeout(this.queueTimer);
-    this.queueTimer = setTimeout(() => this.runner?.startQueued(readSettings().tasksAtOnce), 50);
+    this.queueTimer = setTimeout(() => {
+      const { autoResume, tasksAtOnce } = readSettings();
+      const held = !!this.runner?.hold();
+      this.runner?.startQueued(tasksAtOnce);
+      void this.coordinator.goOn().catch((err: unknown) => this.notifyError(err));
+      clearTimeout(this.resetTimer);
+      const paused = this.ws?.threads?.list().some((t) => resumesAt(t, autoResume)) || this.coordinator.waitsForPlan();
+      if (!held && !paused) return;
+      this.resetTimer = setTimeout(() => {
+        this.runQueue();
+        // The views say what the queue waits for, and that changes without an event.
+        this.schedulePush();
+      }, RESET_POLL_MS);
+    }, 50);
+  }
+
+  /** Reads what is left of the plan, unless that has just been done. */
+  private async loadUsage(): Promise<void> {
+    if (Date.now() - this.usageAskedAt < USAGE_FRESH_MS) return;
+    this.usageAskedAt = Date.now();
+    await this.codex.readUsage();
+  }
+
+  /** Goes on now with a thread that the plan's limit stopped. */
+  private async resumeNow(id: string): Promise<void> {
+    this.live.activityNow(id, STARTING);
+    let started = false;
+    try {
+      started = await this.agentRunner().resume(id);
+    } finally {
+      if (!started) this.live.activity(id, null);
+    }
+    if (!started) throw new Error(FOLDER_TAKEN);
+  }
+
+  private async setAutoResume(threads: ThreadService, id: string, on: boolean): Promise<void> {
+    const done = await threads.setAutoResume(id, on);
+    if (done) this.post({ type: "appendEvents", threadId: id, events: done.events });
+    this.runQueue();
+    return this.pushState();
   }
 
   /** The open workspace, once any load in progress has finished. */
@@ -590,6 +664,7 @@ export class Controller implements vscode.Disposable {
     const now = {
       stats: threads ? this.worktrees.changes(threads) : {},
       // Its agent may be starting: at work, though the thread itself is still idle.
+      settings: readSettings(),
       merging: [...this.merging, ...list.filter((t) => t.status === "idle" && this.runner?.isBusy(t.id)).map((t) => t.id)],
       mergeFailed: Object.fromEntries(this.mergeFailed),
       // The window that runs the turn is the one that can answer its agent.
@@ -670,6 +745,8 @@ export class Controller implements vscode.Disposable {
       agents: this.agents,
       agentsScannedAt: this.agentsScannedAt,
       settings: readSettings(),
+      usage: this.codex.usage,
+      hold: this.runner?.hold() ?? null,
     };
     if (!ws) {
       return {
@@ -752,6 +829,8 @@ export class Controller implements vscode.Disposable {
         return this.log.show(true);
       case "rescanAgents":
         return this.rescanAgents();
+      case "loadUsage":
+        return this.loadUsage();
       case "openFolder":
         return void (await vscode.commands.executeCommand("workbench.action.files.openFolder"));
       case "initRepository":
@@ -785,6 +864,10 @@ export class Controller implements vscode.Disposable {
         return this.agentRunner().send(msg.id, msg.text);
       case "startThread":
         return this.startNow(msg.id, msg.setup);
+      case "resumeThread":
+        return this.resumeNow(msg.id);
+      case "setAutoResume":
+        return this.setAutoResume(requireThreads(ws), msg.id, msg.on);
       case "showSetup":
         return this.setupOutput.show(msg.id, requireThreads(ws).get(msg.id).name);
       case "loadSetup":
@@ -822,6 +905,8 @@ export class Controller implements vscode.Disposable {
       case "loadChat":
       case "askCoordinator":
       case "stopCoordinator":
+      case "resumeCoordinator":
+      case "setCoordinatorResume":
       case "restartCoordinator":
       case "undoMemory":
       case "takeSuggestion":
@@ -1012,7 +1097,7 @@ export class Controller implements vscode.Disposable {
       this.live.activity(id, null);
       throw err;
     }
-    if (!started) throw new Error("A task in another VS Code window is working in your folder. This one starts when that is done.");
+    if (!started) throw new Error(FOLDER_TAKEN);
   }
 
   /** Hands a thread a message from the coordinator, which it gets once it can take it. */
@@ -1127,6 +1212,7 @@ export class Controller implements vscode.Disposable {
   dispose(): void {
     clearTimeout(this.pushTimer);
     clearTimeout(this.queueTimer);
+    clearTimeout(this.resetTimer);
     this.live.dispose();
     this.setupOutput.dispose();
     this.attention.dispose();

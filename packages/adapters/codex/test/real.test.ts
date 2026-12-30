@@ -11,15 +11,16 @@ import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ModelChoice, NO_CHOICE, type ThreadEvent } from "@agent-coordinator/core";
-import { AgentRunner, openWorkspace } from "@agent-coordinator/core/node";
+import { AgentRunner, GO_ON, openWorkspace } from "@agent-coordinator/core/node";
 import { CodexAdapter } from "../src/index";
 import { recorder, tempDir } from "./helpers";
 
 const CODEX = process.env.AC_CODEX;
-type Step = { text: string } | { command: string };
+type Step = { text: string } | { command: string } | { ranOut: number };
 
-/** The model and reasoning of every request, in order. */
+/** The model and reasoning of every request, in order, and what the last one held of the conversation. */
 const asked: [model: string, effort: string | undefined][] = [];
+let lastInput = "";
 
 /** Speaks just enough of the Responses API for Codex to run the scripted steps, one per request. */
 function startModel(steps: Step[]): Promise<Server> {
@@ -29,11 +30,16 @@ function startModel(steps: Step[]): Promise<Server> {
     req.on("data", (d) => (body += d));
     req.on("end", () => {
       if (!body) return;
-      const sent = JSON.parse(body) as { model: string; reasoning?: { effort?: string } };
+      const sent = JSON.parse(body) as { model: string; reasoning?: { effort?: string }; input: unknown };
+      lastInput = JSON.stringify(sent.input);
       asked.push([sent.model, sent.reasoning?.effort]);
     });
     if (req.method === "GET") return void res.end(JSON.stringify({ object: "list", data: [], models: [] }));
     const step = steps[n++] ?? { text: "done" };
+    if ("ranOut" in step) {
+      res.writeHead(429, { "content-type": "application/json", "x-codex-primary-used-percent": "100", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": String(step.ranOut) });
+      return void res.end(JSON.stringify({ error: { type: "usage_limit_reached", message: "The usage limit has been reached", plan_type: "plus", resets_at: step.ranOut } }));
+    }
     const item =
       "text" in step
         ? { type: "message", role: "assistant", id: `msg_${n}`, content: [{ type: "output_text", text: step.text, annotations: [] }] }
@@ -133,6 +139,31 @@ describe.skipIf(!CODEX)("the real Codex", { timeout: 60_000 }, () => {
     await gone.session.dispose();
     // Codex confirmed the sandbox and the reviewer each time.
     expect(log.filter((l) => l.includes("no sandbox"))).toEqual([]);
+  });
+
+  it("says that the plan has run out and until when, and goes on where it was", async () => {
+    const reset = Math.floor(Date.now() / 1000) + 5400;
+    steps.push({ ranOut: reset }, { text: "Here it is" });
+    const cwd = tempDir("ac-wt-");
+    const codex = adapter();
+    const first = recorder();
+    const session = await codex.start({ cwd, resumeSessionId: null, instructions: null, listener: first.listener });
+    await session.send("find the needle");
+    const { status, error, limit } = (await first.next("turn-complete")).payload;
+    expect({ status, limit }).toEqual({ status: "failed", limit: { resetsAt: new Date(reset * 1000).toISOString() } });
+    expect(error).toMatch(/usage limit.*try again at .*\d:\d\d [AP]M\./i);
+    expect(codex.usage).toMatchObject({ state: "plan", windows: [{ name: "5-hour limit", usedPercent: 100 }] });
+    await session.dispose();
+    // As after a restart of VS Code: what was asked is still in Codex's own record.
+    const second = await start(cwd, session.sessionId);
+    expect(second.session.resumed).toBe(true);
+    await second.session.send(GO_ON);
+    expect((await second.rec.next("agent-message")).payload.text).toBe("Here it is");
+    expect(lastInput).toContain("find the needle");
+    await second.session.dispose();
+    // Without a ChatGPT sign-in there is no plan to read.
+    await codex.readUsage();
+    expect(codex.usage).toEqual({ state: "none" });
   });
 
   it("asks about a forced delete and an edit to git's own data, and takes no for an answer", async () => {

@@ -148,7 +148,7 @@ function threadLine({ thread: t, changes }: ThreadBrief, all: readonly Thread[])
   return JSON.stringify({
     id: t.id,
     name: t.name,
-    status: setupWaits(t) && !archived && !t.merged ? "waits for the user to finish setting up its copy" : t.queued && t.status === "idle" ? "queued" : t.status,
+    status: t.limited && !archived && !t.merged ? "paused, as the user's Codex plan ran out; it goes on after the reset, or when the user says so" : setupWaits(t) && !archived && !t.merged ? "waits for the user to finish setting up its copy" : t.queued && t.status === "idle" ? "queued" : t.status,
     ...(t.discarded ? { discarded: true } : {}),
     ...(wait ? { waitsFor: `${wait.for.id} to be ${wait.until === "merged" ? "merged" : "done"}` } : {}),
     ...(t.place === "read-only" || t.place === "folder" ? { where: t.place } : {}),

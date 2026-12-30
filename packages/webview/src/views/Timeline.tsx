@@ -64,7 +64,7 @@ export function read(events: readonly ThreadEvent[]): Reading {
   events.forEach((e, at) => {
     if (e.type === "approval-decision") out.decisions.set(e.payload.requestId, e);
     if (startsTurn(e, over)) n++;
-    over = e.type === "turn-complete" || (over && e.type !== "user-message" && e.type !== "turn-started");
+    over = e.type === "turn-complete" || (over && e.type !== "user-message" && e.type !== "resumed" && e.type !== "turn-started");
     const turn = (last[n] ??= { message: -1, step: -1 });
     if (e.type === "agent-message") turn.message = at;
     if (e.type === "tool-call" || e.type === "file-change") turn.step = at;
@@ -110,6 +110,7 @@ export function read(events: readonly ThreadEvent[]): Reading {
       case "model-changed": // The menu under the message box shows it.
       case "queued":
       case "marked-done": // The list and the menu show it.
+      case "auto-resume": // So does the card at the foot of the page.
         return;
       case "turn-started":
         out.stoppedAt = -1;
@@ -126,6 +127,7 @@ export function read(events: readonly ThreadEvent[]): Reading {
         out.fresh.add(at);
         break;
       case "user-message":
+      case "resumed":
         out.stoppedAt = -1;
         merged = false;
         break;
@@ -159,7 +161,7 @@ export function read(events: readonly ThreadEvent[]): Reading {
 }
 
 /** The user asks something, or the agent goes on by itself after it was done. */
-const startsTurn = (e: ThreadEvent, over: boolean) => e.type === "user-message" || (over && e.type === "turn-started");
+const startsTurn = (e: ThreadEvent, over: boolean) => e.type === "user-message" || e.type === "resumed" || (over && e.type === "turn-started");
 
 /** The stored history. Rows are memoised and keyed by their place in the log, so new events only add rows. */
 export const Timeline = memo(function Timeline({
@@ -501,11 +503,11 @@ const EventRow = memo(function EventRow({ event: e, agent, fresh }: { event: Thr
     );
   }
   if (e.type === "turn-complete") {
-    const { status, error } = e.payload;
-    const label = status === "completed" ? "Done" : status === "interrupted" ? "Stopped" : "Failed";
+    const { status, error, limit } = e.payload;
+    const label = limit ? "Paused" : status === "completed" ? "Done" : status === "interrupted" ? "Stopped" : "Failed";
     return (
       <p className="event">
-        <span className={status === "failed" ? "failed" : undefined}>{error ? `${label}: ${error}` : label}</span> <Ago ts={e.ts} inWords />
+        <span className={status === "failed" && !limit ? "failed" : undefined}>{error ? `${label}: ${error}` : label}</span> <Ago ts={e.ts} inWords />
       </p>
     );
   }
@@ -538,6 +540,8 @@ function describe(e: ThreadEvent, agent: string, fresh: boolean): string | null 
     case "setup":
       // The foot of the page has what the user can still do something about.
       return e.payload.result === "skipped" ? "Started without setting up its copy." : null;
+    case "resumed":
+      return e.payload.by === "app" ? "The plan has reset, so it went on by itself." : "You had it go on.";
     case "session-started":
       return fresh ? `${agent} started over here and does not remember the messages above.` : null;
     case "merged":

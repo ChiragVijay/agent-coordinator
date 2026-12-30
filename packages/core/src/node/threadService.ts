@@ -228,6 +228,8 @@ export class ThreadService {
         model: input.model ?? null,
         usage: null,
         pendingApprovals: [],
+        limited: null,
+        resume: { auto: null, tries: 0 },
         note: null,
         markedDone: false,
         merged: null,
@@ -353,6 +355,16 @@ export class ThreadService {
       const t = this.get(id);
       if (hasTurnInProgress(t)) throw new ThreadError(`${t.name} is working. Stop it before marking it as done.`);
       return t.markedDone === done ? t : this.commit(id, [{ type: "marked-done", payload: { done } }]);
+    });
+  }
+
+  /** Whether the thread goes on by itself once the plan resets. Null when it is not paused any more. */
+  setAutoResume(id: string, on: boolean): Promise<{ thread: Thread; events: ThreadEvent[] } | null> {
+    return this.serial(id, async () => {
+      const missed = await this.catchUp(id);
+      if (!this.get(id).limited) return missed.length ? { thread: this.get(id), events: missed } : null;
+      const done = await this.commitAll(id, [{ type: "auto-resume", payload: { on } }]);
+      return { thread: done.thread, events: [...missed, ...done.events] };
     });
   }
 

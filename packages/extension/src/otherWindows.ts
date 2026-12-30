@@ -82,6 +82,7 @@ export class OtherWindows implements vscode.Disposable {
       if (!events.length) continue;
       touched.push(t.id);
       this.host.post({ type: "appendEvents", threadId: t.id, events });
+      this.host.runner()?.observe(t.id, events);
       // This window's agent process has an older copy of the thread; start afresh next time.
       await this.host.runner()?.forget(t.id);
     }

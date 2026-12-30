@@ -15,7 +15,7 @@ afterEach(() => {
 
 export function tempDir(prefix = "ac-codex-"): string {
   const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   return dir;
 }
 

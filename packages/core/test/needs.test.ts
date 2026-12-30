@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { badgeOf, type ChatEvent, isDealtWith, type MergeFailure, type Thread, unseenAnswers, type Want, wantOf } from "../src/index";
+import { badgeOf, type ChatEvent, DEFAULT_SETTINGS, isDealtWith, type MergeFailure, type Thread, unseenAnswers, type Want, wantOf } from "../src/index";
 
 const event = (type: ChatEvent["type"], payload: unknown = {}) => ({ v: 1, ts: "2026-01-01T00:00:00.000Z", type, payload }) as ChatEvent;
 const asked = event("user-message", { text: "What next?" });
@@ -72,7 +72,7 @@ describe("what a thread wants from the user", () => {
   const t = (over: Partial<Thread> = {}) => ({ id: "t", status: "idle", queued: null, merged: null, note: null, markedDone: false, setup: null, ...over }) as Thread;
   const stats = { t: { files: 1, added: 1, removed: 0 } };
   const failure: MergeFailure = { ok: false, message: "Conflict", output: null, conflicts: [] };
-  const now = { stats: {}, merging: [], mergeFailed: {}, elsewhere: [] };
+  const now = { stats: {}, merging: [], mergeFailed: {}, elsewhere: [], settings: DEFAULT_SETTINGS };
 
   it("is the most pressing thing, until they have dealt with it", () => {
     expect(wantOf(now, t())).toBeNull();
@@ -83,6 +83,16 @@ describe("what a thread wants from the user", () => {
     expect(wantOf({ ...now, stats }, t({ markedDone: true }))).toBeNull();
     expect(wantOf({ ...now, stats }, t({ status: "running" }))).toBeNull();
     expect(wantOf({ ...now, stats }, t({ status: "archived" }))).toBeNull();
+  });
+
+  it("is nothing while a paused one goes on by itself, and their word once it does not", () => {
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    const paused = (until: string | null, auto: boolean | null = null) => t({ note: "You've hit your usage limit.", limited: { at: "", until }, resume: { auto, tries: 0 } });
+    expect(wantOf({ ...now, stats }, paused(soon))).toBeNull();
+    expect(wantOf(now, paused(soon, false))).toBe("Stopped");
+    expect(wantOf(now, paused(null))).toBe("Stopped");
+    const off = { ...now, settings: { ...DEFAULT_SETTINGS, autoResume: false } };
+    expect([wantOf(off, paused(soon)), wantOf(off, paused(soon, true))]).toEqual(["Stopped", null]);
   });
 
   it("is nothing while it is being merged, or another window runs it", () => {

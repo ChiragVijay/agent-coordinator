@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { type AgentEvent, NO_SETUP, type Queued, type Setup } from "../src/index";
-import { type AgentAdapter, AgentRunner, openWorkspace, type SessionListener } from "../src/node/index";
+import { type AgentAdapter, AgentRunner, GO_ON, openWorkspace, type SessionListener } from "../src/node/index";
 import { git, tempDir, tempRepo } from "./helpers";
 
 const queued = (text: string): Queued => ({ text, by: "user", after: null });
@@ -14,6 +14,8 @@ async function windowOn(root: string, repo: string, limit = 5, setup: Setup = NO
   const activity: (string | null)[] = [];
   const sent: string[] = [];
   const setups: string[] = [];
+  const finished: [string, string][] = [];
+  const settings = { autoResume: true, limit };
   const adapter = {
     start: async (o: { listener: SessionListener }) => {
       agents.push(o.listener);
@@ -25,12 +27,14 @@ async function windowOn(root: string, repo: string, limit = 5, setup: Setup = NO
     delta: () => undefined,
     activity: (_id, text) => void activity.push(text),
     setupStarts: (id) => (setups.push(id), () => undefined),
-    freed: () => void (limit && runner.startQueued(limit)),
+    freed: () => void (settings.limit && runner.startQueued(settings.limit)),
+    finished: (id, status) => void finished.push([id, status]),
+    autoResume: () => settings.autoResume,
     failed: (_id, err) => {
       throw err;
     },
   });
-  return { threads, runner, agents, activity, sent, setups };
+  return { threads, runner, agents, activity, sent, setups, finished, settings };
 }
 
 const started = (turnId: string) => ({ type: "turn-started", payload: { turnId } }) as AgentEvent;
@@ -252,5 +256,189 @@ describe("closing the project while a copy is being made", () => {
     expect(await outcome).toEqual(waited ? null : expect.stringMatching(/closed before/));
     expect(agents).toHaveLength(0);
     expect(threads.get(t.id).queued?.text).toBe("go");
+  });
+});
+
+describe("when the plan runs out", () => {
+  afterEach(() => void vi.useRealTimers());
+  const HOUR = 60 * 60_000;
+  const inAnHour = () => new Date(Date.now() + HOUR).toISOString();
+  const ranOut = (turnId: string, resetsAt: string | null) =>
+    ({ type: "turn-complete", payload: { turnId, status: "failed", error: "You've hit your usage limit.", limit: { resetsAt } } }) as AgentEvent;
+  const said = { type: "agent-message", payload: { itemId: "1", text: "On it." } } as AgentEvent;
+  /** Only the clock moves: files and processes go on as they are. */
+  const later = (ms: number) => vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ms });
+  type Window = Awaited<ReturnType<typeof windowOn>>;
+  type Made = Awaited<ReturnType<Window["threads"]["create"]>>;
+
+  /** Two tasks at work and one that waits, from the coordinator, with room for two. */
+  async function atWork(w: Window) {
+    const make = (name: string) => w.threads.create({ name, agent: "codex", place: "read-only", queued: { text: name, by: "coordinator", after: null } });
+    const a = await make("A");
+    w.runner.startQueued(2);
+    await expect.poll(() => w.agents.length).toBe(1);
+    const b = await make("B");
+    w.runner.startQueued(2);
+    await expect.poll(() => w.agents.length).toBe(2);
+    w.agents.forEach((agent) => agent.event(started("1")));
+    await expect.poll(() => [a, b].map((t) => w.threads.get(t.id).status)).toEqual(["running", "running"]);
+    const c = await make("C");
+    return { a, b, c };
+  }
+  const paused = (w: Window, t: Made) => expect.poll(() => w.threads.get(t.id).limited !== null && !w.runner.isBusy(t.id)).toBe(true);
+
+  it("pauses what works, starts nothing that waits, and goes on with all of it after the reset", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 2);
+    const { a, b, c } = await atWork(w);
+    const reset = inAnHour();
+    w.agents[0]!.event(ranOut("1", reset));
+    await paused(w, a);
+    expect(w.runner.hold()).toEqual({ until: reset });
+    // The other one was still being answered, and hears of it with its next step.
+    w.agents[1]!.event(said);
+    await settled();
+    expect(w.runner.hold()).toEqual({ until: reset });
+    w.agents[1]!.event(ranOut("1", reset));
+    await paused(w, b);
+    w.runner.startQueued(2);
+    await settled();
+    expect(w.sent).toEqual(["A", "B"]);
+    expect(w.threads.get(c.id).queued).not.toBeNull();
+    // Nobody is told that they ended, as they did not.
+    expect(w.finished).toEqual([]);
+
+    later(HOUR + 60_000);
+    w.runner.startQueued(2);
+    await expect.poll(() => w.sent).toEqual(["A", "B", GO_ON, GO_ON]);
+    w.agents.forEach((agent) => (agent.event(started("2")), agent.event(said)));
+    await expect.poll(() => w.threads.get(a.id)).toMatchObject({ status: "running", limited: null, askedBy: "coordinator" });
+    w.agents[0]!.event(ended("2"));
+    // Its slot goes to the one that waited, and the coordinator hears of its work now.
+    await expect.poll(() => w.sent.at(-1)).toBe("C");
+    expect(w.finished).toEqual([[a.id, "completed"]]);
+    await w.runner.dispose();
+  });
+
+  it("goes on once, in one of the windows that are open", async () => {
+    const [repo, root] = [tempRepo(), tempDir("ac-store-")];
+    const one = await windowOn(root, repo, 0);
+    const a = await one.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    await one.runner.send(a.id, "go");
+    one.agents[0]!.event(started("1"));
+    one.agents[0]!.event(ranOut("1", inAnHour()));
+    await paused(one, a);
+    // The second one knows of the hold from the log.
+    const two = await windowOn(root, repo, 0);
+    expect(two.runner.hold()).not.toBeNull();
+
+    later(HOUR + 60_000);
+    one.runner.startQueued(5);
+    two.runner.startQueued(5);
+    await settled();
+    const [first, other] = one.sent.length > 1 ? [one, two] : [two, one];
+    expect([...one.sent, ...two.sent]).toEqual(["go", GO_ON]);
+    // It has ended before the other window looks again: that one must not go by its old copy.
+    first.agents.at(-1)!.event(started("2"));
+    first.agents.at(-1)!.event(ended("2"));
+    await expect.poll(() => first.threads.get(a.id).limited === null && !first.runner.isBusy(a.id)).toBe(true);
+    other.runner.startQueued(5);
+    await settled();
+    expect(one.sent.length + two.sent.length).toBe(2);
+    expect((await one.threads.events(a.id)).records.filter((e) => e.type === "resumed")).toHaveLength(1);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("leaves alone what the user has stopped, archived or marked as done, and what the setting says to", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const made: Made[] = [];
+    for (const name of ["Dropped", "Archived", "Done", "Kept"]) {
+      const t = await w.threads.create({ name, agent: "codex", place: "read-only" });
+      made.push(t);
+      await w.runner.send(t.id, name);
+      w.agents.at(-1)!.event(started("1"));
+      w.agents.at(-1)!.event(ranOut("1", inAnHour()));
+      await paused(w, t);
+    }
+    await w.threads.setAutoResume(made[0]!.id, false);
+    await w.threads.archive(made[1]!.id);
+    await w.threads.markDone(made[2]!.id, true);
+    later(HOUR + 60_000);
+    w.settings.autoResume = false;
+    w.runner.startQueued(5);
+    await settled();
+    expect(w.sent).toHaveLength(4);
+    w.settings.autoResume = true;
+    w.runner.startQueued(5);
+    await expect.poll(() => w.sent.length).toBe(5);
+    await settled();
+    expect(w.sent).toHaveLength(5);
+    expect(w.runner.isBusy(made[3]!.id)).toBe(true);
+    // The user can still have the first one go on.
+    expect(await w.runner.resume(made[0]!.id)).toBe(true);
+    expect(w.sent).toHaveLength(6);
+    await w.runner.dispose();
+  });
+
+  it("waits a little and tries again when it is refused right after the reset", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const a = await w.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    await w.runner.send(a.id, "go");
+    w.agents[0]!.event(started("1"));
+    w.agents[0]!.event(ranOut("1", inAnHour()));
+    await paused(w, a);
+    later(HOUR + 60_000);
+    for (const [n, minutes] of [2, 5, 15].entries()) {
+      w.runner.startQueued(5);
+      await expect.poll(() => w.sent.length).toBe(n + 2);
+      w.agents[0]!.event(started(`r${n}`));
+      w.agents[0]!.event(ranOut(`r${n}`, null));
+      await paused(w, a);
+      w.runner.startQueued(5);
+      await settled();
+      expect(w.sent).toHaveLength(n + 2);
+      later(minutes * 60_000 + 20_000);
+    }
+    w.runner.startQueued(5);
+    await expect.poll(() => w.sent.length).toBe(5);
+    w.agents[0]!.event(started("last"));
+    w.agents[0]!.event(ranOut("last", null));
+    await paused(w, a);
+    later(24 * HOUR);
+    w.runner.startQueued(5);
+    await settled();
+    expect(w.sent).toHaveLength(5);
+    await w.runner.dispose();
+  });
+
+  it("keeps the queue waiting without a time until a turn goes through again", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 2);
+    const { a, b, c } = await atWork(w);
+    w.agents[0]!.event(ranOut("1", null));
+    w.agents[1]!.event(ranOut("1", null));
+    await paused(w, a);
+    await paused(w, b);
+    later(24 * HOUR);
+    w.runner.startQueued(2);
+    await settled();
+    expect([w.runner.hold(), w.sent]).toEqual([{ until: null }, ["A", "B"]]);
+    // The user has bought more, and says so by going on with one of them.
+    await w.runner.resume(a.id);
+    w.agents[0]!.event(started("2"));
+    w.agents[0]!.event(said);
+    await expect.poll(() => w.runner.hold()).toBeNull();
+    w.runner.startQueued(2);
+    await expect.poll(() => w.threads.get(c.id).queued).toBeNull();
+    await w.runner.dispose();
+  });
+
+  it("does not try a second time by itself when the agent cannot be started any more", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const a = await w.threads.create({ name: "A", agent: "codex", place: "folder" });
+    await w.threads.record(a.id, [{ type: "turn-started", payload: { turnId: "1" } }, { type: "turn-complete", payload: { turnId: "1", status: "failed", error: "limit", limit: { resetsAt: inAnHour() } } }]);
+    const broken = new AgentRunner(w.threads, () => null, { changed: () => undefined, delta: () => undefined, activity: () => undefined, failed: () => undefined, autoResume: () => true });
+    later(HOUR + 60_000);
+    broken.startQueued(5);
+    await expect.poll(() => w.threads.get(a.id)).toMatchObject({ status: "idle", limited: null, note: "codex cannot run tasks yet." });
+    await broken.dispose();
   });
 });

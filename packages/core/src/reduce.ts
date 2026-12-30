@@ -1,4 +1,5 @@
 import { count } from "./ids";
+import { retryAt } from "./limits";
 import type { Thread, ThreadEvent, ThreadStatus } from "./schema";
 
 /**
@@ -44,14 +45,22 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
     case "marked-done":
       return { ...t, markedDone: event.payload.done };
     case "user-message":
-      return { ...t, note: null, queued: null, askedBy: event.payload.by, markedDone: false };
+      return { ...t, note: null, queued: null, askedBy: event.payload.by, markedDone: false, limited: null, resume: FRESH };
     case "agent-message":
-      return { ...t, said: start(event.payload.text) || t.said };
+      return { ...gotOn(t), said: start(event.payload.text) || t.said };
+    case "tool-call":
+    case "file-change":
+      return gotOn(t);
+    case "resumed":
+      // Still paused until its turn begins, so a window that closes right here loses nothing.
+      return { ...t, resume: event.payload.by === "app" ? { ...t.resume, tries: t.resume.tries + 1 } : FRESH, markedDone: false };
+    case "auto-resume":
+      return { ...t, resume: { ...t.resume, auto: event.payload.on } };
     case "session-started":
       // The agent runs again, so what stopped it before is no longer news.
       return { ...t, agentSessionId: event.payload.sessionId, note: null };
     case "turn-started":
-      return { ...t, status: live(t, "running"), note: null, pendingApprovals: [], markedDone: false };
+      return { ...t, status: live(t, "running"), note: null, pendingApprovals: [], markedDone: false, limited: null };
     case "approval-request":
       return {
         ...t,
@@ -74,6 +83,10 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
         status: live(t, "idle"),
         pendingApprovals: [],
         note: event.payload.status === "failed" ? (event.payload.error ?? "The turn failed") : null,
+        limited:
+          event.payload.status === "failed" && event.payload.limit
+            ? { at: event.ts, until: retryAt(event.payload.limit, event.ts, t.resume.tries) }
+            : null,
       };
     case "error":
       return { ...t, note: event.payload.message, markedDone: false };
@@ -84,6 +97,11 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
       return t;
   }
 }
+
+const FRESH: Thread["resume"] = { auto: null, tries: 0 };
+
+/** The agent got something done, so going on worked. */
+const gotOn = (t: Thread): Thread => (t.resume.tries ? { ...t, resume: { ...t.resume, tries: 0 } } : t);
 
 /** The start of a message, on one line. */
 function start(text: string): string {

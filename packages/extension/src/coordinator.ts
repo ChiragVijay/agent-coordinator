@@ -1,14 +1,14 @@
 import * as vscode from "vscode";
-import type { ChatEvent, ChatState, HostMessage, WebviewMessage } from "@agent-coordinator/core";
+import { type ChatEvent, type ChatState, startsTurn, type HostMessage, type WebviewMessage } from "@agent-coordinator/core";
 import { type ChatHooks, ChatService, type AgentAdapter, type Finished, type Workspace } from "@agent-coordinator/core/node";
 
 type ChatMessage = Extract<
   WebviewMessage,
-  { type: "loadChat" | "askCoordinator" | "stopCoordinator" | "restartCoordinator" | "undoMemory" | "takeSuggestion" | "dismissSuggestion" }
+  { type: "loadChat" | "askCoordinator" | "stopCoordinator" | "restartCoordinator" | "undoMemory" | "takeSuggestion" | "dismissSuggestion" | "resumeCoordinator" | "setCoordinatorResume" }
 >;
 
 /** What the coordinator needs from the rest of the extension. */
-export interface CoordinatorHost extends Pick<ChatHooks, "startThread" | "messageThread" | "settings" | "changesOf" | "failed" | "log"> {
+export interface CoordinatorHost extends Pick<ChatHooks, "startThread" | "messageThread" | "settings" | "changesOf" | "held" | "failed" | "log"> {
   agent: AgentAdapter;
   /** This window's id in leases. */
   window: string;
@@ -20,6 +20,10 @@ export interface CoordinatorHost extends Pick<ChatHooks, "startThread" | "messag
    * it speak, not the user. Not called when the user stopped it.
    */
   answered(failed: boolean, unasked: boolean): void;
+  /** A turn began or got something done, here or in another window. */
+  turn(did: "began" | "worked"): void;
+  /** The plan has run out, in this window (`here`) or another. */
+  planRanOut(until: string | null, here: boolean): void;
 }
 
 /** How often to look at the log while another window's coordinator answers, besides watching it. */
@@ -67,6 +71,7 @@ export class Coordinator implements vscode.Disposable {
         messageThread: host.messageThread,
         settings: host.settings,
         changesOf: host.changesOf,
+        held: () => host.held?.() ?? false,
         failed: host.failed,
         log: host.log,
         changed: (events) => {
@@ -78,12 +83,16 @@ export class Coordinator implements vscode.Disposable {
           const { running, elsewhere } = this.state();
           const here = running && !elsewhere;
           for (const e of events) {
+            if (startsTurn(e)) host.turn("began");
+            else if (e.type === "agent-message") host.turn("worked");
             if (e.type === "user-message") this.answering = here ? "user" : null;
             else if (e.type === "threads-finished") this.answering = here ? "news" : null;
+            else if (e.type === "resumed") this.answering = !here ? null : this.chat?.about() === "threads-finished" ? "news" : "user";
             // It went on by itself, so there is nothing to come back for yet.
             else if (e.type === "suggestion-done" && e.payload.by === "coordinator" && this.answering === "news") this.answering = null;
             else if (e.type === "turn-complete") {
-              if (this.answering && e.payload.status !== "interrupted") host.answered(e.payload.status === "failed", this.answering === "news");
+              if (e.payload.limit) host.planRanOut(this.chat?.limit()?.until ?? null, this.answering !== null);
+              else if (this.answering && e.payload.status !== "interrupted") host.answered(e.payload.status === "failed", this.answering === "news");
               this.answering = null;
             }
           }
@@ -134,6 +143,16 @@ export class Coordinator implements vscode.Disposable {
     this.unsent.clear();
   }
 
+  /** Goes on after the plan's limit, as far as it is time for that. */
+  async goOn(): Promise<void> {
+    await this.chat?.goOn("app");
+  }
+
+  /** The plan's limit stopped the last turn, or news of threads waits for more. */
+  waitsForPlan(): boolean {
+    return !!this.chat && (this.chat.limit()?.resumesAt != null || this.chat.hasNews());
+  }
+
   /** A thread that the coordinator had put to work is done. */
   async report(thread: Finished): Promise<void> {
     await this.chat?.report(thread);
@@ -148,6 +167,10 @@ export class Coordinator implements vscode.Disposable {
         return this.chat.ask(msg.text);
       case "stopCoordinator":
         return this.chat.stop();
+      case "resumeCoordinator":
+        return this.chat.goOn("user");
+      case "setCoordinatorResume":
+        return this.chat.setAutoResume(msg.on);
       case "restartCoordinator":
         return this.chat.restart();
       case "undoMemory":

@@ -57,6 +57,7 @@ export function ThreadList() {
     ["Needs you", needing],
     // Tasks the user starts do not wait, so there can be more than the limit.
     ["Working", working, !q && working.length <= tasksAtOnce ? ` · ${working.length} of ${tasksAtOnce}` : ""],
+    ["Paused", marked("paused")],
     // The oldest starts first.
     ["Queued", marked("queued").toReversed()],
     ["Done", marked("done")],

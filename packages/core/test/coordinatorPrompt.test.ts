@@ -29,6 +29,8 @@ const thread = (over: Partial<Thread> = {}): Thread => ({
   usage: null,
   note: null,
   pendingApprovals: [],
+  limited: null,
+  resume: { auto: null, tries: 0 },
   model: null,
   markedDone: false,
   merged: null,

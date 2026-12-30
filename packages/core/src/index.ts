@@ -9,6 +9,8 @@ export * from "./models";
 export * from "./chat";
 export * from "./reduce";
 export * from "./queue";
+export * from "./limits";
+export * from "./usage";
 export * from "./needs";
 export * from "./memory";
 export * from "./protocol";

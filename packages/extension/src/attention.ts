@@ -3,8 +3,9 @@ import { type HostMessage, setupWaits, type Thread, type ThreadEvent } from "@ag
 
 /** Long enough for a burst of questions, or a turn that goes straight on to the next, to settle. */
 const SETTLE_MS = 800;
-/** The coordinator's place among the threads' timers; no thread's id looks like this. */
+/** The places of the coordinator and the plan among the threads' timers; no thread's id looks like this. */
 const COORDINATOR = "(coordinator)";
+const PLAN = "(plan)";
 
 /**
  * Tells the user that a thread waits for them or is done, or that the coordinator answered, when
@@ -27,6 +28,8 @@ export class Attention implements vscode.Disposable {
   events(threadId: string, events: readonly ThreadEvent[]): void {
     if (this.find(threadId)?.status !== "awaiting-approval") this.told.delete(threadId);
     const status = events.find((e) => e.type === "turn-complete")?.payload.status;
+    // Every thread stops on the plan's limit at once: that is one piece of news (see `planRanOut`).
+    if (status === "failed" && this.find(threadId)?.limited) return clearTimeout(this.timers.get(threadId));
     // The user stopped it, and what it asked goes with it.
     if (status === "interrupted") clearTimeout(this.timers.get(threadId));
     else if (status || events.some((e) => e.type === "approval-request")) {
@@ -41,6 +44,14 @@ export class Attention implements vscode.Disposable {
   answered(failed: boolean, unasked: boolean): void {
     this.soon(COORDINATOR, () =>
       this.show(failed ? "The coordinator could not answer." : unasked ? "The coordinator has news for you." : "The coordinator has answered.", failed, { type: "navigate", view: "chat" }),
+    );
+  }
+
+  /** The plan ran out. `resumesAt` is when work goes on by itself, or null when that waits for the user. */
+  planRanOut(resumesAt: string | null): void {
+    const when = resumesAt && new Date(resumesAt).toLocaleString(undefined, { ...(new Date(resumesAt).toDateString() !== new Date().toDateString() && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" });
+    this.soon(PLAN, () =>
+      this.show(when ? `Your Codex plan has run out. Work goes on by itself after it resets, at ${when}.` : "Codex's usage limit is reached, so work has stopped.", true, { type: "navigate", view: "threads" }),
     );
   }
 
