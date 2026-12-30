@@ -31,6 +31,7 @@ describe("what a queued thread waits for", () => {
     expect(until(t({ id: "fix", status: "archived", place: "read-only" }))).toBeNull();
     // Started anyway: its copy may still have to be set up, which is another matter.
     expect(waitsFor({ ...docs, worktreePath: "/copy", setup: "failed" }, [t({ id: "fix", status: "archived" })])).toBeNull();
+    expect(waitsFor({ ...docs, worktreePath: null, setup: "failed" }, [t({ id: "fix", status: "archived" })])).toBeNull();
     // Nothing waits any more once it has started.
     expect(cannotStart(t({ id: "docs" }), [t({ id: "fix", status: "archived" })])).toBe(false);
   });

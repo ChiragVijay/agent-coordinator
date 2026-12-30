@@ -1021,6 +1021,10 @@ describe("what is left of a thread", () => {
     expect(document.querySelector('section[aria-label="Queued"]')).toBeNull();
     // It has not begun, so there is nothing to mark as done.
     expect(controls()).not.toContain("Mark as done: Docs for the store");
+    document.querySelector('[data-task="store-docs"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }));
+    await pass(20);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent)).toEqual(["Start anyway", "Rename", "Archive"]);
+    await press("Rename", "Escape");
     await click(/^Docs for the store/);
     expect(text()).toContain("You discarded Memory page UI, and this task builds on it. Start it anyway, or archive it.");
     expect(text()).not.toContain("Queued.");
