@@ -13,7 +13,7 @@ pnpm package      # writes agent-coordinator.vsix at the repo root
 
 `pnpm --filter @agent-coordinator/webview dev` serves the sidebar in a browser with sample data. The URL parameters for each screen and state are listed at the top of `packages/webview/src/devHost.ts`. The picture in both READMEs, `docs/sidebar.png`, shows these pages. The extension's icon, `packages/extension/media/icon.png`, is `assets/logo/icon.svg` drawn at 256 px.
 
-`pnpm --filter agent-coordinator test:vscode` runs the tests inside a real VS Code; set `AC_VSCODE` to the executable of an installed one to skip the download. Set `AC_CODEX` to a `codex` executable and `pnpm test` also checks the adapter against the real Codex, with a scripted model and no account.
+`pnpm --filter agent-coordinator test:vscode` runs the tests inside a real VS Code; set `AC_VSCODE` to the executable of an installed one to skip the download. In CI the download is a step of its own, which tries again when it fails. Set `AC_CODEX` to a `codex` executable and `pnpm test` also checks the adapter against the real Codex, with a scripted model and no account.
 
 To try it, open the repo in VS Code and run the extension with **Run Extension** (F5), or install the `.vsix` with **Extensions: Install from VSIX...**.
 

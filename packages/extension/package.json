@@ -284,6 +284,7 @@
     "build": "node esbuild.mjs --production",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc -p .",
+    "download:vscode": "node download-vscode.mjs",
     "test:vscode": "node esbuild.mjs && node esbuild.mjs --tests && vscode-test",
     "package": "node -e \"require('node:fs').copyFileSync('../../LICENSE', 'LICENSE')\" && vsce package --no-dependencies --out ../../agent-coordinator.vsix"
   },
