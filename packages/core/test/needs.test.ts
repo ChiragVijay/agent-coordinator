@@ -79,6 +79,13 @@ describe("the number on the icon", () => {
 });
 
 describe("what a thread wants from the user", () => {
+  it("asks for no review of a task whose first message was taken back", () => {
+    const t = { id: "t", status: "idle", merged: null, queued: null, note: null, takenBack: true, agentSessionId: null } as Thread;
+    const now = { elsewhere: [], merging: [], mergeFailed: {}, stats: { t: { files: 1, added: 1, removed: 0 } }, settings: DEFAULT_SETTINGS };
+    expect(wantOf(now, t)).toBeNull();
+    expect(wantOf(now, { ...t, agentSessionId: "s" })).toBe("Ready to review");
+  });
+
   const t = (over: Partial<Thread> = {}) => ({ id: "t", status: "idle", queued: null, merged: null, note: null, markedDone: false, setup: null, ...over }) as Thread;
   const stats = { t: { files: 1, added: 1, removed: 0 } };
   const failure: MergeFailure = { ok: false, message: "Conflict", output: null, conflicts: [] };

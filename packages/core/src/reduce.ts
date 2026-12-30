@@ -42,10 +42,13 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
       const { result, note } = event.payload;
       return { ...t, setup: result === "done" || result === "skipped" ? null : result, note, markedDone: false };
     }
-    case "queued":
-      return event.payload.text
-        ? { ...t, queued: event.payload, takenBack: undefined, markedDone: false }
+    case "queued": {
+      const { text, after } = event.payload;
+      // 0.2.0 hands on what a message that was taken back waits for, which is its own task.
+      return text
+        ? { ...t, queued: { ...event.payload, after: after === t.id ? null : after }, takenBack: undefined, markedDone: false }
         : { ...t, queued: null, takenBack: true, markedDone: false };
+    }
     case "marked-done":
       return { ...t, markedDone: event.payload.done, ...(event.payload.done && OVER) };
     case "user-message":

@@ -352,9 +352,11 @@ export class ThreadService {
       const { text, by } = t.queued;
       const events: NewEvent[] = [{ type: "queued", payload: TAKEN_BACK(id, by) }];
       // The user was asked how to go on with this message. The next one sets up the copy afresh.
-      if (setupWaits(t)) events.push({ type: "setup", payload: { result: "due", note: null } });
+      if (setupWaits(t)) events.unshift({ type: "setup", payload: { result: "due", note: null } });
       const done = await this.commitAll(id, events);
-      return { text, events: [...missed, ...done.events] };
+      // Another window can have added to it just now.
+      const last = done.events.findLast((e) => e.type === "queued" && e.payload.text);
+      return { text: last?.type === "queued" ? last.payload.text : text, events: [...missed, ...done.events] };
     });
   }
 

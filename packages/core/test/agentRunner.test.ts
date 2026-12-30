@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { type AgentEvent, NO_SETUP, type Queued, type Setup, TAKEN_BACK, type Thread, waitsFor } from "../src/index";
+import { type AgentEvent, applyEvent, NO_SETUP, type Queued, type Setup, TAKEN_BACK, type Thread, waitsFor } from "../src/index";
 import { type AgentAdapter, AgentRunner, GO_ON, openWorkspace, type SessionListener } from "../src/node/index";
 import { git, tempDir, tempRepo } from "./helpers";
 
@@ -180,6 +180,10 @@ describe("taking back a message that waits", () => {
 
   it("is written so that 0.2.0 does not send it either", () => {
     // That version keeps the event as it is, and starts nothing that waits for a task which itself waits.
+    // One that it adds to waits for nothing here.
+    const ev = (payload: Queued) => ({ v: 1, ts: "", threadId: "a", type: "queued", payload }) as const;
+    const next = [TAKEN_BACK("a", "user"), { text: "next", by: "coordinator" as const, after: "a" }].map(ev).reduce<Thread | null>(applyEvent, { id: "a" } as Thread);
+    expect(next?.queued).toEqual({ text: "next", by: "coordinator", after: null });
     const read = { id: "a", place: "read-only", status: "idle", merged: null, queued: TAKEN_BACK("a", "user") } as unknown as Thread;
     for (const place of ["read-only", "auto"] as const) expect(waitsFor({ ...read, place }, [{ ...read, place }])).not.toBeNull();
   });

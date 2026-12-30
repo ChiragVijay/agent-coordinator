@@ -166,6 +166,8 @@ export class AgentRunner {
       const missed = await this.threads.sync(threadId);
       if (missed.length) await this.close(threadId);
       this.observe(threadId, missed);
+      // The project closed meanwhile, and nobody is left to give the text to. The message goes on waiting.
+      if (this.disposed) return { text: null, events: missed };
       const { text, events } = await this.threads.takeBack(threadId, false);
       return { text, events: [...missed, ...events] };
     } finally {
@@ -320,6 +322,11 @@ export class AgentRunner {
     if (t.status !== "idle") throw new ThreadError("The agent is still working on the last message.");
     /** How the turn begins in the log. Going on is not something that anyone said. */
     const opening = (): NewEvent => (resume ? { type: "resumed", payload: { by: resume } } : { type: "user-message", payload: { text, by } });
+    // Making the copy takes a moment, and so does the agent, and the thread is not running yet: say what is going on.
+    const starts = () => {
+      if (!this.live.get(threadId)?.session) this.hooks.activity(threadId, `Starting ${agentLabel(t.agent)}`);
+    };
+    starts();
     let ready: Awaited<ReturnType<ThreadService["prepare"]>>;
     try {
       ready = await this.threads.prepare(threadId);
@@ -347,8 +354,7 @@ export class AgentRunner {
     await this.store(threadId, [opening()]);
 
     let session: AgentSession;
-    // Starting takes a moment, and the thread is not running yet: say what is going on.
-    if (!this.live.get(threadId)?.session) this.hooks.activity(threadId, `Starting ${agentLabel(t.agent)}`);
+    starts();
     try {
       session = await this.session(this.threads.get(threadId), ready.cwd);
     } catch (err) {

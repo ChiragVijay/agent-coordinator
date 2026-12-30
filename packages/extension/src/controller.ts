@@ -642,8 +642,8 @@ export class Controller implements vscode.Disposable {
 
   post(message: HostMessage): void {
     if (this.viewReady) void this.view?.webview.postMessage(message);
-    // A page that opens later asks for the rest itself, but nothing else would tell it of an error.
-    else if (message.type === "error") this.waiting.push(message);
+    // A page that opens later asks for the rest itself, but nothing else would tell it of an error, or have the text that was taken back.
+    else if (message.type === "error" || message.type === "takenBack") this.waiting.push(message);
     for (const l of this.postListeners) l(message);
   }
 
@@ -1109,7 +1109,7 @@ export class Controller implements vscode.Disposable {
     if (events.length) this.post({ type: "appendEvents", threadId: id, events });
     if (text !== null) this.post({ type: "takenBack", threadId: id, text });
     await this.pushState();
-    if (text === null) throw new Error("This message is not waiting any more, so it cannot be taken back.");
+    if (text === null) throw new Error("It is too late to take this message back.");
   }
 
   /** Hands a thread a message from the coordinator, which it gets once it can take it. */

@@ -279,8 +279,9 @@ export const useStore = create<UiStore>((set, get) => ({
         return;
       case "error": {
         // Whatever was being sent is still in its box. A new thread's task has lost its box, so
-        // it moves to the thread's own.
-        const lost = s.firstTask && !s.events[s.firstTask.id]?.events.some((e) => e.type === "user-message") ? s.firstTask : null;
+        // it moves to the thread's own. One that still waits is not lost.
+        const waits = s.app?.threads.some((t) => t.id === s.firstTask?.id && t.queued);
+        const lost = s.firstTask && !waits && !s.events[s.firstTask.id]?.events.some((e) => e.type === "user-message") ? s.firstTask : null;
         set({
           error: msg.message,
           notice: null,
@@ -344,7 +345,9 @@ function delivered(s: UiStore, box: string, text: string): Partial<UiStore> {
   // The page may have been opened again since it was sent, and know only what is in the box.
   const sent = s.sending[box] ?? (draft.trimEnd() === text ? text : undefined);
   if (sent === undefined) return {};
-  const rest = draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft;
+  // What was taken back meanwhile stands before it.
+  const after = `\n\n${sent}`;
+  const rest = draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft.endsWith(after) ? draft.slice(0, -after.length) : draft;
   return { sending: without(s.sending, box), drafts: rest ? { ...s.drafts, [box]: rest } : without(s.drafts, box) };
 }
 

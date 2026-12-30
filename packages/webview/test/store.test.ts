@@ -260,9 +260,19 @@ it("puts a message that was taken back into the box, before what is there alread
   expect(store().app?.threads[0]).toMatchObject({ queued: null, takenBack: true });
   hear({ type: "takenBack", threadId: "t1", text: "Write docs" });
   expect(store().drafts[box]).toBe("Write docs\n\nand tests");
+  hear({ type: "appendEvents", threadId: "t1", events: [ev(2, "user-message", { text: "and tests", by: "user" })] });
+  expect(store().drafts[box]).toBe("Write docs");
 });
 
 it("does not bring the first message of a task back twice", () => {
+  hear(app([{ ...thread("t2"), queued: { text: "Write docs", by: "user", after: null } }]));
+  useStore.setState({ firstTask: { id: "t2", text: "Write docs" } });
+  // It still waits, so nothing is lost.
+  hear({ type: "error", message: "No." });
+  expect(store().drafts[threadBox("t2")]).toBeUndefined();
+  hear({ type: "takenBack", threadId: "t2", text: "Write docs" });
+  expect(store().drafts[threadBox("t2")]).toBe("Write docs");
+
   useStore.setState({ firstTask: { id: "t1", text: "Write docs" } });
   hear({ type: "takenBack", threadId: "t1", text: "Write docs" }, { type: "error", message: "No." });
   expect(store().drafts[threadBox("t1")]).toBe("Write docs");
