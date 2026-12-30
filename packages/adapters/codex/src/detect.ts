@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { type AgentStatus, messageOf, type ModelCatalog } from "@agent-coordinator/core";
 import {
@@ -18,6 +19,15 @@ import { CLIENT_NAME } from "./session";
 export const INSTALL_COMMAND = "npm install -g @openai/codex";
 export const LOGIN_COMMAND = "codex login";
 
+/**
+ * The oldest Codex this works with. 0.126 to 0.150 refuse `excludeTurns` when a conversation is
+ * resumed, so an agent would forget it without a word. Those before that count usage twice after a
+ * resume, and the oldest cannot be told who answers questions.
+ */
+export const MIN_VERSION = "0.151.0";
+/** From here on Codex has an `update` command, which knows how it was installed. */
+const HAS_UPDATE = "0.128.0";
+
 export interface DetectOptions {
   /** A path set in the settings; used instead of searching PATH. */
   override: string | null;
@@ -36,6 +46,31 @@ export async function resolveCodex(override: string | null, host: Platform = hos
 /** Why there is no Codex to run. */
 export const notFound = (override: string | null): string =>
   override ? `Nothing runnable at ${override}. Fix the path in the agentCoordinator.codex.path setting.` : "Codex isn't installed, or isn't on your PATH.";
+
+/** Whether `version` came before `other`. A pre-release counts as its release, so nobody on one is held up. */
+function older(version: string, other: string): boolean {
+  const [a, b] = [version, other].map((v) => v.split(/[.+-]/, 3).map(Number)) as [number[], number[]];
+  const at = a.findIndex((n, i) => n !== b[i]);
+  return at >= 0 && a[at]! < b[at]!;
+}
+
+/** False also when Codex does not say its version: one built from source reports 0.0.0. */
+const tooOld = (version: string | null): version is string => !!version && /^\d+\.\d+\.\d+/.test(version) && !version.startsWith("0.0.0") && older(version, MIN_VERSION);
+
+/**
+ * The command that updates the Codex at `file` (with links followed), by what installed it. The
+ * package managers are told apart here because older versions of `codex update` do not know them
+ * all, and would install a second Codex beside the first. Null when nothing says how.
+ */
+export function updateCommand(file: string, version: string): string | null {
+  const at = file.replaceAll("\\", "/").toLowerCase();
+  if (/\/\.?pnpm\//.test(at)) return "pnpm add -g @openai/codex@latest";
+  if (at.includes("/.bun/")) return "bun install -g @openai/codex@latest";
+  if (at.includes("/caskroom/")) return "brew upgrade --cask codex";
+  // On Windows npm puts a .cmd file on PATH, and nothing there links to the package.
+  if (at.includes("/node_modules/") || at.endsWith(".cmd")) return `${INSTALL_COMMAND}@latest`;
+  return older(version, HAS_UPDATE) ? null : "codex update";
+}
 
 /** Looks for Codex, reads its version and asks whether it is signed in. */
 export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
@@ -67,6 +102,13 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
     status.version = v.output.match(/\d+\.\d+\.\d+[\w.+-]*/)?.[0] ?? (firstLine(v.output) || null);
   } catch (err) {
     return { ...status, state: "error", message: `Codex didn't start: ${messageOf(err)}` };
+  }
+  if (tooOld(status.version)) {
+    const message = `Codex ${status.version} is too old. Agent Coordinator needs ${MIN_VERSION} or newer.`;
+    // A command would update the Codex on PATH, which can be another one than the setting names.
+    if (opts.override) return { ...status, state: "outdated", message: `${message} Update the one at ${file}, or fix the path in the agentCoordinator.codex.path setting.` };
+    const fix = updateCommand(await realpath(file).catch(() => file), status.version);
+    return { ...status, state: "outdated", fix, message: fix ? message : `${message} Update it the way you installed it.` };
   }
   try {
     const login = await run(commandSpec(file, ["login", "status"], host), 15_000);

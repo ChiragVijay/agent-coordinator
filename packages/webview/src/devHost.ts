@@ -15,7 +15,7 @@
  *   approval=edit|network|tool      what worktree-manager waits for, instead of a command
  *   review=1                        with thread=: its changes instead of its conversation
  *   chat=empty|busy|elsewhere|failed|stopped|refused|long|many|news   (news: a task finished; many: five suggestions; refused: every ask ends in an error)
- *   codex=missing|signed-out|broken|scanning     "Check again" fixes it
+ *   codex=missing|outdated|signed-out|broken|scanning     "Check again" fixes it
  *   repo=none|closed|empty          a folder without git, no folder, or no commit yet; the page's button fixes it
  *   threads=none|many|elsewhere|long
  *   start=ask                       the coordinator asks before it starts tasks
@@ -577,6 +577,9 @@ function agents(is: Is): AppState["agents"] {
   if (is("codex", "scanning")) return [];
   if (is("codex", "missing")) {
     return [{ ...CODEX, state: "not-found", path: null, version: null, account: null, models: null, fix: "npm install -g @openai/codex", message: "Codex isn't installed, or isn't on your PATH." }];
+  }
+  if (is("codex", "outdated")) {
+    return [{ ...CODEX, state: "outdated", version: "0.150.0", account: null, models: null, fix: "npm install -g @openai/codex@latest", message: "Codex 0.150.0 is too old. Agent Coordinator needs 0.151.0 or newer." }];
   }
   if (is("codex", "signed-out")) return [{ ...CODEX, state: "signed-out", account: null, fix: "codex login", message: "Codex isn't signed in." }];
   if (is("codex", "broken")) return [{ ...CODEX, state: "error", account: null, models: null, message: "Codex didn't start: node: bad option: --experimental-strip" }];

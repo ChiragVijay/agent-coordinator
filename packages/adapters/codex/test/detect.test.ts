@@ -1,7 +1,10 @@
+import { mkdirSync, symlinkSync } from "node:fs";
+import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { detectCodex, INSTALL_COMMAND, LOGIN_COMMAND } from "../src/detect";
+import { hostPlatform } from "../src/command";
+import { detectCodex, INSTALL_COMMAND, LOGIN_COMMAND, MIN_VERSION, updateCommand } from "../src/detect";
 import { CodexAdapter } from "../src/index";
-import { fakeCodex } from "./helpers";
+import { fakeCodex, tempDir } from "./helpers";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -64,5 +67,52 @@ describe("detectCodex", () => {
     // A task that cannot start says the same.
     const adapter = new CodexAdapter({ override: () => "/no/such/codex", clientVersion: "0" });
     await expect(adapter.start({} as Parameters<typeof adapter.start>[0])).rejects.toThrow(status.message!);
+  });
+
+  it.each(["0.150.0", "0.150.9-alpha.2", "0.99.0"])("says that %s is too old, and how to update it", async (version) => {
+    vi.stubEnv("FAKE_CODEX_VERSION", version);
+    // As npm installs it: a link to its package on macOS and Linux, a .cmd file on Windows.
+    const dir = tempDir();
+    mkdirSync(path.join(dir, "node_modules"));
+    let bin = fakeCodex(process.platform === "win32" ? dir : path.join(dir, "node_modules"));
+    if (process.platform !== "win32") symlinkSync(bin, (bin = path.join(dir, "codex")));
+    const status = await detectCodex({ override: null, host: { ...hostPlatform, env: { ...process.env, PATH: dir, Path: dir } } });
+    expect(status).toMatchObject({ state: "outdated", path: bin, version, fix: `${INSTALL_COMMAND}@latest`, models: null });
+    expect(status.message).toBe(`Codex ${version} is too old. Agent Coordinator needs ${MIN_VERSION} or newer.`);
+    // The setting names one that a command for the Codex on PATH may not reach.
+    const set = await detectCodex({ override: bin });
+    expect(set).toMatchObject({ state: "outdated", fix: null });
+    expect(set.message).toContain(`Update the one at ${bin}, or fix the path in the agentCoordinator.codex.path setting.`);
+  });
+
+  it.each([MIN_VERSION, `${MIN_VERSION}-alpha.3`, "0.180.0", "0.1000.0", "1.0.0", "0.0.0", "0.0.0-dev", "unknown"])("works with %s", async (version) => {
+    vi.stubEnv("FAKE_CODEX_VERSION", version);
+    expect(await detectCodex({ override: fakeCodex() })).toMatchObject({ state: "ready", message: null });
+  });
+});
+
+describe("updateCommand", () => {
+  const npm = "npm install -g @openai/codex@latest";
+  const pnpm = "pnpm add -g @openai/codex@latest";
+  const bun = "bun install -g @openai/codex@latest";
+  it.each([
+    ["C:\\Users\\me\\AppData\\Roaming\\npm\\codex.cmd", npm],
+    ["C:\\Program Files\\nodejs\\codex.CMD", npm],
+    ["/usr/local/lib/node_modules/@openai/codex/bin/codex.js", npm],
+    ["/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js", npm],
+    ["C:\\Users\\me\\AppData\\Local\\pnpm\\codex.CMD", pnpm],
+    ["/home/me/.local/share/pnpm/codex", pnpm],
+    ["C:\\Users\\me\\.bun\\bin\\codex.exe", bun],
+    ["/home/me/.bun/install/global/node_modules/@openai/codex/bin/codex.js", bun],
+    ["/opt/homebrew/Caskroom/codex/0.150.0/codex-aarch64-apple-darwin", "brew upgrade --cask codex"],
+    ["C:\\Users\\me\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe", "codex update"],
+    ["/home/me/.codex/packages/standalone/releases/0.150.0/bin/codex", "codex update"],
+  ])("%s", (file, command) => {
+    expect(updateCommand(file, "0.150.0")).toBe(command);
+  });
+
+  it("names none for one that has no update command and does not show what installed it", () => {
+    expect(updateCommand("/usr/local/bin/codex", "0.127.0")).toBeNull();
+    expect(updateCommand("/usr/local/bin/codex", "0.128.0")).toBe("codex update");
   });
 });
