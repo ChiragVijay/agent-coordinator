@@ -98,6 +98,6 @@ export function standing(now: Now, t: Thread, activity: string | null): string {
   if (t.queued) return waiting(now, t);
   if (t.merged) return `Merged into ${t.merged.into}`;
   const stats = app.stats[t.id];
-  if (stats) return `${count(stats.files, "file")} ${t.markedDone ? "not merged" : "to review"}`;
+  if (stats && !notStarted(t)) return `${count(stats.files, "file")} ${t.markedDone ? "not merged" : "to review"}`;
   return (t.said && plain(t.said)) || (hasCopy(t) ? "No changes yet" : placeOf(t)!);
 }

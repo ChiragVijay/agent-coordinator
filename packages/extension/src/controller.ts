@@ -1109,7 +1109,7 @@ export class Controller implements vscode.Disposable {
     if (events.length) this.post({ type: "appendEvents", threadId: id, events });
     if (text !== null) this.post({ type: "takenBack", threadId: id, text });
     await this.pushState();
-    if (text === null) throw new Error("It is too late to take this message back.");
+    if (text === null) throw new Error("This message was not taken back. If it still waits, try again.");
   }
 
   /** Hands a thread a message from the coordinator, which it gets once it can take it. */

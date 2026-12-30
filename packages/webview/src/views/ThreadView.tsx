@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Queued, setupWaits, type Thread, type Want } from "@agent-coordinator/core";
+import { agentLabel, type AgentStatus, count, hasTurnInProgress, notStarted, type Queued, setupWaits, type Thread, type Want } from "@agent-coordinator/core";
 import { Composer, focusComposer } from "../components/Composer";
 import { ContextRing } from "../components/ContextRing";
 import { ModelPicker } from "../components/ModelPicker";
@@ -50,8 +50,8 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
   const setup = !!thread && settingUp(now, thread);
   const inTurn = !!thread && hasTurnInProgress(thread);
   const starting = now.starting.includes(id);
-  // What waits is not in the log until it is sent, which happens while its agent starts.
-  const queued = starting && !setup ? null : thread?.queued;
+  // What waits is not in the log until it is sent, and then it does not wait any more.
+  const queued = thread?.queued;
   const waitsHere = thread && queued && (
     <Waiting
       thread={thread}
@@ -112,7 +112,7 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
             setup={setup}
             want={wants(now, thread)}
             goesOn={goesOnAt(now, thread)}
-            waits={queued && !setup && !setupWaits(thread) && thread.status === "idle" ? waiting(now, thread) : null}
+            waits={queued && !starting && !setupWaits(thread) && thread.status === "idle" ? waiting(now, thread) : null}
           />
         )
       )}
@@ -189,7 +189,7 @@ function Footer({
 
   return (
     <footer className="foot">
-      {(failed || (stats && !t.discarded)) && (
+      {(failed || (stats && !t.discarded && !notStarted(t))) && (
         <div className="row">
           {failed ? (
             <span className="grow card-head problem">

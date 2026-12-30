@@ -264,6 +264,15 @@ it("puts a message that was taken back into the box, before what is there alread
   expect(store().drafts[box]).toBe("Write docs");
 });
 
+it("takes only what was sent out of a box that has text taken back in front of it", () => {
+  hear(app([thread("t1")]));
+  const box = threadBox("t1");
+  store().submit(box, "Fix", { type: "sendMessage", id: "t1", text: "Fix" });
+  store().setDraft(box, "Fix the bug\n\nFix\n");
+  hear({ type: "appendEvents", threadId: "t1", events: [ev(1, "user-message", { text: "Fix", by: "user" })] });
+  expect(store().drafts[box]).toBe("Fix the bug");
+});
+
 it("does not bring the first message of a task back twice", () => {
   hear(app([{ ...thread("t2"), queued: { text: "Write docs", by: "user", after: null } }]));
   useStore.setState({ firstTask: { id: "t2", text: "Write docs" } });

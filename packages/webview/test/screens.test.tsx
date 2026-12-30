@@ -440,6 +440,24 @@ describe("the whole way through", () => {
     check();
   });
 
+  it("has nothing to review in a task that was not started, whatever its setup left behind", async () => {
+    await open("?thread=routing-evals&setup=failed");
+    await click("Take back");
+    useStore.setState((s) => ({ app: { ...s.app!, stats: { ...s.app!.stats, "routing-evals": { files: 1, added: 1, removed: 0 } } } }));
+    await pass(20);
+    expect(text()).not.toMatch(/Review and merge|1 file/);
+    check();
+  });
+
+  it("keeps a message in sight while its agent starts, without a way to take it back", async () => {
+    await open("?thread=store-docs");
+    useStore.setState((s) => ({ live: { ...s.live, "store-docs": { text: {}, activity: "Starting Codex" } } }));
+    await pass(20);
+    expect(text()).toContain("Write docs for the store");
+    expect(text()).not.toMatch(/Take back|Queued\.|Start now/);
+    check();
+  });
+
   it("offers it only where the message can still be taken back", async () => {
     await open("?thread=routing-evals&setup=running");
     expect(text()).toContain("Write the first ten routing evals.");

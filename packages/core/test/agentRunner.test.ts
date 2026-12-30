@@ -151,6 +151,40 @@ describe("taking back a message that waits", () => {
     await Promise.all([one.runner.dispose(), two.runner.dispose()]);
   });
 
+  it("does not come back with what the coordinator adds in another window at that moment", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const t = await one.threads.create({ name: "A", agent: "codex", place: "read-only", queued: waiting("first") });
+    const two = await windowOn(root, repo, 0);
+    // Between that window's look at what waits and its own line in the log.
+    const { store } = two.threads as unknown as { store: { appendEvent(e: unknown): Promise<void> } };
+    const append = store.appendEvent.bind(store);
+    let taken: string | null = null;
+    store.appendEvent = async (e) => {
+      store.appendEvent = append;
+      taken = (await one.runner.takeBack(t.id)).text;
+      await append(e);
+    };
+    expect((await two.threads.queue(t.id, waiting("second"))).thread.queued?.text).toBe("second");
+    expect(taken).toBe("first");
+    await one.runner.start(t.id);
+    expect(one.sent).toEqual(["second"]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("hands back all of it when something was added just before", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const t = await one.threads.create({ name: "A", agent: "codex", place: "read-only", queued: waiting("first") });
+    const two = await windowOn(root, repo, 0);
+    await two.threads.queue(t.id, waiting("second"));
+    expect((await one.runner.takeBack(t.id)).text).toBe("first\n\nsecond");
+    expect((await two.threads.load())[0]?.queued).toBeNull();
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
   it("refuses while another window has the task", async () => {
     const repo = tempRepo();
     const root = tempDir("ac-store-");

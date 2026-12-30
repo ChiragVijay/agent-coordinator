@@ -347,7 +347,8 @@ function delivered(s: UiStore, box: string, text: string): Partial<UiStore> {
   if (sent === undefined) return {};
   // What was taken back meanwhile stands before it.
   const after = `\n\n${sent}`;
-  const rest = draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft.endsWith(after) ? draft.slice(0, -after.length) : draft;
+  const all = draft.trimEnd();
+  const rest = all.endsWith(after) ? all.slice(0, -after.length) : draft.startsWith(sent) ? draft.slice(sent.length).trimStart() : draft;
   return { sending: without(s.sending, box), drafts: rest ? { ...s.drafts, [box]: rest } : without(s.drafts, box) };
 }
 

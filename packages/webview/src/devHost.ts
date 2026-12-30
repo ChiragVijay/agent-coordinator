@@ -356,7 +356,7 @@ export function installDevHost(search = location.search): void {
         return work(msg.id, thread(msg.id).queued?.text ?? "", thread(msg.id).queued?.by);
       case "takeBack": {
         const { queued, setup: waits } = thread(msg.id);
-        if (!queued) return fail("It is too late to take this message back.");
+        if (!queued) return fail("This message was not taken back. If it still waits, try again.");
         record(msg.id, { type: "queued", payload: TAKEN_BACK(msg.id, queued.by) }, ...(waits ? [{ type: "setup", payload: { result: "due", note: null } } as const] : []));
         return post({ type: "takenBack", threadId: msg.id, text: queued.text });
       }
