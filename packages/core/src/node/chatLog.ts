@@ -1,4 +1,5 @@
 import { type ChatEvent, startsTurn, type Suggestion } from "../chat";
+import { unseenAnswers } from "../needs";
 import { ROLE_ID } from "./coordinatorPrompt";
 import { KeyedQueue } from "./fsutil";
 import type { Store } from "./store";
@@ -47,6 +48,16 @@ export class ChatLog {
       await this.read();
       if (!this.open || ours()) return;
       await this.append({ type: "turn-complete", payload: { status: "interrupted", error } });
+      await this.read();
+    });
+  }
+
+  /** Notes that the user has seen the conversation, when it had an answer that was new to them. */
+  seen(): Promise<void> {
+    return this.queue.run("log", async () => {
+      await this.read();
+      if (!unseenAnswers(this.events).length) return;
+      await this.append({ type: "seen", payload: {} });
       await this.read();
     });
   }

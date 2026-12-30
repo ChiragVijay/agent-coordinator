@@ -1,0 +1,77 @@
+import type { ChatEvent } from "./chat";
+import { count } from "./ids";
+import type { AppState } from "./protocol";
+import { setupWaits } from "./queue";
+import type { Thread } from "./schema";
+
+/**
+ * What a thread wants from the user. The most pressing comes first: an agent that waits, then a
+ * merge the user may think went through.
+ */
+export const WANTS = ["Needs approval", "Merge failed", "Stopped", "Ready to review"] as const;
+export type Want = (typeof WANTS)[number];
+
+/** What a thread wants from the user here, or null when it can go on, or rest, without them. */
+export function wantOf(app: Pick<AppState, "elsewhere" | "merging" | "mergeFailed" | "stats">, t: Thread): Want | null {
+  if (app.elsewhere.includes(t.id) || app.merging.includes(t.id)) return null;
+  if (t.status === "awaiting-approval") return "Needs approval";
+  if (t.status !== "idle" || t.merged || (t.queued && !setupWaits(t))) return null;
+  if (t.markedDone) return null;
+  if (app.mergeFailed[t.id]) return "Merge failed";
+  if (t.note) return "Stopped";
+  return app.stats[t.id] ? "Ready to review" : null;
+}
+
+/**
+ * The coordinator's answers that the user has not seen yet: for each, the finished threads it is
+ * about, or none when the user had asked. Whoever sends a message has seen what came before it.
+ */
+export function unseenAnswers(events: readonly ChatEvent[]): string[][] {
+  let unseen: string[][] = [];
+  let about: string[] = [];
+  let wentOn = false;
+  for (const e of events) {
+    if (e.type === "seen") unseen = [];
+    else if (e.type === "user-message") {
+      unseen = [];
+      about = [];
+      wentOn = false;
+    } else if (e.type === "threads-finished") {
+      about = e.payload.threads.map((t) => t.id);
+      wentOn = false;
+    }
+    // After news it went on by itself, so there is nothing to come back for yet.
+    else if (e.type === "suggestion-done" && e.payload.by === "coordinator") wentOn = about.length > 0;
+    else if (e.type === "turn-complete" && e.payload.status !== "interrupted" && !wentOn) unseen.push(about);
+  }
+  return unseen;
+}
+
+/** The number on the sidebar's icon, and what it is made of. */
+export interface Badge {
+  value: number;
+  tooltip: string;
+}
+
+const COUNTED: Record<Want, string> = {
+  "Needs approval": "waiting for your approval",
+  "Merge failed": "with a failed merge",
+  Stopped: "stopped",
+  "Ready to review": "ready to review",
+};
+
+/**
+ * Each thread that wants something counts once, and so does each answer the user has not seen. One
+ * that only tells of threads that are counted already adds nothing. Null when nothing is left.
+ */
+export function badgeOf(wants: ReadonlyMap<string, Want>, unseen: readonly string[][]): Badge | null {
+  const messages = unseen.filter((about) => !about.length || about.some((id) => !wants.has(id))).length;
+  const value = wants.size + messages;
+  if (!value) return null;
+  const parts = WANTS.flatMap((want) => {
+    const n = [...wants.values()].filter((w) => w === want).length;
+    return n ? [`${count(n, "task")} ${COUNTED[want]}`] : [];
+  });
+  if (messages) parts.push(`${count(messages, "new message")} from the coordinator`);
+  return { value, tooltip: parts.join(", ") };
+}

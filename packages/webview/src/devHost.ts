@@ -509,6 +509,7 @@ export function installDevHost(search = location.search): void {
       case "openMemoryFile":
       case "chooseWorktreeFolder":
       case "openLogs":
+      case "showsChat":
         console.info("Dev preview: VS Code would answer", msg);
         return;
       default:

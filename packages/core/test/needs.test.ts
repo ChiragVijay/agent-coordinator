@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import { badgeOf, type ChatEvent, type MergeFailure, type Thread, unseenAnswers, type Want, wantOf } from "../src/index";
+
+const event = (type: ChatEvent["type"], payload: unknown = {}) => ({ v: 1, ts: "2026-01-01T00:00:00.000Z", type, payload }) as ChatEvent;
+const asked = event("user-message", { text: "What next?" });
+const seen = event("seen");
+const news = (...ids: string[]) => event("threads-finished", { threads: ids.map((id) => ({ id, name: id, status: "completed" })) });
+const said = event("agent-message", { itemId: "1", text: "Done.", suggestions: [], memory: [] });
+const end = (status = "completed") => event("turn-complete", { status, error: null });
+const started = (by: string) => event("suggestion-done", { suggestionId: "s", outcome: "taken", threadId: "t", by });
+
+describe("the coordinator's answers that nobody has seen", () => {
+  it("count once each when they are finished, however much was said on the way", () => {
+    expect(unseenAnswers([asked, said])).toEqual([]);
+    expect(unseenAnswers([asked, said, said, end()])).toEqual([[]]);
+    expect(unseenAnswers([asked, said, end(), news("a", "b"), said, end()])).toEqual([[], ["a", "b"]]);
+  });
+
+  it("are seen with the conversation in front of the user, or before they send the next message", () => {
+    expect(unseenAnswers([asked, end(), seen])).toEqual([]);
+    expect(unseenAnswers([asked, end(), news("a"), end(), asked])).toEqual([]);
+    // Seen half-way: the end came after they had left.
+    expect(unseenAnswers([asked, said, seen, end()])).toEqual([[]]);
+  });
+
+  it("include one that failed, not one that was stopped", () => {
+    expect(unseenAnswers([asked, end("failed")])).toEqual([[]]);
+    expect(unseenAnswers([asked, end("interrupted")])).toEqual([]);
+  });
+
+  it("leave out news after which the coordinator went on by itself", () => {
+    expect(unseenAnswers([news("a"), said, started("coordinator"), end()])).toEqual([]);
+    expect(unseenAnswers([news("a"), said, started("coordinator"), end(), news("t"), said, end()])).toEqual([["t"]]);
+    expect(unseenAnswers([asked, said, started("coordinator"), end()])).toEqual([[]]);
+  });
+});
+
+describe("the number on the icon", () => {
+  const wants = (...of: [string, Want][]) => new Map(of);
+
+  it("adds up the tasks that need the user and the new answers, and says so", () => {
+    expect(badgeOf(wants(), [])).toBeNull();
+    expect(badgeOf(wants(["a", "Needs approval"]), [])).toEqual({ value: 1, tooltip: "1 task waiting for your approval" });
+    expect(badgeOf(wants(), [[], ["gone"]])).toEqual({ value: 2, tooltip: "2 new messages from the coordinator" });
+    expect(badgeOf(wants(["a", "Ready to review"], ["b", "Stopped"], ["c", "Ready to review"], ["d", "Merge failed"], ["e", "Needs approval"]), [[]])).toEqual({
+      value: 6,
+      tooltip: "1 task waiting for your approval, 1 task with a failed merge, 1 task stopped, 2 tasks ready to review, 1 new message from the coordinator",
+    });
+  });
+
+  it("counts a finished task and the coordinator's news of it as one", () => {
+    const review = wants(["a", "Ready to review"]);
+    expect(badgeOf(review, [["a"]])).toEqual({ value: 1, tooltip: "1 task ready to review" });
+    // It also tells of a task that left nothing to review.
+    expect(badgeOf(review, [["a", "b"]])?.value).toBe(2);
+    // The task has been merged since, and the news of it is still new.
+    expect(badgeOf(wants(), [["a"]])?.value).toBe(1);
+  });
+});
+
+describe("what a thread wants from the user", () => {
+  const t = (over: Partial<Thread> = {}) => ({ id: "t", status: "idle", queued: null, merged: null, note: null, markedDone: false, setup: null, ...over }) as Thread;
+  const stats = { t: { files: 1, added: 1, removed: 0 } };
+  const failure: MergeFailure = { ok: false, message: "Conflict", output: null, conflicts: [] };
+  const now = { stats: {}, merging: [], mergeFailed: {}, elsewhere: [] };
+
+  it("is the most pressing thing, until they have dealt with it", () => {
+    expect(wantOf(now, t())).toBeNull();
+    expect(wantOf({ ...now, stats }, t())).toBe("Ready to review");
+    expect(wantOf({ ...now, stats }, t({ note: "The turn failed" }))).toBe("Stopped");
+    expect(wantOf({ ...now, stats, mergeFailed: { t: failure } }, t({ note: "The turn failed" }))).toBe("Merge failed");
+    expect(wantOf(now, t({ status: "awaiting-approval" }))).toBe("Needs approval");
+    expect(wantOf({ ...now, stats }, t({ markedDone: true }))).toBeNull();
+    expect(wantOf({ ...now, stats }, t({ status: "running" }))).toBeNull();
+    expect(wantOf({ ...now, stats }, t({ status: "archived" }))).toBeNull();
+  });
+
+  it("is nothing while it is being merged, or another window runs it", () => {
+    expect(wantOf({ ...now, stats, merging: ["t"] }, t())).toBeNull();
+    expect(wantOf({ ...now, elsewhere: ["t"] }, t({ status: "awaiting-approval" }))).toBeNull();
+  });
+});

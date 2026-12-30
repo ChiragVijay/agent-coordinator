@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { agentLabel, type AgentStatus, count, hasTurnInProgress, setupWaits, type Thread } from "@agent-coordinator/core";
+import { agentLabel, type AgentStatus, count, hasTurnInProgress, setupWaits, type Thread, type Want } from "@agent-coordinator/core";
 import { Composer } from "../components/Composer";
 import { ContextRing } from "../components/ContextRing";
 import { ModelPicker } from "../components/ModelPicker";
@@ -13,7 +13,7 @@ import { PageHead } from "../components/PageHead";
 import { RenameField } from "../components/RenameField";
 import { taskMenu } from "../components/taskActions";
 import { DiffCount } from "../components/ThreadRow";
-import { markOf, placeOf, restorable, settingUp, useNow, waiting, type Want, wants } from "../components/threads";
+import { markOf, placeOf, restorable, settingUp, useNow, waiting, wants } from "../components/threads";
 import { usePending } from "../components/usePending";
 import { send } from "../host";
 import { back, backLabel, type Screen } from "../screen";

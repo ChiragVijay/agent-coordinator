@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import type { ChatState, HostMessage, WebviewMessage } from "@agent-coordinator/core";
+import type { ChatEvent, ChatState, HostMessage, WebviewMessage } from "@agent-coordinator/core";
 import { type ChatHooks, ChatService, type AgentAdapter, type Finished, type Workspace } from "@agent-coordinator/core/node";
 
 type ChatMessage = Extract<
@@ -26,6 +26,9 @@ export interface CoordinatorHost extends Pick<ChatHooks, "startThread" | "messag
 const ELSEWHERE_POLL_MS = 5000;
 /** How often the views hear about a streaming answer, as for a thread's (see LiveStream). */
 const BEAT_MS = 50;
+
+/** What the user has seen is for the icon's number. The views have nothing to show for it. */
+const shown = (events: readonly ChatEvent[]): ChatEvent[] => events.filter((e) => e.type !== "seen");
 
 /** Connects the coordinator chat to the views, and keeps it in step with other windows on the project. */
 export class Coordinator implements vscode.Disposable {
@@ -69,7 +72,8 @@ export class Coordinator implements vscode.Disposable {
         changed: (events) => {
           // The finished message takes the place of what streamed.
           for (const e of events) if (e.type === "agent-message") this.unsent.delete(e.payload.itemId);
-          host.post({ type: "appendChat", events: [...events] });
+          const news = shown(events);
+          if (news.length) host.post({ type: "appendChat", events: news });
           host.stateChanged();
           const { running, elsewhere } = this.state();
           const here = running && !elsewhere;
@@ -86,7 +90,8 @@ export class Coordinator implements vscode.Disposable {
         },
         replaced: (events) => {
           this.unsent.clear();
-          host.post({ type: "chat", events: [...events] });
+          host.post({ type: "chat", events: shown(events) });
+          host.stateChanged();
         },
         delta: (itemId, text) => {
           this.unsent.set(itemId, (this.unsent.get(itemId) ?? "") + text);
@@ -106,6 +111,20 @@ export class Coordinator implements vscode.Disposable {
 
   state(): ChatState {
     return this.chat?.state() ?? { running: false, elsewhere: false };
+  }
+
+  /** The answers the user has not seen in any window (see `unseenAnswers`). */
+  unseen(): string[][] {
+    return this.chat?.unseen() ?? [];
+  }
+
+  /** The user has the conversation in front of them. */
+  async seen(): Promise<void> {
+    try {
+      await this.chat?.seen();
+    } catch (err) {
+      this.host.log(`could not note that the coordinator chat was seen: ${String(err)}`);
+    }
   }
 
   /** Sends the first words at once, and what follows in beats for as long as there is more. */

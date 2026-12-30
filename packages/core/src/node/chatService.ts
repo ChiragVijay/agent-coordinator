@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { type ChatEvent, type ChatState, type MemoryChange, startsTurn, type Suggestion } from "../chat";
 import type { DiffStats } from "../diff";
 import { messageOf } from "../ids";
+import { unseenAnswers } from "../needs";
 import type { Settings } from "../protocol";
 import type { AgentEvent, Editor } from "../schema";
 import type { AgentAdapter, AgentSession } from "./agent";
@@ -131,6 +132,16 @@ export class ChatService {
     this.hooks.replaced(this.log.events);
     for (const [itemId, text] of this.turn?.streamed ?? []) this.hooks.delta(itemId, text);
     this.hooks.activity(this.doing);
+  }
+
+  /** The answers the user has not seen in any window (see `unseenAnswers`). */
+  unseen(): string[][] {
+    return unseenAnswers(this.log.events);
+  }
+
+  /** The user has the conversation in front of them. */
+  async seen(): Promise<void> {
+    if (this.unseen().length) await this.log.seen();
   }
 
   /**

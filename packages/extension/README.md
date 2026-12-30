@@ -27,7 +27,8 @@ If Codex is not installed or signed in yet, the sidebar says what to run, and no
 
 **You decide**
 
-- **Sandboxed:** Codex works freely inside the task's worktree, and asks you before it changes anything outside, uses the network or force-deletes files. A badge and a notification tell you when a task needs you.
+- **Sandboxed:** Codex works freely inside the task's worktree, and asks you before it changes anything outside, uses the network or force-deletes files. A notification tells you when it asks.
+- **What waits for you:** the number on the sidebar's icon counts the tasks that need you and the coordinator's new messages. Point at it to see which.
 - **Review and merge:** click any file or line to open it in VS Code's diff editor, then squash or merge into the branch the task started from. A conflict stops the merge before anything changes, and one click has Codex resolve it.
 - **Safe cleanup:** a task's worktree goes when you merge or archive the task. One with uncommitted changes is kept when you archive, and the task says why. Only Discard, after you confirm, deletes work.
 

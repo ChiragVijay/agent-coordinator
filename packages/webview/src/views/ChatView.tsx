@@ -39,6 +39,12 @@ export function ChatView() {
   useEffect(() => {
     if (project && !loaded) loadChat();
   }, [project, loaded, loadChat]);
+  // Tells the host that new answers are seen as they come, for the number on the sidebar's icon.
+  useEffect(() => {
+    if (!loaded) return;
+    send({ type: "showsChat", shows: true });
+    return () => send({ type: "showsChat", shows: false });
+  }, [loaded]);
 
   const done = useMemo(() => answers(events), [events]);
   const cards = useMemo(() => cardsOf(events, done), [events, done]);

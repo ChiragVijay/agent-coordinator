@@ -255,6 +255,8 @@ export const WebviewMessage = z.discriminatedUnion("type", [
   /** Makes the open folder a git repository. */
   z.object({ type: z.literal("initRepository") }),
   z.object({ type: z.literal("loadChat") }),
+  /** The conversation is on the page now, or no longer. */
+  z.object({ type: z.literal("showsChat"), shows: z.boolean() }),
   z.object({ type: z.literal("askCoordinator"), text: message }),
   z.object({ type: z.literal("stopCoordinator") }),
   /** A new session for the coordinator; the conversation, memory and threads stay. */

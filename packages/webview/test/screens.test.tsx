@@ -4,7 +4,8 @@
  */
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MergeFailure } from "@agent-coordinator/core";
+import type { MergeFailure, WebviewMessage } from "@agent-coordinator/core";
+import { setDevHost } from "../src/host";
 import { CHAT_BOX, TASK_BOX, threadBox, useStore } from "../src/store";
 import { click, close, control, nameOf, open, pass, press, problems, reopen, text, type } from "./app";
 
@@ -1251,4 +1252,15 @@ it("shows how full the coordinator's conversation is, and says what to do about 
   await open("?usage=high");
   useStore.setState((s) => ({ chat: { ...s.chat, events: [...s.chat.events, { v: 1, ts: new Date().toISOString(), type: "restarted", payload: {} }] } }));
   await expect.poll(() => document.querySelector('[aria-label$="% full"]')).toBeNull();
+});
+
+it("tells the host when the conversation comes on the page and goes, for the number on the icon", async () => {
+  await open("");
+  const sent: WebviewMessage[] = [];
+  setDevHost((msg) => void sent.push(msg));
+  await click("Tasks");
+  await click("Home");
+  expect(sent.filter((m) => m.type === "showsChat").map((m) => m.shows)[0]).toBe(false);
+  expect(sent.filter((m) => m.type === "showsChat").at(-1)).toEqual({ type: "showsChat", shows: true });
+  check();
 });

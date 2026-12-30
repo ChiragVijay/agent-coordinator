@@ -218,10 +218,12 @@ describe("Agent Coordinator in VS Code", () => {
     const { mergeFailed, merging, repo: r } = await ac.snapshot();
     assert.deepEqual(merging, []);
     assert.match(mergeFailed[t.id]?.output ?? "", /one\.ts:1 no-var/);
+    assert.match(ac.badge()?.tooltip ?? "", /1 task with a failed merge/);
     assert.equal(r.ok && r.empty, false);
     await ac.receive({ type: "markDone", id: t.id, done: true });
     const settled = await ac.snapshot();
     assert.equal(settled.mergeFailed[t.id], undefined);
+    assert.doesNotMatch(ac.badge()?.tooltip ?? "", /failed merge/);
     assert.equal(settled.threads.find((x) => x.id === t.id)?.markedDone, true);
     await ac.receive({ type: "markDone", id: t.id, done: false });
     assert.deepEqual((await ac.snapshot()).mergeFailed[t.id], mergeFailed[t.id]);

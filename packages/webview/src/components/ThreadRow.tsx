@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { count, type Thread } from "@agent-coordinator/core";
+import { count, type Thread, type Want } from "@agent-coordinator/core";
 import type { Screen } from "../screen";
 import { useStore } from "../store";
 import { Ago } from "./Ago";
@@ -8,7 +8,7 @@ import { ContextMenu, type Point } from "./Menu";
 import { RenameField } from "./RenameField";
 import { Ring } from "./Ring";
 import { archive, can, restore, settle, taskMenu } from "./taskActions";
-import { cardState, markOf, standing, useNow, type Want, wants } from "./threads";
+import { cardState, markOf, standing, useNow, wants } from "./threads";
 import { usePending } from "./usePending";
 
 /**
