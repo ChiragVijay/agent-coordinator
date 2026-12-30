@@ -612,13 +612,13 @@ const HOOK_REFUSED: MergeFailure = {
 type Is = (key: string, value: string) => boolean;
 
 /** Later today, so it reads as a time of the day. */
-const RESET = min(-134);
+const reset = () => min(-134);
 
 /** How a turn ends when the plan has run out. */
 function ranOut(is: Is): { status: "failed"; error: string; limit: { resetsAt: string | null } } | null {
   const until = is("plan", "out") || is("plan", "wait");
   if (!until && !is("plan", "unknown")) return null;
-  return { status: "failed", error: `You’ve hit your usage limit. Try again ${until ? "at the reset" : "later"}.`, limit: { resetsAt: until ? RESET : null } };
+  return { status: "failed", error: `You’ve hit your usage limit. Try again ${until ? "at the reset" : "later"}.`, limit: { resetsAt: until ? reset() : null } };
 }
 
 function usageNow(is: Is): AppState["usage"] {
@@ -629,7 +629,7 @@ function usageNow(is: Is): AppState["usage"] {
     state: "plan",
     plan: "Plus",
     windows: [
-      { name: "5-hour limit", usedPercent: used, resetsAt: RESET },
+      { name: "5-hour limit", usedPercent: used, resetsAt: reset() },
       { name: "Weekly limit", usedPercent: 18, resetsAt: min(-4 * 1440) },
     ],
     credits: null,
@@ -681,7 +681,7 @@ function sampleState(is: Is, logs: Map<string, ThreadEvent[]>, diffs: Map<string
       : null,
     settings: { ...DEFAULT_SETTINGS, theme: Theme.catch("auto").parse(new URLSearchParams(location.search).get("look")), coordinatorModel: { model: null, effort: "high" }, startTasks: !is("start", "ask"), autoResume: !is("plan", "wait") },
     usage: null,
-    hold: is("plan", "out") || is("plan", "wait") ? { until: RESET } : is("plan", "unknown") ? { until: null } : null,
+    hold: is("plan", "out") || is("plan", "wait") ? { until: reset() } : is("plan", "unknown") ? { until: null } : null,
     elsewhere: is("threads", "elsewhere") ? ["event-log-store", "worktree-manager"] : [],
     chat: { running: is("chat", "elsewhere"), elsewhere: is("chat", "elsewhere") },
     merging: is("merge", "running") ? ["memory-page-ui"] : [],
