@@ -23,8 +23,9 @@ export const problems: string[] = [];
 
 /** Opens the app the way the dev preview does, at a URL's search part. */
 export async function open(search: string): Promise<void> {
-  // Time is under the test's control; React's own scheduling is left alone.
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  // Time is under the test's control; React's own scheduling is left alone. It starts at noon, as
+  // "later today" in the sample data is tomorrow when the tests run late in the evening.
+  vi.useFakeTimers({ now: new Date().setHours(12, 0, 0, 0), toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   problems.length = 0;
   for (const level of ["error", "warn"] as const) {
     vi.spyOn(console, level).mockImplementation((...args) => void problems.push(args.map(String).join(" ")));
