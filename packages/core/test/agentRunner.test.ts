@@ -41,6 +41,23 @@ const started = (turnId: string) => ({ type: "turn-started", payload: { turnId }
 const ended = (turnId: string) => ({ type: "turn-complete", payload: { turnId, status: "completed", error: null } }) as AgentEvent;
 const settled = () => new Promise((r) => setTimeout(r, 150));
 
+describe("a task that builds on another", () => {
+  it("is not started by itself once that one was discarded, only when the user says so", async () => {
+    const { threads, runner, sent } = await windowOn(tempDir("ac-store-"), tempRepo());
+    const fix = await threads.create({ name: "Fix", agent: "codex" });
+    const docs = await threads.create({ name: "Docs", agent: "codex", queued: { ...queued("document it"), after: fix.id } });
+    await threads.create({ name: "Other", agent: "codex", place: "read-only", queued: queued("look") });
+    await threads.discard(fix.id);
+    runner.startQueued(5);
+    await expect.poll(() => sent).toEqual(["look"]);
+    await settled();
+    expect(sent).toEqual(["look"]);
+    expect(await runner.start(docs.id)).toBe(true);
+    expect(sent).toEqual(["look", "document it"]);
+    await runner.dispose();
+  });
+});
+
 describe("tasks in the user's folder", () => {
   it("keeps one that goes on by itself while its leases are being let go", async () => {
     const { threads, runner, agents } = await windowOn(tempDir("ac-store-"), tempRepo());
@@ -91,17 +108,17 @@ describe("tasks in the user's folder", () => {
   });
 });
 
-describe("setting up before the agent starts", () => {
-  /** The command waits until the test lets it go on, with the exit code to end with. */
-  function slowSetup() {
-    const repo = tempRepo();
-    writeFileSync(path.join(repo, "setup.js"), "const fs = require('fs'); setInterval(() => { try { process.exit(Number(fs.readFileSync(process.argv[2], 'utf8') || 'x')) } catch {} }, 20)");
-    git(repo, "add", ".");
-    git(repo, "commit", "-qm", "setup");
-    const gate = path.join(tempDir(), "gate");
-    return { repo, root: tempDir("ac-store-"), setup: { command: `node setup.js "${gate}"`, files: [] }, go: (code: number) => writeFileSync(gate, String(code)) };
-  }
+/** The command waits until the test lets it go on, with the exit code to end with. */
+function slowSetup() {
+  const repo = tempRepo();
+  writeFileSync(path.join(repo, "setup.js"), "const fs = require('fs'); setInterval(() => { try { process.exit(Number(fs.readFileSync(process.argv[2], 'utf8') || 'x')) } catch {} }, 20)");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "setup");
+  const gate = path.join(tempDir(), "gate");
+  return { repo, root: tempDir("ac-store-"), setup: { command: `node setup.js "${gate}"`, files: [] }, go: (code: number) => writeFileSync(gate, String(code)) };
+}
 
+describe("setting up before the agent starts", () => {
   it("holds the message until the copy is ready, with what was added to it meanwhile", async () => {
     const { repo, root, setup, go } = slowSetup();
     const w = await windowOn(root, repo, 5, setup);
@@ -231,6 +248,31 @@ describe("setting up before the agent starts", () => {
     const next = await windowOn(root, repo, 5, setup);
     next.runner.startQueued(5);
     await expect.poll(() => next.sent.toSorted()).toEqual(["go", "hello"]);
+    await next.runner.dispose();
+  });
+});
+
+describe("a task started although the one it builds on was discarded", () => {
+  it("goes on by itself, once, when the window closed while its copy was set up", async () => {
+    const { repo, root, setup, go } = slowSetup();
+    const w = await windowOn(root, repo, 5, setup);
+    const fix = await w.threads.create({ name: "Fix", agent: "codex" });
+    const docs = await w.threads.create({ name: "Docs", agent: "codex", queued: { ...queued("document it"), after: fix.id } });
+    await w.threads.discard(fix.id);
+    const starting = w.runner.start(docs.id);
+    await expect.poll(() => w.activity.at(-1)).toBe("Setting up");
+    await w.runner.dispose("closed");
+    await starting;
+    expect(w.sent).toEqual([]);
+
+    go(0);
+    const next = await windowOn(root, repo, 5, setup);
+    expect(next.threads.get(docs.id)).toMatchObject({ setup: "due", queued: { after: fix.id } });
+    next.runner.startQueued(5);
+    await expect.poll(() => next.sent).toEqual(["document it"]);
+    next.runner.startQueued(5);
+    await settled();
+    expect(next.sent).toHaveLength(1);
     await next.runner.dispose();
   });
 });

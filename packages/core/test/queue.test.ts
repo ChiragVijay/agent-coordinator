@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Thread, waitsFor } from "../src/index";
+import { cannotStart, type Thread, waitsFor } from "../src/index";
 import { git, tempDir, tempRepo } from "./helpers";
 import { openWorkspace } from "../src/node/index";
 
@@ -12,12 +12,28 @@ describe("what a queued thread waits for", () => {
     const docs = t({ id: "docs", queued: queued("fix") });
     const until = (fix: Thread) => waitsFor(docs, [docs, fix])?.until ?? null;
     expect(until(t({ id: "fix" }))).toBe("merged");
-    expect(until(t({ id: "fix", status: "archived" }))).toBe("merged");
     expect(until(t({ id: "fix", merged }))).toBeNull();
     expect(until(t({ id: "fix", place: "read-only", status: "running" }))).toBe("done");
     expect(until(t({ id: "fix", place: "read-only", queued: queued() }))).toBe("done");
     expect(until(t({ id: "fix", place: "read-only" }))).toBeNull();
     expect(waitsFor(docs, [docs])).toBeNull();
+  });
+
+  it("nothing that can still come, once the one it builds on was put away before that", () => {
+    const docs = t({ id: "docs", queued: queued("fix") });
+    const until = (fix: Thread) => waitsFor(docs, [docs, fix])?.until ?? null;
+    expect(until(t({ id: "fix", status: "archived", discarded: true }))).toBe("never");
+    expect(until(t({ id: "fix", status: "archived" }))).toBe("never");
+    expect(until(t({ id: "fix", status: "archived", queued: queued() }))).toBe("never");
+    expect(until(t({ id: "fix", status: "archived", place: "read-only", queued: queued() }))).toBe("never");
+    // These got where they had to before they were archived.
+    expect(until(t({ id: "fix", status: "archived", merged }))).toBeNull();
+    expect(until(t({ id: "fix", status: "archived", place: "read-only" }))).toBeNull();
+    // Started anyway: its copy may still have to be set up, which is another matter.
+    expect(waitsFor({ ...docs, worktreePath: "/copy", setup: "failed" }, [t({ id: "fix", status: "archived" })])).toBeNull();
+    expect(waitsFor({ ...docs, worktreePath: null, setup: "failed" }, [t({ id: "fix", status: "archived" })])).toBeNull();
+    // Nothing waits any more once it has started.
+    expect(cannotStart(t({ id: "docs" }), [t({ id: "fix", status: "archived" })])).toBe(false);
   });
 
   it("the user's folder, which one thread at a time edits", () => {
@@ -53,6 +69,21 @@ describe("threads without a copy, and queued ones", () => {
     const { thread, cwd } = await threads.prepare(made.id);
     expect(thread).toMatchObject({ worktreePath: cwd, branch: "ac/docs", baseBranch: "main", queued: { text: "go" } });
     expect(git(cwd, "log", "-1", "--format=%s").trim()).toBe("merged meanwhile");
+  });
+
+  it("wait again when the one they build on is restored, and not when it was discarded", async () => {
+    const { threads } = await setup();
+    const fix = await threads.create({ name: "Fix", agent: "codex" });
+    const docs = await threads.create({ name: "Docs", agent: "codex", queued: queued(fix.id) });
+    const until = () => waitsFor(threads.get(docs.id), threads.list())?.until;
+    expect(until()).toBe("merged");
+    await threads.archive(fix.id);
+    expect(until()).toBe("never");
+    await threads.restore(fix.id);
+    expect(until()).toBe("merged");
+    await threads.discard(fix.id);
+    expect(until()).toBe("never");
+    expect(threads.get(docs.id).queued).toMatchObject({ text: "go", after: fix.id });
   });
 
   it("keep a second message with the one that waits", async () => {

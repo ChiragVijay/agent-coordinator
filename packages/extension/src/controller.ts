@@ -662,6 +662,7 @@ export class Controller implements vscode.Disposable {
     const threads = this.ws?.threads;
     const list = threads?.list() ?? [];
     const now = {
+      threads: list,
       stats: threads ? this.worktrees.changes(threads) : {},
       // Its agent may be starting: at work, though the thread itself is still idle.
       settings: readSettings(),

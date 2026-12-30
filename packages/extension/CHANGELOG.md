@@ -4,8 +4,9 @@
 
 - **When your Codex plan runs out**, tasks pause and go on by themselves once it resets, also after a restart of VS Code. Queued tasks wait instead of failing one by one, and the coordinator answers your last message then too. Each says when that is, and you can have it try at once or not resume by itself.
 - **Codex usage** has its own section in Settings: how much of each limit is used and when it resets. The context ring under the message box shows it too.
-- **The number on the icon** counts everything that waits for you: tasks that ask for approval, stopped, failed to merge or are ready to review, and new messages from the coordinator. Point at it to see which. Opening Home clears the messages, and a task counts until you deal with it.
+- **The number on the icon** counts everything that waits for you: tasks that ask for approval, stopped, cannot start, failed to merge or are ready to review, and new messages from the coordinator. Point at it to see which. Opening Home clears the messages, and a task counts until you deal with it.
 - **An old Codex:** the sidebar says when your Codex is too old, and which command updates it. Codex 0.151.0 or newer is needed. With some older ones, a task or the coordinator could forget its conversation after a restart.
+- **A task that builds on one you discarded** no longer waits for good without a word. It moves to "Needs you" and says which task is gone, and you start it anyway or archive it. The same goes for one you archived before it was merged; restore that one and the wait goes on.
 
 ## 0.2.0
 

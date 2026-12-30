@@ -1010,6 +1010,31 @@ describe("what is left of a thread", () => {
     check();
   });
 
+  it("asks what comes of a queued task once the one it builds on was discarded", async () => {
+    await open("?thread=memory-page-ui");
+    await click("More actions");
+    await click("Discard…");
+    await pass(100);
+    await click("Back to tasks");
+    const needs = document.querySelector('section[aria-label="Needs you"]')!;
+    expect(needs.textContent).toMatch(/Docs for the store.*You discarded Memory page UI/);
+    expect(document.querySelector('section[aria-label="Queued"]')).toBeNull();
+    // It has not begun, so there is nothing to mark as done.
+    expect(controls()).not.toContain("Mark as done: Docs for the store");
+    document.querySelector('[data-task="store-docs"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }));
+    await pass(20);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent)).toEqual(["Start anyway", "Rename", "Archive"]);
+    await press("Rename", "Escape");
+    await click(/^Docs for the store/);
+    expect(text()).toContain("You discarded Memory page UI, and this task builds on it. Start it anyway, or archive it.");
+    expect(text()).not.toContain("Queued.");
+    check();
+    await click("Start anyway");
+    expect(marks()[0]).toBe("Working");
+    expect(text()).not.toContain("You discarded");
+    check();
+  });
+
   it("points to a new task when a merged copy was kept", async () => {
     await open("?thread=memory-page-ui&review=1");
     await click("Merge…");
