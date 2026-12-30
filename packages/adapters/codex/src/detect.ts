@@ -20,12 +20,12 @@ export const INSTALL_COMMAND = "npm install -g @openai/codex";
 export const LOGIN_COMMAND = "codex login";
 
 /**
- * The oldest Codex this works with. 0.126 to 0.150 refuse `excludeTurns` when a conversation is
+ * The oldest Codex this works with. 0.129 to 0.150 refuse `excludeTurns` when a conversation is
  * resumed, so an agent would forget it without a word. Those before that count usage twice after a
  * resume, and the oldest cannot be told who answers questions.
  */
 export const MIN_VERSION = "0.151.0";
-/** From here on Codex has an `update` command, which knows how it was installed. */
+/** From here on Codex has an `update` command, which works for what its own installer put there. */
 const HAS_UPDATE = "0.128.0";
 
 export interface DetectOptions {
@@ -59,17 +59,48 @@ const tooOld = (version: string | null): version is string => !!version && /^\d+
 
 /**
  * The command that updates the Codex at `file` (with links followed), by what installed it. The
- * package managers are told apart here because older versions of `codex update` do not know them
- * all, and would install a second Codex beside the first. Null when nothing says how.
+ * package managers are told apart here because `codex update` does not know them all: it gives up, or
+ * installs a second Codex beside the first. Null when nothing says how.
  */
 export function updateCommand(file: string, version: string): string | null {
   const at = file.replaceAll("\\", "/").toLowerCase();
   if (/\/\.?pnpm\//.test(at)) return "pnpm add -g @openai/codex@latest";
   if (at.includes("/.bun/")) return "bun install -g @openai/codex@latest";
   if (at.includes("/caskroom/")) return "brew upgrade --cask codex";
+  if (at.includes("/yarn/")) return "yarn global add @openai/codex@latest";
+  if (at.includes("/winget/")) return "winget upgrade OpenAI.Codex";
+  if (at.includes("/scoop/")) return "scoop update codex";
   // On Windows npm puts a .cmd file on PATH, and nothing there links to the package.
   if (at.includes("/node_modules/") || at.endsWith(".cmd")) return `${INSTALL_COMMAND}@latest`;
-  return older(version, HAS_UPDATE) ? null : "codex update";
+  // Where Codex's own installer puts it, on every system and on Windows.
+  const own = at.includes("/packages/standalone/") || at.includes("/programs/openai/codex/");
+  return own && !older(version, HAS_UPDATE) ? "codex update" : null;
+}
+
+/** What `codex --version` says. Throws when it does not run. */
+async function readVersion(file: string, host: Platform, run: typeof runCommand): Promise<string | null> {
+  const v = await run(commandSpec(file, ["--version"], host), 15_000);
+  if (v.code !== 0) throw new Error(firstLine(v.output) || `exit ${v.code}`);
+  // By name: a wrapper around it can print a version of its own first.
+  return v.output.match(/codex-cli (\d+\.\d+\.\d+[\w.+-]*)/)?.[1] ?? (firstLine(v.output) || null);
+}
+
+/** What is wrong with a Codex this old and what to do about it. Null when it is new enough. */
+async function outdated(file: string, version: string | null, override: string | null): Promise<Pick<AgentStatus, "message" | "fix"> | null> {
+  if (!tooOld(version)) return null;
+  const message = `Codex ${version} is too old. Agent Coordinator needs ${MIN_VERSION} or newer.`;
+  // A command would update the Codex on PATH, which can be another one than the setting names.
+  if (override) return { fix: null, message: `${message} Update the one at ${file}, or fix the path in the agentCoordinator.codex.path setting.` };
+  const fix = updateCommand(await realpath(file).catch(() => file), version);
+  return { fix, message: fix ? message : `${message} Update it the way you installed it.` };
+}
+
+/** Why this Codex must not go on with an earlier conversation, which it would forget. Null when it can. */
+export async function cannotResume(file: string, override: string | null, host: Platform = hostPlatform): Promise<string | null> {
+  // One that does not run says so better itself, when it is started.
+  const version = await readVersion(file, host, runCommand).catch(() => null);
+  const old = await outdated(file, version, override);
+  return old && `${old.message}${old.fix ? ` Run "${old.fix}" in a terminal, then send your message again.` : ""}`;
 }
 
 /** Looks for Codex, reads its version and asks whether it is signed in. */
@@ -97,19 +128,12 @@ export async function detectCodex(opts: DetectOptions): Promise<AgentStatus> {
   }
   status.path = file;
   try {
-    const v = await run(commandSpec(file, ["--version"], host), 15_000);
-    if (v.code !== 0) throw new Error(firstLine(v.output) || `exit ${v.code}`);
-    status.version = v.output.match(/\d+\.\d+\.\d+[\w.+-]*/)?.[0] ?? (firstLine(v.output) || null);
+    status.version = await readVersion(file, host, run);
   } catch (err) {
     return { ...status, state: "error", message: `Codex didn't start: ${messageOf(err)}` };
   }
-  if (tooOld(status.version)) {
-    const message = `Codex ${status.version} is too old. Agent Coordinator needs ${MIN_VERSION} or newer.`;
-    // A command would update the Codex on PATH, which can be another one than the setting names.
-    if (opts.override) return { ...status, state: "outdated", message: `${message} Update the one at ${file}, or fix the path in the agentCoordinator.codex.path setting.` };
-    const fix = updateCommand(await realpath(file).catch(() => file), status.version);
-    return { ...status, state: "outdated", fix, message: fix ? message : `${message} Update it the way you installed it.` };
-  }
+  const old = await outdated(file, status.version, opts.override);
+  if (old) return { ...status, ...old, state: "outdated" };
   try {
     const login = await run(commandSpec(file, ["login", "status"], host), 15_000);
     const server = await askServer(commandSpec(file, ["app-server"], host), opts.cwd ?? homedir());
