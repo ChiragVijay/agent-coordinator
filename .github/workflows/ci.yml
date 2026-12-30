@@ -37,7 +37,6 @@ jobs:
           pnpm --filter @agent-coordinator/webview dev --port 5173 --strictPort &
           sleep 8
           node scripts/shot.mjs
-          for f in shots/*.png; do echo "SHOT $f"; base64 -w 0 "$f"; echo; done
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux'
         with:
