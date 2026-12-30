@@ -49,9 +49,9 @@ export const at = (iso: string): string => `${new Date(iso).toDateString() === n
 
 /** Said wherever something waits for the plan: when it goes on, or that this is up to the user. */
 export function goesOn(resumesAt: string | null, until: string | null): string {
-  if (resumesAt) return hasReset(resumesAt) ? "It goes on as soon as there is room for it." : `It goes on by itself once the plan resets, ${at(resumesAt)}.`;
+  if (resumesAt) return hasReset(resumesAt) ? "This goes on as soon as there is room for it." : `This goes on by itself when it resets, ${at(resumesAt)}.`;
   if (!until) return "Codex did not say when there is more.";
-  return hasReset(until) ? "The plan has reset since." : `The plan resets ${at(until)}.`;
+  return hasReset(until) ? "It has reset since." : `It resets ${at(until)}.`;
 }
 
 /** The plan ran out in the middle of this: what happens next, and the user's say in it. */

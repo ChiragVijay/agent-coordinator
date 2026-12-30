@@ -804,7 +804,7 @@ export class Controller implements vscode.Disposable {
       this.notifyError(err);
     } finally {
       // The page tells this by itself, also in the middle of something the user asked for.
-      if (parsed.data.type !== "showsChat") this.post({ type: "busy", busy: false });
+      if (parsed.data.type !== "showsChat" && parsed.data.type !== "loadUsage") this.post({ type: "busy", busy: false });
     }
   }
 
@@ -830,7 +830,8 @@ export class Controller implements vscode.Disposable {
       case "rescanAgents":
         return this.rescanAgents();
       case "loadUsage":
-        return this.loadUsage();
+        // It can take a while, and the page shows the answer once it is there.
+        return void this.loadUsage().catch((err: unknown) => this.notifyError(err));
       case "openFolder":
         return void (await vscode.commands.executeCommand("workbench.action.files.openFolder"));
       case "initRepository":

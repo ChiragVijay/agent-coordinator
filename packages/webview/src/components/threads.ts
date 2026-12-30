@@ -60,7 +60,7 @@ export function cardState(now: Now, t: Thread): string {
 /** What a queued thread waits for, as a whole sentence. */
 export function waiting({ app }: Now, t: Thread): string {
   const wait = waitsFor(t, app.threads);
-  if (!wait && app.hold) return app.hold.until ? `Starts when your Codex plan resets, ${at(app.hold.until)}` : "Waits, as Codex's usage limit is reached";
+  if (!wait && app.hold) return app.hold.until ? `Starts ${at(app.hold.until)}, when your Codex plan resets` : "Waits, as Codex's usage limit is reached";
   if (!wait) return "Starts when another task is done";
   const { name } = wait.for;
   return { merged: `Starts when you merge ${name}`, done: `Starts when ${name} is done`, folder: `Starts when ${name} is out of your folder` }[wait.until];

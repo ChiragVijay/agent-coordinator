@@ -89,12 +89,12 @@ const states: [search: string, shows: string | RegExp, ...act: (() => Promise<vo
   ["?view=settings&plan=high", "93% used", () => pass(400)],
   ["?view=settings&plan=key", "no plan to show", () => pass(400)],
   ["?view=settings&plan=failed", "Codex could not say how much of your plan is used.", () => pass(400)],
-  ["?thread=diff-libraries&plan=out", /Paused: You’ve hit your usage limit.*Your Codex plan has run out\. It goes on by itself once the plan resets, at .*Try nowDon't resume by itself/],
-  ["?thread=diff-libraries&plan=wait", /Your Codex plan has run out\. The plan resets at .*Try nowResume when it resets/],
+  ["?thread=diff-libraries&plan=out", /Paused: You’ve hit your usage limit.*Your Codex plan has run out\. This goes on by itself when it resets, at .*Try nowDon't resume by itself/],
+  ["?thread=diff-libraries&plan=wait", /Your Codex plan has run out\. It resets at .*Try nowResume when it resets/],
   ["?thread=diff-libraries&plan=unknown", /Codex's usage limit is reached\. Codex did not say when there is more\.Try now/],
-  ["?view=threads&plan=out", /Paused.*Compare diff libraries.*Goes on at .*Queued.*Docs for the store.*Starts when your Codex plan resets, at /],
+  ["?view=threads&plan=out", /Paused.*Compare diff libraries.*Goes on at .*Queued.*Docs for the store.*Starts at .*, when your Codex plan resets/],
   ["?view=threads&plan=unknown", /Needs you.*Compare diff libraries.*Codex's usage limit is reached.*Queued.*Waits, as Codex's usage limit is reached/],
-  ["?plan=out", /Where do things stand\?.*Your Codex plan has run out\. It goes on by itself once the plan resets, at .*Don't resume by itself/],
+  ["?plan=out", /Where do things stand\?.*Your Codex plan has run out\. This goes on by itself when it resets, at .*Don't resume by itself/],
   ["?plan=unknown", /Codex's usage limit is reached\..*You’ve hit your usage limit\. Try again later\.Try now/],
   ["?view=settings&setup=saved", "Setup command"],
   ["?threads=none", /Set up each new task\?.*This first copies in \.env, packages\/extension\/\.env\.local, then runs pnpm install there with your permissions\.Use this setupNo thanks/],
@@ -149,9 +149,9 @@ describe("the whole way through", () => {
   it("goes on with a paused task, and lets the user choose whether that happens by itself", async () => {
     await open("?thread=diff-libraries&plan=out");
     await click("Don't resume by itself");
-    expect(text()).toContain("The plan resets at");
+    expect(text()).toContain("It resets at");
     await click("Resume when it resets");
-    expect(text()).toContain("It goes on by itself once the plan resets");
+    expect(text()).toContain("This goes on by itself when it resets");
     await click("Try now");
     await pass(3000);
     expect(text()).toContain("You had it go on.");
@@ -164,7 +164,7 @@ describe("the whole way through", () => {
     const past = new Date(Date.now() - 60_000).toISOString();
     onHost({ type: "state", state: { ...app!, hold: null, threads: app!.threads.map((t) => (t.limited ? { ...t, limited: { ...t.limited, until: past } } : t)) } });
     await pass(50);
-    expect(text()).toMatch(/The plan has reset since\.Resume/);
+    expect(text()).toMatch(/It has reset since\.Resume/);
     check();
   });
 
