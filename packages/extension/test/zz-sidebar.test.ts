@@ -4,7 +4,7 @@ import type { AgentCoordinatorApi } from "../src/extension";
 
 describe("TEMPORARY: the real sidebar", () => {
   it("clears new messages when Home is on screen", async () => {
-    const ac = vscode.extensions.getExtension<AgentCoordinatorApi>("chiragvijay.agent-coordinator")!.exports;
+    const ac = await vscode.extensions.getExtension<AgentCoordinatorApi>("chiragvijay.agent-coordinator")!.activate();
     const { readFileSync, appendFileSync } = await import("node:fs");
     const log = `${(await ac.snapshot()).project!.root}/chat.jsonl`;
     const line = (type: string, payload: unknown) => appendFileSync(log, `${JSON.stringify({ v: 1, ts: new Date().toISOString(), type, payload })}\n`);
