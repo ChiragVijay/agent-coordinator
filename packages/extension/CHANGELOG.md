@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The number on the icon** counts everything that waits for you: tasks that ask for approval, stopped, failed to merge or are ready to review, and new messages from the coordinator. Point at it to see which. Opening Home clears the messages, and a task counts until you deal with it.
+
 ## 0.2.0
 
 The first working release. The ones before it were placeholders.

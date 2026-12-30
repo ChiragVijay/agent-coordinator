@@ -286,6 +286,33 @@ describe("asking the coordinator", () => {
   });
 });
 
+describe("what the user has seen", () => {
+  it("is kept for every window, and through a restart", async () => {
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, null, new FakeAgent(), "one");
+    const two = await windowOn(root, null, new FakeAgent(), "two");
+    await one.chat.ask("What next?");
+    await one.idle();
+    expect(one.chat.unseen()).toEqual([[]]);
+    await two.chat.sync();
+    expect(two.chat.unseen()).toEqual([[]]);
+
+    // However often it is said, one line in the log is enough.
+    await Promise.all([two.chat.seen(), two.chat.seen()]);
+    await two.chat.seen();
+    expect(two.types().filter((t) => t === "seen")).toHaveLength(1);
+    await one.chat.sync();
+    expect(one.chat.unseen()).toEqual([]);
+    expect((await windowOn(root, null, new FakeAgent(), "three")).chat.unseen()).toEqual([]);
+
+    // It is no turn: the same agent goes on, and the next answer is new again.
+    await one.chat.ask("And then?");
+    await one.idle();
+    expect(one.agent.sessions).toHaveLength(1);
+    expect(one.chat.unseen()).toEqual([[]]);
+  });
+});
+
 describe("stopping", () => {
   it("keeps what had been said", async () => {
     const w = await open();

@@ -1,5 +1,5 @@
 import * as assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import type { AppState, ChatEvent, HostMessage, WebviewMessage } from "@agent-coordinator/core";
@@ -132,6 +132,27 @@ describe("the coordinator in VS Code", () => {
     } finally {
       await send({ type: "saveSettings", settings: { tasksAtOnce: 5 } });
     }
+  });
+
+  it("counts an answer nobody has seen on the icon, until it is seen in any window", async () => {
+    const news = () => /(\d+) new messages? from the coordinator/.exec(ac.badge()?.tooltip ?? "")?.[1] ?? null;
+    const counts = async (n: string | null) => {
+      for (const end = Date.now() + 20_000; news() !== n; ) {
+        if (Date.now() > end) assert.fail(`the badge is ${JSON.stringify(ac.badge())}, not ${n}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    await ask("say: Here you are.");
+    await counts("1");
+    // A page that shows the conversation in a sidebar that is not there has not been seen by anyone.
+    await send({ type: "showsChat", shows: true });
+    await send({ type: "refresh" });
+    await counts("1");
+    await send({ type: "showsChat", shows: false });
+    const log = path.join((await ac.snapshot()).project!.root, "chat.jsonl");
+    appendFileSync(log, `${JSON.stringify({ v: 1, ts: new Date().toISOString(), type: "seen", payload: {} })}\n`);
+    await counts(null);
+    assert.ok(!(await chat()).some((e) => e.type === "seen"), "the views have nothing to show for it");
   });
 
   it("creates a thread with its first message, and lands in it", async () => {

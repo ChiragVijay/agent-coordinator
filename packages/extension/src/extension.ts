@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { type AppState, type HostMessage, messageOf, type ThreadEvent } from "@agent-coordinator/core";
+import { type AppState, type Badge, type HostMessage, messageOf, type ThreadEvent } from "@agent-coordinator/core";
 import { Controller } from "./controller";
 import { RevisionContentProvider } from "./diffView";
 import { HomeViewProvider } from "./homeView";
@@ -15,6 +15,8 @@ export interface AgentCoordinatorApi {
   receive(message: unknown): Promise<void>;
   /** The state the sidebar would be shown now. */
   snapshot(): Promise<AppState>;
+  /** The number on the sidebar's icon and what it is made of, or null when there is none. */
+  badge(): Badge | null;
   /** A thread's stored history. */
   events(threadId: string): Promise<ThreadEvent[]>;
   /** Called with every message the sidebar is sent. */
@@ -61,6 +63,7 @@ export function activate(context: vscode.ExtensionContext): AgentCoordinatorApi 
   return {
     receive: (m) => c.receive(m),
     snapshot: () => c.snapshot(),
+    badge: () => c.badge(),
     events: (id) => c.threadEvents(id),
     onDidPost: (listener) => c.onDidPost(listener),
   };

@@ -7,7 +7,10 @@ import {
   type AgentId,
   type AgentStatus,
   AppState,
-  count,
+  type Badge,
+  badgeOf,
+  hasTurnInProgress,
+  isDealtWith,
   type HostMessage,
   type MemoryView,
   type MergeFailure,
@@ -21,6 +24,7 @@ import {
   type Thread,
   type ThreadEvent,
   waitsFor,
+  wantOf,
   WebviewMessage,
 } from "@agent-coordinator/core";
 import {
@@ -93,6 +97,8 @@ export class Controller implements vscode.Disposable {
   private view: vscode.WebviewView | null = null;
   /** Its page is loaded and listening. VS Code drops the page while the sidebar is hidden. */
   private viewReady = false;
+  /** Its page is on Home, with the conversation in it. */
+  private showsChat = false;
   /** What to show the user as soon as the page is there. */
   private waiting: HostMessage[] = [];
   /** The state the page has, to send it only when it changed. */
@@ -188,7 +194,10 @@ export class Controller implements vscode.Disposable {
       vscode.workspace.onDidChangeWorkspaceFolders(() => void this.reload()),
       // Coming back to this window: pick up what the other windows did meanwhile.
       vscode.window.onDidChangeWindowState((e) => {
-        if (e.focused) this.others.schedule(0);
+        if (!e.focused) return;
+        this.others.schedule(0);
+        // Home may be in front of the user again, with an answer that came while they were away.
+        this.schedulePush();
       }),
       watchForCodex({
         looking: () => this.scanning,
@@ -326,7 +335,10 @@ export class Controller implements vscode.Disposable {
         activity: (threadId, text) => this.live.activity(threadId, text),
         failed: (_id, err) => this.notifyError(err),
         finished: (id, status) => void this.onFinished(threads, id, status),
-        freed: () => this.runQueue(),
+        freed: () => {
+          this.runQueue();
+          this.schedulePush();
+        },
         setupStarts: (id) => this.setupOutput.start(id),
         defaultModel: () => readSettings().taskModel,
       });
@@ -530,12 +542,12 @@ export class Controller implements vscode.Disposable {
   /** Connects the sidebar. VS Code makes a new one when the user moves it. */
   attach(view: vscode.WebviewView): void {
     this.view = view;
-    this.viewReady = false;
+    this.viewReady = this.showsChat = false;
     const subs = [
       view.webview.onDidReceiveMessage((raw: unknown) => void this.receive(raw)),
       view.onDidChangeVisibility(() => {
         // Messages to a page that is gone would pile up and arrive, stale, at the next one.
-        if (!view.visible) this.viewReady = false;
+        if (!view.visible) this.viewReady = this.showsChat = false;
       }),
       view.onDidDispose(() => {
         for (const s of subs) s.dispose();
@@ -568,12 +580,40 @@ export class Controller implements vscode.Disposable {
     else this.waiting.push(message);
   }
 
-  /** The number of threads waiting for the user, on the sidebar's icon. */
-  private showBadge(): void {
-    if (!this.view) return;
+  /**
+   * What waits for the user, for the number on the sidebar's icon: the threads under "Needs you",
+   * and the coordinator's answers they have not seen (see `badgeOf`).
+   */
+  badge(): Badge | null {
     const threads = this.ws?.threads;
-    const n = threads?.list().filter((t) => t.status === "awaiting-approval" && threads.leases.holds(t.id)).length ?? 0;
-    if (n) this.view.badge = { value: n, tooltip: `${count(n, "task")} waiting for your approval` };
+    const list = threads?.list() ?? [];
+    const now = {
+      stats: threads ? this.worktrees.changes(threads) : {},
+      // Its agent may be starting: at work, though the thread itself is still idle.
+      merging: [...this.merging, ...list.filter((t) => t.status === "idle" && this.runner?.isBusy(t.id)).map((t) => t.id)],
+      mergeFailed: Object.fromEntries(this.mergeFailed),
+      // The window that runs the turn is the one that can answer its agent.
+      elsewhere: list.filter((t) => hasTurnInProgress(t) && !threads?.leases.holds(t.id)).map((t) => t.id),
+    };
+    const wants = new Map(
+      list.flatMap((t) => {
+        const want = wantOf(now, t);
+        return want ? [[t.id, want] as const] : [];
+      }),
+    );
+    return badgeOf(wants, this.seesChat() ? [] : this.coordinator.unseen(), new Set(list.filter(isDealtWith).map((t) => t.id)));
+  }
+
+  /** The conversation on Home is in front of the user. */
+  private seesChat(): boolean {
+    return this.showsChat && this.view?.visible === true && vscode.window.state.focused;
+  }
+
+  private showBadge(): void {
+    if (this.seesChat()) void this.coordinator.seen();
+    if (!this.view) return;
+    const badge = this.badge();
+    if (badge) this.view.badge = badge;
     // VS Code keeps showing the last badge when it is set back to undefined; a zero takes it away.
     else if (this.view.badge) this.view.badge = { value: 0, tooltip: "" };
   }
@@ -686,7 +726,8 @@ export class Controller implements vscode.Disposable {
     } catch (err) {
       this.notifyError(err);
     } finally {
-      this.post({ type: "busy", busy: false });
+      // The page tells this by itself, also in the middle of something the user asked for.
+      if (parsed.data.type !== "showsChat") this.post({ type: "busy", busy: false });
     }
   }
 
@@ -694,6 +735,9 @@ export class Controller implements vscode.Disposable {
     switch (msg.type) {
       case "ready":
         return this.greet();
+      case "showsChat":
+        this.showsChat = msg.shows;
+        return this.schedulePush();
       case "refresh":
         return this.reload();
       case "openMemoryFile":

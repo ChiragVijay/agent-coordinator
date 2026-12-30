@@ -76,6 +76,8 @@ export const ChatEvent = z.discriminatedUnion("type", [
       by: Editor.default("user"),
     }),
   }),
+  /** The user has had the conversation in front of them up to here, in any window. */
+  z.object({ ...base, type: z.literal("seen"), payload: z.object({}) }),
   z.object({ ...base, type: z.literal("memory-undone"), payload: z.object({ changeId: z.string() }) }),
   /** How full the conversation is, as of this answer. */
   z.object({ ...base, type: z.literal("usage"), payload: z.object({ usage: ThreadUsage }) }),
