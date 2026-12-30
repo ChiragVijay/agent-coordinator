@@ -4,7 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MergeFailure, WebviewMessage } from "@agent-coordinator/core";
+import type { ChatEvent, MergeFailure, WebviewMessage } from "@agent-coordinator/core";
 import { setDevHost } from "../src/host";
 import { CHAT_BOX, TASK_BOX, threadBox, useStore } from "../src/store";
 import { click, close, control, nameOf, open, pass, press, problems, reopen, text, type } from "./app";
@@ -165,6 +165,21 @@ describe("the whole way through", () => {
     onHost({ type: "state", state: { ...app!, hold: null, threads: app!.threads.map((t) => (t.limited ? { ...t, limited: { ...t.limited, until: past } } : t)) } });
     await pass(50);
     expect(text()).toMatch(/It has reset since\.Resume/);
+    // It went on, and that failed for another reason.
+    const soon = new Date(Date.now() + 120_000).toISOString();
+    onHost({ type: "state", state: { ...app!, hold: null, threads: app!.threads.map((t) => (t.limited ? { ...t, limited: { ...t.limited, until: soon, why: "error" }, resume: { auto: true, tries: 1 } } : t)) } });
+    await pass(50);
+    expect(text()).toMatch(/Going on after the usage limit did not work\. It tries again by itself at .*Try nowDon't resume by itself/);
+    check();
+  });
+
+  it("says that the coordinator tries again when going on failed for another reason", async () => {
+    await open("?plan=out");
+    const now = new Date().toISOString();
+    const add = (type: string, payload: object) => ({ v: 1, ts: now, type, payload }) as ChatEvent;
+    useStore.getState().onHost({ type: "appendChat", events: [add("resumed", { by: "app" }), add("turn-complete", { status: "failed", error: "stream disconnected" })] });
+    await pass(50);
+    expect(text()).toMatch(/It tries again by itself at .*Don't resume by itself/);
     check();
   });
 

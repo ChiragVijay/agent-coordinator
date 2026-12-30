@@ -128,6 +128,8 @@ export class CodexSession implements AgentSession {
   private turnErrorCode: unknown = null;
   /** What this turn heard about the plan. When the turn ends for want of more, this says until when. */
   private limits: CodexRateLimits | null = null;
+  /** The model that was chosen for the turn. Null is Codex's default. */
+  private chosen: string | null = null;
   private interrupting = false;
   private disposing: Promise<void> | null = null;
   private exited = false;
@@ -215,6 +217,7 @@ export class CodexSession implements AgentSession {
   /** What to tell Codex about the model: nothing, as long as nobody has chosen one. */
   private async model(): Promise<{ model?: string; effort?: string }> {
     const choice: ModelChoice = this.opts.model?.() ?? NO_CHOICE;
+    this.chosen = choice.model;
     if (!choice.model && !choice.effort && !this.named && !this.resumed) return {};
     const catalog = await readModels(this.rpc, this.opts.cwd);
     const { model, effort } = catalog ? resolveModel(catalog, choice) : choice;
@@ -402,7 +405,7 @@ export class CodexSession implements AgentSession {
           if (event) this.emit(event);
         }
         const error = turn.error?.message ?? this.turnError;
-        const limit = status === "failed" ? planLimit(turn.error?.codexErrorInfo ?? this.turnErrorCode, error, this.limits) : null;
+        const limit = status === "failed" ? planLimit(turn.error?.codexErrorInfo ?? this.turnErrorCode, error, this.limits, this.chosen) : null;
         this.emit({ type: "turn-complete", payload: { turnId: turn.id ?? this.turnId, status, error, ...(limit && { limit }) } });
         if (turn.id) this.finishedTurns.add(turn.id);
         this.turnId = null;

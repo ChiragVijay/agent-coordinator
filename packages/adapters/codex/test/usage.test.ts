@@ -6,7 +6,7 @@ const NOW = new Date(2026, 0, 1, 14, 30);
 const sec = (minutes: number) => Math.round(NOW.getTime() / 1000) + minutes * 60;
 const iso = (minutes: number) => new Date(sec(minutes) * 1000).toISOString();
 const window = (usedPercent: number, windowDurationMins: number | null, minutes: number | null) => ({ usedPercent, windowDurationMins, resetsAt: minutes === null ? null : sec(minutes) });
-const until = (limits: CodexRateLimits | null, message: string | null = null) => planLimit("usageLimitExceeded", message, limits, NOW);
+const until = (limits: CodexRateLimits | null, message: string | null = null) => planLimit("usageLimitExceeded", message, limits, "big", NOW);
 
 describe("until when the plan has run out", () => {
   it("is when the last of the limits that are used up resets", () => {
@@ -32,12 +32,12 @@ describe("until when the plan has run out", () => {
   });
 
   it("is told apart when only one model has run out", () => {
-    expect(until({ limitId: "codex_other", primary: window(100, 10080, 67) }, "You’ve hit your usage limit for GPT-X. Switch to another model now, or try again at 3:37 PM.")).toEqual({ resetsAt: iso(67), model: true });
+    expect(until({ limitId: "codex_other", primary: window(100, 10080, 67) }, "You’ve hit your usage limit for GPT-X. Switch to another model now, or try again at 3:37 PM.")).toEqual({ resetsAt: iso(67), model: "big" });
   });
 
   it("is nothing for other errors, and not known when a key has run out", () => {
-    for (const code of ["rateLimitExceeded", "serverOverloaded", { httpConnectionFailed: { httpStatusCode: 429 } }, null, undefined]) expect(planLimit(code, "x", { primary: window(100, 300, 60) }, NOW)).toBeNull();
-    expect(planLimit("organizationSpendLimitExceeded", "Your API organization has reached its spend limit.", null, NOW)).toEqual({ resetsAt: null });
+    for (const code of ["rateLimitExceeded", "serverOverloaded", { httpConnectionFailed: { httpStatusCode: 429 } }, null, undefined]) expect(planLimit(code, "x", { primary: window(100, 300, 60) }, "big", NOW)).toBeNull();
+    expect(planLimit("organizationSpendLimitExceeded", "Your API organization has reached its spend limit.", null, "big", NOW)).toEqual({ resetsAt: null });
   });
 });
 

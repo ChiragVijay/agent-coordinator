@@ -20,7 +20,7 @@ export class Attention implements vscode.Disposable {
   /** Threads whose open question the user has been told about. */
   private readonly told = new Set<string>();
   /** When the user was last told that the plan ran out, and until when. */
-  private last: { at: number; until: number | null } | null = null;
+  private last: { at: number; until: number | null; why: string } | null = null;
 
   constructor(
     private readonly find: (threadId: string) => Thread | null,
@@ -60,12 +60,13 @@ export class Attention implements vscode.Disposable {
     const now = Date.now();
     const until = resumesAt === null ? null : Date.parse(resumesAt);
     const { last } = this;
-    if (last && (until === null || last.until === null ? until === last.until && now - last.at < SAME_MS : Math.abs(until - last.until) < SAME_MS)) return;
-    this.last = { at: now, until };
+    if (last && why === last.why && (until === null || last.until === null ? until === last.until && now - last.at < SAME_MS : Math.abs(until - last.until) < SAME_MS)) return;
+    // It is about to be tried again, and the user knows of the limit before it.
     if (why === "error") return;
+    this.last = { at: now, until, why };
     const when = resumesAt && new Date(resumesAt).toLocaleString(undefined, { ...(new Date(resumesAt).toDateString() !== new Date().toDateString() && { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" });
     this.soon(PLAN, () =>
-      this.show(when ? `${why === "model" ? "A model's usage limit is reached" : "Your Codex plan has run out"}. Work goes on by itself after it resets, at ${when}.` : "Codex's usage limit is reached, so work has stopped.", true, { type: "navigate", view: "threads" }),
+      this.show(when ? `${why === "model" ? "A model's usage limit is reached" : "Your Codex plan has run out"}. Work goes on by itself after it resets, at ${when}.` : why === "model" ? "A model's usage limit is reached, so a task has stopped." : "Codex's usage limit is reached, so work has stopped.", true, { type: "navigate", view: "threads" }),
     );
   }
 

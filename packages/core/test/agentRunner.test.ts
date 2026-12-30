@@ -485,7 +485,7 @@ describe("when the plan runs out", () => {
     const a = await w.threads.create({ name: "A", agent: "codex", place: "read-only", model: small });
     await w.runner.send(a.id, "A");
     w.agents[0]!.event(started("1"));
-    w.agents[0]!.event({ type: "turn-complete", payload: { turnId: "1", status: "failed", error: "limit", limit: { resetsAt: inAnHour(), model: true } } } as AgentEvent);
+    w.agents[0]!.event({ type: "turn-complete", payload: { turnId: "1", status: "failed", error: "limit", limit: { resetsAt: inAnHour(), model: "small" } } } as AgentEvent);
     await paused(w, a);
     const queued = (name: string) => ({ name, agent: "codex" as const, place: "read-only" as const, queued: { text: name, by: "coordinator" as const, after: null } });
     await w.threads.create({ ...queued("Same"), model: small });

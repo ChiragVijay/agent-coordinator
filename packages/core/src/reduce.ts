@@ -1,5 +1,5 @@
 import { count } from "./ids";
-import { limitAfter, triesAfter } from "./limits";
+import { limitAfter, resetAfter, triesAfter } from "./limits";
 import type { Thread, ThreadEvent, ThreadStatus } from "./schema";
 
 /**
@@ -86,7 +86,8 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
         pendingApprovals: [],
         note: event.payload.status === "failed" ? (event.payload.error ?? "The turn failed") : null,
         // Without a turn of its own the agent could not even start, which another try would not change.
-        limited: event.payload.status === "failed" ? limitAfter(event.payload.limit, event.ts, event.payload.turnId === null ? 0 : t.resume.tries) : null,
+        limited: event.payload.status === "failed" ? limitAfter(event.payload.limit, event.ts, event.payload.turnId === null ? 0 : t.resume.tries, t.resume.reset) : null,
+        resume: { ...t.resume, reset: resetAfter(event.payload.limit, event.ts, t.resume.reset) },
       };
     case "error":
       return { ...t, note: event.payload.message, markedDone: false };
@@ -102,7 +103,7 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
 const OVER: Pick<Thread, "limited" | "resume"> = { limited: null, resume: { auto: null, tries: 0 } };
 
 /** The agent got something done, so going on worked. */
-const gotOn = (t: Thread): Thread => ({ ...t, workedAt: t.turnAt, resume: { ...t.resume, tries: 0 } });
+const gotOn = (t: Thread): Thread => ({ ...t, workedAt: t.turnAt, resume: { ...t.resume, tries: 0, reset: undefined } });
 
 /** The start of a message, on one line. */
 function start(text: string): string {

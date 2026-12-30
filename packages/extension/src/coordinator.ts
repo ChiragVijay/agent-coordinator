@@ -59,7 +59,10 @@ export class Coordinator implements vscode.Disposable {
   /** Follows the open project. An answer under way goes on when the same project is opened again. */
   async open(ws: Workspace | null, cwd: string): Promise<void> {
     const key = ws && JSON.stringify([ws.store.root, cwd]);
-    if (ws && this.chat && key === this.key) return this.chat.use(ws);
+    if (ws && this.chat && key === this.key) {
+      this.chat.use(ws);
+      return this.recall();
+    }
     await this.close("The coordinator was stopped when the project was reloaded.");
     if (!ws) return;
     const { host } = this;
@@ -87,18 +90,14 @@ export class Coordinator implements vscode.Disposable {
           // The end of the log, as earlier ones in it may be long over.
           const limit = this.chat?.limit();
           for (const e of events) {
-            if (startsTurn(e)) host.turn("began", e.ts);
-            else if (e.type === "agent-message") host.turn("worked", e.ts);
+            if (this.following) this.noteTurn(e);
             if (e.type === "user-message") this.answering = here ? "user" : null;
             else if (e.type === "threads-finished") this.answering = here ? "news" : null;
             else if (e.type === "resumed") this.answering = !here ? null : this.chat?.about() === "threads-finished" ? "news" : "user";
             // It went on by itself, so there is nothing to come back for yet.
             else if (e.type === "suggestion-done" && e.payload.by === "coordinator" && this.answering === "news") this.answering = null;
             else if (e.type === "turn-complete") {
-              if (limit?.at === e.ts) {
-                // On opening the project, the next turn shows whether there is more by now, when no time was said.
-                if (this.following || limit.until) host.planRanOut(limit, this.answering !== null);
-              }
+              if (this.following && limit?.at === e.ts) host.planRanOut(limit, this.answering !== null);
               else if (this.answering && e.payload.status !== "interrupted") host.answered(e.payload.status === "failed", this.answering === "news");
               this.answering = null;
             }
@@ -124,6 +123,20 @@ export class Coordinator implements vscode.Disposable {
     }
     await this.sync();
     this.following = true;
+    this.recall();
+  }
+
+  /** Tells what the log says of the plan, for tasks that were opened after it was read. */
+  private recall(): void {
+    for (const e of this.chat?.history() ?? []) this.noteTurn(e);
+    const limit = this.chat?.limit();
+    // Without a time, the next turn shows whether there is more by now.
+    if (limit?.until) this.host.planRanOut(limit, false);
+  }
+
+  private noteTurn(e: ChatEvent): void {
+    if (startsTurn(e)) this.host.turn("began", e.ts);
+    else if (e.type === "agent-message") this.host.turn("worked", e.ts);
   }
 
   state(): ChatState {

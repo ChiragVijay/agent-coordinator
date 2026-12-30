@@ -91,7 +91,7 @@ export const ChatEvent = z.discriminatedUnion("type", [
   }),
   /** The plan's limit had stopped the last turn. It goes on: at the reset, or because the user asked. */
   z.object({ ...base, type: z.literal("resumed"), payload: z.object({ by: z.enum(["app", "user"]) }) }),
-  /** Threads that finished while the plan had run out. The coordinator hears of them once there is more. */
+  /** Threads that finished while the coordinator could not be told, as the plan had run out. It hears of them later. */
   z.object({ ...base, type: z.literal("news"), payload: z.object({ threads: z.array(FinishedThread) }) }),
   /** Whether that happens by itself, when the user chose it for the turn that was stopped. */
   z.object({ ...base, type: z.literal("auto-resume"), payload: z.object({ on: z.boolean() }) }),

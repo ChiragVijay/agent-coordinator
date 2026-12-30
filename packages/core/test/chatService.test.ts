@@ -1001,7 +1001,27 @@ describe("when the plan runs out", () => {
     expect(two.chat.hasNews()).toBe(false);
     await two.chat.goOn("app");
     await pause();
-    expect(two.types().filter((x) => x === "threads-finished")).toHaveLength(1);
+    // What the user had asked comes first.
+    expect(two.types().filter((x) => ["resumed", "threads-finished"].includes(x))).toEqual(["resumed", "threads-finished"]);
+  });
+
+  it("keeps news to itself for as long as the user's question waits for their word", async () => {
+    const w = await open(tempRepo());
+    const t = await w.ws.threads!.create({ name: "Fix login", agent: "codex" });
+    w.agent.onSend = (s) => s.runOut(inAnHour());
+    await w.chat.ask("One");
+    await w.idle();
+    await w.chat.setAutoResume(false);
+    await w.chat.report({ id: t.id, name: t.name, status: "completed" });
+    later(HOUR + 60_000);
+    await w.chat.sync();
+    await w.chat.goOn("app");
+    await pause();
+    expect([w.agent.last.sent.length, w.chat.limit() !== null, w.chat.hasNews()]).toEqual([1, true, true]);
+    w.agent.onSend = (s) => (s.say("Fine.", `m${s.sent.length}`), s.end());
+    await w.chat.goOn("user");
+    await w.until(() => w.types().includes("threads-finished") && !w.chat.state().running);
+    expect(w.chat.hasNews()).toBe(false);
   });
 
   it("does not keep trying every few seconds when the agent is not ready", async () => {

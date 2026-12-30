@@ -117,8 +117,8 @@ export function updateUsage(known: UsageReport | null, limits: CodexRateLimits):
   return JSON.stringify(next) === JSON.stringify(known) ? known : next;
 }
 
-/** Why a turn failed, when that is because the plan ran out. Null for any other error. */
-export function planLimit(code: unknown, message: string | null, limits: CodexRateLimits | null, now = new Date()): PlanLimit | null {
+/** Why a turn on `model` failed, when that is because the plan ran out. Null for any other error. */
+export function planLimit(code: unknown, message: string | null, limits: CodexRateLimits | null, model: string | null, now = new Date()): PlanLimit | null {
   if (!RAN_OUT.has(code)) return null;
   const said = message ? timeIn(message, now) : null;
   const used = limits ? windowsOf(limits).filter((w) => w.usedPercent >= 100 && !(w.resetsAt && Date.parse(w.resetsAt) <= now.getTime())) : [];
@@ -127,8 +127,8 @@ export function planLimit(code: unknown, message: string | null, limits: CodexRa
   // More than one can be used up, and then all of them have to reset.
   const last = used.some((w) => !w.resetsAt) ? null : (used.map((w) => w.resetsAt!).sort().at(-1) ?? null);
   // Its words for a model with a limit of its own. The plan itself can have plenty left.
-  const model = !!message && /usage limit for .+ switch to another model/i.test(message);
-  return { resetsAt: (named && named.resetsAt) || last || said, ...(model && { model }) };
+  const own = !!message && /usage limit for .+ switch to another model/i.test(message);
+  return { resetsAt: (named && named.resetsAt) || last || said, ...(own && { model }) };
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];

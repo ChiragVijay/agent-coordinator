@@ -47,21 +47,26 @@ export function triesAfter(by: "app" | "user", tries: number, until: string | nu
   return by === "app" ? tries + 1 : until ? Math.max(1, tries) : 0;
 }
 
+/** The reset that a failure at `at` leaves to wait for: the one it names, or else the last one that was named, if that is still to come. */
+export const resetAfter = (limit: PlanLimit | null | undefined, at: string, known: string | undefined): string | undefined =>
+  [limit?.resetsAt, known].find((r) => r && Date.parse(r) > Date.parse(at)) ?? undefined;
+
 /**
  * What a turn that failed at `at` waits for. Null when that is nothing: it was no limit. Going on
  * after a limit can also fail because the computer just woke up and is not online yet, so that is
- * tried again too.
+ * tried again too. `known` is the last reset that was named before.
  */
-export function limitAfter(limit: PlanLimit | null | undefined, at: string, tries: number): Thread["limited"] {
-  if (limit) return { at, until: retryAt(limit, at, tries), why: limit.model ? "model" : "plan" };
-  const until = tries ? retryAt({ resetsAt: null }, at, tries) : null;
-  return until ? { at, until, why: "error" } : null;
+export function limitAfter(limit: PlanLimit | null | undefined, at: string, tries: number, known?: string): Thread["limited"] {
+  if (!limit && !tries) return null;
+  const until = retryAt({ resetsAt: resetAfter(limit, at, known) ?? null }, at, tries);
+  if (!limit) return until ? { at, until, why: "error" } : null;
+  return limit.model === undefined ? { at, until, why: "plan" } : { at, until, why: "model", model: limit.model };
 }
 
 /** When there is more of the model that a queued thread would use, if that ran out for another thread. `usual` is the model in the settings. */
 export function modelBack(t: Thread, threads: readonly Thread[], usual: ModelChoice, now = Date.now()): string | null {
-  const model = (x: Thread) => layered(usual, x.model).model;
-  const until = threads.flatMap((x) => (x.id !== t.id && x.limited?.why === "model" && x.limited.until && model(x) === model(t) ? [x.limited.until] : []));
+  const { model } = layered(usual, t.model);
+  const until = threads.flatMap((x) => (x.id !== t.id && x.limited?.why === "model" && x.limited.until && (x.limited.model ?? null) === model ? [x.limited.until] : []));
   return until.filter((u) => !hasReset(u, now)).sort().at(-1) ?? null;
 }
 
@@ -74,15 +79,22 @@ export interface ChatLimit extends NonNullable<Thread["limited"]> {
 export function chatLimit(events: readonly ChatEvent[], auto: boolean, now = Date.now()): ChatLimit | null {
   let limited: Thread["limited"] = null;
   let tries = 0;
+  let known: string | undefined;
   let own: boolean | null = null;
   for (const e of events.slice(Math.max(0, events.findLastIndex(isAsk)))) {
-    if (e.type === "agent-message") tries = 0;
+    if (e.type === "agent-message") {
+      tries = 0;
+      known = undefined;
+    }
     else if (e.type === "auto-resume") own = e.payload.on;
     else if (e.type === "restarted") limited = null;
     else if (e.type === "resumed") {
       tries = triesAfter(e.payload.by, tries, limited?.until ?? null);
       limited = null;
-    } else if (e.type === "turn-complete") limited = e.payload.status === "failed" ? limitAfter(e.payload.limit, e.ts, tries) : null;
+    } else if (e.type === "turn-complete") {
+      limited = e.payload.status === "failed" ? limitAfter(e.payload.limit, e.ts, tries, known) : null;
+      known = resetAfter(e.payload.limit, e.ts, known);
+    }
   }
   return limited && { ...limited, resumesAt: limited.until && (own ?? auto) && !isStale(limited.until, now) ? limited.until : null };
 }

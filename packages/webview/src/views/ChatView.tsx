@@ -336,7 +336,9 @@ const Conversation = memo(function Conversation({
         );
       }
       case "turn-complete":
-        if (e.payload.limit) return i === end && !busy ? <ChatPaused key={i} events={events} error={e.payload.error} blocked={!canAct} /> : <p key={i} className="event">Paused: {e.payload.error}</p>;
+        // Going on after a limit can fail for another reason, and is tried again as well.
+        if (i === end && !busy && chatLimit(events, true)) return <ChatPaused key={i} events={events} error={e.payload.error} blocked={!canAct} />;
+        if (e.payload.limit) return <p key={i} className="event">Paused: {e.payload.error}</p>;
         return <TurnEnd key={i} event={e} retry={i === events.length - 1 && canAct && !busy ? lastAsked(events) : null} />;
       default:
         return null;

@@ -86,7 +86,10 @@ export class OtherWindows implements vscode.Disposable {
       // This window's agent process has an older copy of the thread; start afresh next time.
       await this.host.runner()?.forget(t.id);
     }
-    for (const id of await threads.syncNew()) touched.push(id);
+    for (const id of await threads.syncNew()) {
+      touched.push(id);
+      this.host.runner()?.observe(id, (await threads.events(id)).records);
+    }
     // A window that was running a turn may have closed: its turn ends here as interrupted.
     for (const { id, events } of await threads.settleOrphans()) {
       touched.push(id);

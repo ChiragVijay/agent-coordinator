@@ -181,11 +181,12 @@ export class ChatService {
   private async tellFinished(): Promise<void> {
     // If another window owns an open turn, sync() wakes us when it ends.
     if (this.turn || this.log.open || this.waiting || this.disposed || !this.hasNews()) return;
-    if (this.hooks.held?.() || this.paused()) {
-      // It would only fail. `goOn` comes back to it, in whichever window is open by then.
-      const threads = [...this.finished.values()];
-      this.finished.clear();
-      if (threads.length) await this.log.write([{ type: "news", payload: { threads } }]);
+    const limit = this.limit();
+    if (limit || this.hooks.held?.()) {
+      await this.keepNews([...this.finished.values()]);
+      // The turn that was stopped comes first, or stays the user's to go on with. Otherwise this
+      // would only fail. `goOn` comes back to it, in whichever window is open by then.
+      if (limit?.resumesAt && hasReset(limit.resumesAt)) await this.goOn("app");
       return;
     }
     const kept = this.keptNews();
@@ -202,10 +203,15 @@ export class ChatService {
       for (const t of threads) if (!kept.some((k) => k.id === t.id)) this.finished.set(t.id, t);
     } catch (err) {
       this.notBefore = Date.now() + TRY_AGAIN_MS;
-      // Another window's turn comes first: `sync` tries again after it. Nobody typed this, so nobody is waiting.
-      if (this.log.open) for (const t of threads) this.finished.set(t.id, this.finished.get(t.id) ?? t);
+      // Nobody typed this, so nobody is waiting: it is told later, as after another window's turn.
+      await this.keepNews(threads.filter((t) => !kept.some((k) => k.id === t.id)));
       this.hooks.log(`the coordinator could not be told that ${threads.map((t) => t.name).join(", ")} finished: ${messageOf(err)}`);
     }
+  }
+
+  /** The conversation as it is in the log. */
+  history(): readonly ChatEvent[] {
+    return this.log.events;
   }
 
   /** Set when the plan's limit stopped the last turn. */
@@ -223,7 +229,12 @@ export class ChatService {
     return this.finished.size > 0 || this.keptNews().length > 0;
   }
 
-  /** Those among them that the log keeps, as they finished while the plan had run out. */
+  private async keepNews(threads: Finished[]): Promise<void> {
+    this.finished.clear();
+    if (threads.length) await this.log.write([{ type: "news", payload: { threads } }]);
+  }
+
+  /** Those among them that the log keeps, as the coordinator could not be told yet. */
   private keptNews(): Finished[] {
     const kept = new Map<string, Finished>();
     for (const e of this.log.events) {
@@ -231,12 +242,6 @@ export class ChatService {
       else if (e.type === "threads-finished") for (const t of e.payload.threads) kept.delete(t.id);
     }
     return [...kept.values()];
-  }
-
-  /** The last turn was stopped by the plan's limit, and there is no more yet. */
-  private paused(): boolean {
-    const limit = this.limit();
-    return !!limit?.until && !hasReset(limit.until);
   }
 
   /**
