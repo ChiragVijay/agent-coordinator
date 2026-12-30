@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { type AppState, count, hasCopy, hasReset, modelBack, resumesAt, startsWithSetup, type Thread, waitsFor, type Want, wantOf, WANTS } from "@agent-coordinator/core";
+import { type AppState, count, hasCopy, hasReset, modelBack, notStarted, resumesAt, startsWithSetup, type Thread, waitsFor, type Want, wantOf, WANTS } from "@agent-coordinator/core";
 import { useStore } from "../store";
 import type { Mark } from "./Ring";
 import { unwrapped } from "./command";
@@ -45,7 +45,7 @@ export function markOf(now: Now, t: Thread): Mark {
   if (want) return want === "Stopped" || want === "Merge failed" ? want : "needs-you";
   if (t.status !== "idle" || busy(now, t)) return "running";
   if (goesOnAt(now, t)) return "paused";
-  return t.queued ? "queued" : "done";
+  return t.queued ? "queued" : notStarted(t) ? "not-started" : "done";
 }
 
 /** How a thread's card on Home names its state. */
@@ -54,7 +54,7 @@ export function cardState(now: Now, t: Thread): string {
   if (want) return want;
   if (t.merged) return "Merged";
   const mark = markOf(now, t);
-  return mark === "running" ? "Working" : mark === "paused" ? "Paused" : mark === "queued" ? "Queued" : mark === "archived" ? "Archived" : "Done";
+  return mark === "running" ? "Working" : mark === "paused" ? "Paused" : mark === "queued" ? "Queued" : mark === "not-started" ? "Not started" : mark === "archived" ? "Archived" : "Done";
 }
 
 /** What a queued thread waits for, as a whole sentence. */

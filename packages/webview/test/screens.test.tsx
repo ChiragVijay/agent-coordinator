@@ -407,6 +407,51 @@ describe("the whole way through", () => {
     check();
   });
 
+  it("takes back a queued message into the box, and sends it from there", async () => {
+    await open("?thread=store-docs");
+    const box = () => (control("Message Codex") as HTMLTextAreaElement).value;
+    await click("Take back");
+    expect(box()).toMatch(/^Write docs for the store/);
+    expect(document.activeElement).toBe(control("Message Codex"));
+    expect(text()).not.toMatch(/Queued\.|Take back|From the coordinator/);
+    expect(marks()[0]).toBe("Not started");
+    await click("Send");
+    await pass(4000);
+    expect(box()).toBe("");
+    expect(text().match(/Write docs for the store/g)).toHaveLength(1);
+    check();
+  });
+
+  it("shows and takes back what the coordinator has for a task at work", async () => {
+    await open("?thread=event-log-store&queue=next");
+    expect(text()).toMatch(/Working for.*From the coordinator · Waits until Codex is doneCover the truncated last line in a test too\.Take back/);
+    await click("Take back");
+    expect(text()).not.toContain("Waits until Codex is done");
+    expect((control("Message Codex") as HTMLTextAreaElement).value).toBe("Cover the truncated last line in a test too.");
+    expect(marks()[0]).toBe("Working");
+    check();
+  });
+
+  it("asks nothing more about a setup once its message was taken back", async () => {
+    await open("?thread=routing-evals&setup=failed");
+    await click("Take back");
+    expect(text()).not.toMatch(/Setup did not finish|Codex starts once/);
+    expect((control("Send") as HTMLButtonElement).disabled).toBe(false);
+    check();
+  });
+
+  it("offers it only where the message can still be taken back", async () => {
+    await open("?thread=routing-evals&setup=running");
+    expect(text()).toContain("Write the first ten routing evals.");
+    expect(text()).not.toContain("Take back");
+    await close();
+    await open("?thread=store-docs");
+    useStore.setState((s) => ({ app: { ...s.app!, elsewhere: ["store-docs"] } }));
+    await pass(20);
+    expect(text()).not.toContain("Take back");
+    check();
+  });
+
   it("changes every setting where it is, and starts the coordinator afresh", async () => {
     await open("?view=settings");
     const settings = () => useStore.getState().app!.settings;

@@ -74,12 +74,20 @@ export type Editor = z.infer<typeof Editor>;
 
 /** A message that waits: for a free slot, for the agent to finish what it is doing, or for `after`. */
 export const Queued = z.object({
+  /** Empty in the log when the user took the message back (see `TAKEN_BACK`). */
   text: z.string(),
   by: Editor,
   /** The task whose work this builds on: it starts once that one is merged, or done when it has nothing to merge. */
   after: z.string().nullable(),
 });
 export type Queued = z.infer<typeof Queued>;
+
+/**
+ * What the log gets when the user takes back the message that waits. Not an event of its own: 0.2.0
+ * would skip that one as damaged, and still send the message. It reads this as an empty message that
+ * waits for its own task, so there it never starts by itself either.
+ */
+export const TAKEN_BACK = (id: string, by: Editor): Queued => ({ text: "", by, after: id });
 
 /** What a task's copy of the repo gets before an agent works in it, as the user set it. */
 export const Setup = z.object({
@@ -119,6 +127,8 @@ export const Thread = z.object({
   place: Place.default("worktree"),
   /** Its next message, for as long as that waits. A new thread that waits has no worktree yet. */
   queued: Queued.nullable().default(null),
+  /** The user took back the last message that waited, and nothing was sent since. */
+  takenBack: z.boolean().optional(),
   /** Who sent the last message. The coordinator hears how the ones it sent ended. */
   askedBy: Editor.default("user"),
   /** The start of the last thing its agent said. */

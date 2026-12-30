@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { type AgentEvent, NO_SETUP, type Queued, type Setup } from "../src/index";
+import { type AgentEvent, NO_SETUP, type Queued, type Setup, TAKEN_BACK, type Thread, waitsFor } from "../src/index";
 import { type AgentAdapter, AgentRunner, GO_ON, openWorkspace, type SessionListener } from "../src/node/index";
 import { git, tempDir, tempRepo } from "./helpers";
 
@@ -88,6 +88,100 @@ describe("tasks in the user's folder", () => {
     expect(await two.runner.start(b.id)).toBe(true);
     expect(two.threads.get(b.id).queued).toBeNull();
     await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+});
+
+describe("taking back a message that waits", () => {
+  const waiting = (text: string, by: "user" | "coordinator" = "coordinator"): Queued => ({ text, by, after: null });
+
+  it("keeps a new task that never started, and sends only what the user writes next", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: waiting("build it") });
+    expect(await w.runner.takeBack(t.id)).toMatchObject({ text: "build it", events: [{ type: "queued" }] });
+    expect(w.threads.get(t.id)).toMatchObject({ queued: null, takenBack: true, worktreePath: null, status: "idle" });
+    expect(await w.runner.takeBack(t.id)).toEqual({ text: null, events: [] });
+    w.runner.startQueued(5);
+    await settled();
+    expect(w.sent).toEqual([]);
+    // It is free again, and the window closing and opening changes nothing.
+    expect(w.runner.isBusy(t.id)).toBe(false);
+    expect((await w.threads.load())[0]).toMatchObject({ queued: null, takenBack: true });
+
+    await w.runner.send(t.id, "build something else");
+    expect(w.sent).toEqual(["build something else"]);
+    expect(w.threads.get(t.id).takenBack).toBeUndefined();
+    await w.runner.dispose();
+  });
+
+  it("takes back what waits for the end of a turn, and leaves the turn alone", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    await w.runner.send(t.id, "first");
+    // On its way, but not in the log as a turn yet.
+    expect(await w.runner.takeBack(t.id)).toEqual({ text: null, events: [] });
+    w.agents[0]!.event(started("1"));
+    await expect.poll(() => w.threads.get(t.id).status).toBe("running");
+    await w.threads.queue(t.id, waiting("then this"));
+    expect((await w.runner.takeBack(t.id)).text).toBe("then this");
+    expect(w.threads.get(t.id)).toMatchObject({ status: "running", queued: null });
+    expect(w.threads.leases.holds(t.id)).toBe(true);
+    w.agents[0]!.event(ended("1"));
+    await expect.poll(() => w.finished).toEqual([[t.id, "completed"]]);
+    await settled();
+    expect(w.sent).toEqual(["first"]);
+    await w.runner.dispose();
+  });
+
+  it("is sent or taken back, never both, whichever window is first", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++) ids.push((await one.threads.create({ name: `T${i}`, agent: "codex", place: "read-only", queued: waiting(`go ${i}`) })).id);
+    const two = await windowOn(root, repo, 0);
+    const taken = await Promise.all(
+      ids.map(async (id, i) => {
+        const start = () => two.runner.start(id);
+        const take = () => one.runner.takeBack(id).then((r) => r.text, () => null);
+        const [, text] = i % 2 ? await Promise.all([start(), take()]) : await Promise.all([take(), start()]).then(([a, b]) => [b, a] as const);
+        return text;
+      }),
+    );
+    ids.forEach((_, i) => expect(two.sent.includes(`go ${i}`), `go ${i}`).toBe(taken[i] === null));
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("refuses while another window has the task", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const t = await one.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    const two = await windowOn(root, repo, 0);
+    await one.runner.send(t.id, "first");
+    await one.threads.queue(t.id, waiting("then this"));
+    await expect(two.runner.takeBack(t.id)).rejects.toThrow(/another VS Code window/);
+    expect(one.threads.get(t.id).queued?.text).toBe("then this");
+    expect(two.runner.isBusy(t.id)).toBe(false);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("sets up the copy again for the next message when the setup had failed", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 5, { command: "exit 1", files: [] });
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: waiting("build it", "user") });
+    await w.runner.start(t.id);
+    expect(w.threads.get(t.id)).toMatchObject({ setup: "failed", queued: { text: "build it" } });
+    expect((await w.runner.takeBack(t.id)).text).toBe("build it");
+    expect(w.threads.get(t.id)).toMatchObject({ setup: "due", queued: null, note: null });
+    await w.runner.send(t.id, "build it well");
+    expect(w.setups).toHaveLength(2);
+    expect(w.threads.get(t.id)).toMatchObject({ setup: "failed", queued: { text: "build it well" } });
+    await w.runner.dispose();
+  });
+
+  it("is written so that 0.2.0 does not send it either", () => {
+    // That version keeps the event as it is, and starts nothing that waits for a task which itself waits.
+    const read = { id: "a", place: "read-only", status: "idle", merged: null, queued: TAKEN_BACK("a", "user") } as unknown as Thread;
+    for (const place of ["read-only", "auto"] as const) expect(waitsFor({ ...read, place }, [{ ...read, place }])).not.toBeNull();
   });
 });
 

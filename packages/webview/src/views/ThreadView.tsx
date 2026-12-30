@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { agentLabel, type AgentStatus, count, hasTurnInProgress, setupWaits, type Thread, type Want } from "@agent-coordinator/core";
-import { Composer } from "../components/Composer";
+import { agentLabel, type AgentStatus, count, hasTurnInProgress, type Queued, setupWaits, type Thread, type Want } from "@agent-coordinator/core";
+import { Composer, focusComposer } from "../components/Composer";
 import { ContextRing } from "../components/ContextRing";
 import { ModelPicker } from "../components/ModelPicker";
 import { UserMessage } from "../components/Clamp";
@@ -47,9 +47,19 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
     if (byKey) document.querySelector<HTMLElement>(".page-head [aria-haspopup]")?.focus();
   };
 
-  // Until it starts, the message is not in the log.
   const setup = !!thread && settingUp(now, thread);
-  const queued = working && !setup ? null : thread?.queued;
+  const inTurn = !!thread && hasTurnInProgress(thread);
+  const starting = now.starting.includes(id);
+  // What waits is not in the log until it is sent, which happens while its agent starts.
+  const queued = starting && !setup ? null : thread?.queued;
+  const waitsHere = thread && queued && (
+    <Waiting
+      thread={thread}
+      queued={queued}
+      until={inTurn ? agentLabel(thread.agent) : null}
+      fixed={starting || elsewhere || merging || !!thread.merged || thread.status === "archived"}
+    />
+  );
   const label = thread ? agentLabel(thread.agent) : "";
   return (
     <div className="screen">
@@ -73,9 +83,10 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
             {/* A box of its own, so a streamed token does not lay out the whole history again. */}
             <div className="rows">
               <Timeline thread={thread} reading={reading} elsewhere={elsewhere} />
-              {queued && <UserMessage text={queued.text} from={queued.by === "coordinator" ? "From the coordinator" : undefined} />}
+              {!inTurn && waitsHere}
             </div>
             <Streaming id={id} status={thread.status} turn={reading.turn} />
+            {inTurn && waitsHere}
           </>
         )}
       </Follow>
@@ -106,6 +117,33 @@ export function ThreadView({ screen }: { screen: Extract<Screen, { at: "thread" 
         )
       )}
     </div>
+  );
+}
+
+/** The message that waits, which can be taken back until the agent gets it. */
+function Waiting({ thread: t, queued, until, fixed }: { thread: Thread; queued: Queued; until: string | null; fixed: boolean }) {
+  const [taking, take] = usePending(queued.text);
+  const coordinator = queued.by === "coordinator" ? "From the coordinator" : null;
+  const waits = until && `Waits until ${until} is done`;
+  return (
+    <UserMessage text={queued.text} from={[coordinator, waits].filter(Boolean).join(" · ") || undefined}>
+      {!fixed && (
+        <button
+          type="button"
+          className="line-btn"
+          disabled={taking}
+          title="It is not sent, and its text goes into the message box"
+          onClick={() => {
+            take();
+            send({ type: "takeBack", id: t.id });
+            focusComposer();
+          }}
+        >
+          <Icon name="undo" />
+          Take back
+        </button>
+      )}
+    </UserMessage>
   );
 }
 

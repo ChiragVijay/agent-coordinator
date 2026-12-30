@@ -4,7 +4,7 @@ import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
 import { setupWaits, startsWithSetup } from "../queue";
-import { type AgentId, hasCopy, hasSetup, type MergeStrategy, NO_SETUP, type Place, type Queued, type Setup, type SetupState, type Thread, type ThreadEvent } from "../schema";
+import { type AgentId, hasCopy, hasSetup, type MergeStrategy, NO_SETUP, type Place, type Queued, type Setup, type SetupState, TAKEN_BACK, type Thread, type ThreadEvent } from "../schema";
 import { exists, isAmongFolders, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
 import { TurnLeases } from "./lease";
@@ -336,6 +336,25 @@ export class ThreadService {
       if (t.merged) throw new ThreadError("This task was merged. Start a new task to keep going.");
       const text = [t.queued?.text, message.text].filter(Boolean).join("\n\n");
       return this.commitAll(id, [{ type: "queued", payload: { ...message, text, after: message.after ?? t.queued?.after ?? null } }]);
+    });
+  }
+
+  /**
+   * Takes back the message that waits, and returns its text. Null when none waits any more. The
+   * caller has the thread's lease, so nobody sends it meanwhile. `inTurn`: only while the turn that
+   * it waits for is still under way.
+   */
+  takeBack(id: string, inTurn: boolean): Promise<{ text: string | null; events: ThreadEvent[] }> {
+    return this.serial(id, async () => {
+      const missed = await this.catchUp(id);
+      const t = this.get(id);
+      if (!t.queued || (inTurn && !hasTurnInProgress(t))) return { text: null, events: missed };
+      const { text, by } = t.queued;
+      const events: NewEvent[] = [{ type: "queued", payload: TAKEN_BACK(id, by) }];
+      // The user was asked how to go on with this message. The next one sets up the copy afresh.
+      if (setupWaits(t)) events.push({ type: "setup", payload: { result: "due", note: null } });
+      const done = await this.commitAll(id, events);
+      return { text, events: [...missed, ...done.events] };
     });
   }
 

@@ -191,8 +191,8 @@ export const useStore = create<UiStore>((set, get) => ({
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
           live: { ...s.live, [id]: settle(s.live[id] ?? QUIET, msg.events) },
         });
-        // One that waits for its copy to be set up is safe in the log too.
-        const asked = msg.events.find((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user"));
+        // One that waits for its copy to be set up is safe in the log too. An empty one was taken back.
+        const asked = msg.events.find((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user" && e.payload.text));
         // Its first message is in the log from the start, and waits there for as long as the setup needs the user.
         if (s.firstTask?.id === id && msg.events.some((e) => e.type === "setup")) set({ firstTask: null });
         if (asked && "text" in asked.payload) {
@@ -255,6 +255,16 @@ export const useStore = create<UiStore>((set, get) => ({
           }
         }
         return;
+      case "takenBack": {
+        const box = threadBox(msg.threadId);
+        const draft = s.drafts[box] ?? "";
+        set({
+          drafts: { ...s.drafts, [box]: draft.trim() ? `${msg.text}\n\n${draft}` : msg.text },
+          // It is in the box now, so an error does not have to bring it back.
+          firstTask: s.firstTask?.id === msg.threadId ? null : s.firstTask,
+        });
+        return;
+      }
       case "cleanup":
         set({ cleanup: msg.candidates });
         return;

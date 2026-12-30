@@ -6,6 +6,7 @@
 - **Codex usage** has its own section in Settings: how much of each limit is used and when it resets. The context ring under the message box shows it too.
 - **The number on the icon** counts everything that waits for you: tasks that ask for approval, stopped, failed to merge or are ready to review, and new messages from the coordinator. Point at it to see which. Opening Home clears the messages, and a task counts until you deal with it.
 - **An old Codex:** the sidebar says when your Codex is too old, and which command updates it. Codex 0.151.0 or newer is needed. With some older ones, a task or the coordinator could forget its conversation after a restart.
+- **Take back** a message that is still queued. It is not sent, and its text goes back into the message box, to change it or send it later.
 
 ## 0.2.0
 

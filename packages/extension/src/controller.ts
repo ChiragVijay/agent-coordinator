@@ -865,6 +865,8 @@ export class Controller implements vscode.Disposable {
         return this.agentRunner().send(msg.id, msg.text);
       case "startThread":
         return this.startNow(msg.id, msg.setup);
+      case "takeBack":
+        return this.takeBack(msg.id);
       case "resumeThread":
         return this.resumeNow(msg.id);
       case "setAutoResume":
@@ -1099,6 +1101,15 @@ export class Controller implements vscode.Disposable {
       throw err;
     }
     if (!started) throw new Error(FOLDER_TAKEN);
+  }
+
+  /** Takes back a message that waits. Its text goes into the message box, to change it or send it later. */
+  private async takeBack(id: string): Promise<void> {
+    const { text, events } = await this.agentRunner().takeBack(id);
+    if (events.length) this.post({ type: "appendEvents", threadId: id, events });
+    if (text !== null) this.post({ type: "takenBack", threadId: id, text });
+    await this.pushState();
+    if (text === null) throw new Error("This message is not waiting any more, so it cannot be taken back.");
   }
 
   /** Hands a thread a message from the coordinator, which it gets once it can take it. */

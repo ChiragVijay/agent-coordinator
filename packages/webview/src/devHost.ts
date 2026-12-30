@@ -12,6 +12,7 @@
  *                                   unsafe-writes (read-only, done),
  *                                   mcp-spike (merged), old-sketch (archived, worktree kept),
  *                                   long (3,000 events; only with threads=long)
+ *   queue=next                      the coordinator has a message for event-log-store, which is working
  *   approval=edit|network|tool      what worktree-manager waits for, instead of a command
  *   review=1                        with thread=: its changes instead of its conversation
  *   chat=empty|busy|elsewhere|failed|stopped|refused|long|many|news   (news: a task finished; many: five suggestions; refused: every ask ends in an error)
@@ -63,6 +64,7 @@ import {
   type ThreadDiff,
   type ThreadEvent,
   type ThreadUsage,
+  TAKEN_BACK,
   type WebviewMessage,
 } from "@agent-coordinator/core";
 import { receive, setDevHost } from "./host";
@@ -352,6 +354,12 @@ export function installDevHost(search = location.search): void {
           record(msg.id, { type: "setup", payload: { result: skip ? "skipped" : "done", note: null } });
         }
         return work(msg.id, thread(msg.id).queued?.text ?? "", thread(msg.id).queued?.by);
+      case "takeBack": {
+        const { queued, setup: waits } = thread(msg.id);
+        if (!queued) return fail("This message is not waiting any more, so it cannot be taken back.");
+        record(msg.id, { type: "queued", payload: TAKEN_BACK(msg.id, queued.by) }, ...(waits ? [{ type: "setup", payload: { result: "due", note: null } } as const] : []));
+        return post({ type: "takenBack", threadId: msg.id, text: queued.text });
+      }
       case "saveSettings":
         state.settings = { ...state.settings, ...(msg.settings as Partial<AppState["settings"]>) };
         return push();
@@ -774,6 +782,7 @@ function sampleThreads(is: Is): Map<string, ThreadEvent[]> {
     [0, { type: "approval-request", payload: { requestId: "r0", cwd: null, ...(APPROVALS.find(([kind]) => is("approval", kind)) ?? APPROVALS[0]!)[1] } }],
   );
   add("event-log-store", "Event log store", 90, [3, asked("Make appends survive a crash halfway through a line.")], [3, session()], [3, started], [2.8, ran("rg -n appendFile packages/core/src", "store.ts:88")], [2.6, ran("cat packages/core/src/node/store.ts", "export class Store {")], [2.4, said("The append and its newline are two writes. I'll make them one.")], [2.3, edited("packages/core/src/node/store.ts", 6, 2)], [2, ran("pnpm typecheck", "Done")], [2, used]);
+  if (is("queue", "next")) logs.get("event-log-store")!.push({ v: 1, ts: min(1), threadId: "event-log-store", type: "queued", payload: { text: "Cover the truncated last line in a test too.", by: "coordinator", after: null } });
   add("memory-page-ui", "Memory page UI", 200, ...turn(20));
   add("routing-evals", "Routing evals", 12_960);
   if (is("setup", "running") || is("setup", "failed") || is("setup", "asks")) {

@@ -43,11 +43,13 @@ export function applyEvent(thread: Thread | null, event: ThreadEvent): Thread | 
       return { ...t, setup: result === "done" || result === "skipped" ? null : result, note, markedDone: false };
     }
     case "queued":
-      return { ...t, queued: event.payload, markedDone: false };
+      return event.payload.text
+        ? { ...t, queued: event.payload, takenBack: undefined, markedDone: false }
+        : { ...t, queued: null, takenBack: true, markedDone: false };
     case "marked-done":
       return { ...t, markedDone: event.payload.done, ...(event.payload.done && OVER) };
     case "user-message":
-      return { ...t, note: null, queued: null, askedBy: event.payload.by, markedDone: false, ...OVER };
+      return { ...t, note: null, queued: null, takenBack: undefined, askedBy: event.payload.by, markedDone: false, ...OVER };
     case "agent-message":
       return { ...gotOn(t), said: start(event.payload.text) || t.said };
     case "tool-call":
