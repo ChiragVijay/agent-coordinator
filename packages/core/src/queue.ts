@@ -26,7 +26,8 @@ export interface Wait {
 
 /** Null when a free slot is all that keeps a queued thread from starting. */
 export function waitsFor(t: Thread, all: readonly Thread[]): Wait | null {
-  const before = t.queued?.after ? all.find((x) => x.id === t.queued?.after) : undefined;
+  // With its copy made it has been started, so all that is left is to set that up.
+  const before = t.queued?.after && !t.worktreePath ? all.find((x) => x.id === t.queued?.after) : undefined;
   if (before) {
     // A copy is made from what is merged, so work that is only in another copy would be missing from it.
     if (hasCopy(before) ? !before.merged : before.queued || hasTurnInProgress(before)) {

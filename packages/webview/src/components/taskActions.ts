@@ -41,7 +41,7 @@ export function taskMenu(now: Now, t: Thread, { rename, review }: { rename: () =
   const items: (MenuItem | false)[] = [
     !!review && (want === "Ready to review" || want === "Merge failed") && { label: "Review and merge", icon: "branch", run: () => useStore.getState().go(review) },
     // One whose setup waits for an answer gets it on its own page, which says what running it means.
-    !!review && !!t.queued && !setupWaits(t) && t.status === "idle" && may.archive && { label: "Start now", icon: "send", run: () => send({ type: "startThread", id: t.id }) },
+    !!review && !!t.queued && !setupWaits(t) && t.status === "idle" && may.archive && { label: cannotStart(t, now.app.threads) ? "Start anyway" : "Start now", icon: "send", run: () => send({ type: "startThread", id: t.id }) },
     !!review && !!t.limited && !t.queued && !t.merged && may.archive && { label: "Resume now", icon: "send", run: () => send({ type: "resumeThread", id: t.id }) },
     !!review && hasTurnInProgress(t) && !now.app.elsewhere.includes(t.id) && { label: "Stop", icon: "stop", run: () => send({ type: "interruptTurn", id: t.id }) },
     may.settle && { label: "Mark as done", icon: "check", run: () => settle(t) },
