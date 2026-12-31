@@ -111,6 +111,145 @@ describe("tasks in the user's folder", () => {
   });
 });
 
+describe("a click on Start while the queue looks at the same task", () => {
+  /** Calls `click` once, as the task is let go of: the last moment at which it still counts as busy. */
+  function atTheEnd(w: Awaited<ReturnType<typeof windowOn>>, threadId: string, click: () => void) {
+    const release = w.threads.leases.release.bind(w.threads.leases);
+    let once = true;
+    w.threads.leases.release = async (id) => {
+      if (id === threadId && once) {
+        once = false;
+        // A click comes from outside, never from within the call that lets go.
+        await Promise.resolve();
+        click();
+      }
+      return release(id);
+    };
+  }
+
+  it("says that it has to wait for another window, however late the click comes", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const a = await one.threads.create({ name: "A", agent: "codex", place: "folder" });
+    const b = await one.threads.create({ name: "B", agent: "codex", place: "folder", queued: queued("next") });
+    const two = await windowOn(root, repo, 0);
+    await one.runner.send(a.id, "go");
+
+    two.runner.startQueued(5);
+    expect(two.runner.isBusy(b.id)).toBe(true);
+    expect(await two.runner.start(b.id)).toBe(false);
+
+    let late: Promise<boolean> | undefined;
+    atTheEnd(two, b.id, () => {
+      two.activity.push("Starting");
+      late = two.runner.start(b.id);
+    });
+    two.runner.startQueued(5);
+    await expect.poll(() => late !== undefined).toBe(true);
+    expect(await late).toBe(false);
+    expect(two.activity.at(-1)).toBeNull();
+    expect(two.runner.isBusy(b.id)).toBe(false);
+    expect(two.threads.get(b.id).queued?.text).toBe("next");
+    expect(two.sent).toEqual([]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("starts it once when it can go", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "folder", queued: queued("go") });
+    w.runner.startQueued(5);
+    expect(await Promise.all([w.runner.start(t.id), w.runner.start(t.id)])).toEqual([true, true]);
+    expect(w.sent).toEqual(["go"]);
+    expect(w.agents).toHaveLength(1);
+    // Its turn is under way now, which is not something to wait for.
+    expect(await w.runner.start(t.id)).toBe(true);
+    await w.runner.dispose();
+  });
+
+  it("takes the user's answer about the setup, once", async () => {
+    const { repo, root, setup, go } = slowSetup();
+    go(1);
+    const one = await windowOn(root, repo, 0, setup);
+    const t = await one.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    const two = await windowOn(root, repo, 0, setup);
+    await one.runner.start(t.id);
+    // This window learns only now that the setup failed, and shows that before its look is over.
+    let clicks: Promise<unknown> | undefined;
+    atTheEnd(two, t.id, () => (clicks = Promise.all([two.runner.start(t.id, "confirmed"), two.runner.start(t.id, "confirmed")])));
+    two.runner.startQueued(5);
+    await expect.poll(() => clicks !== undefined).toBe(true);
+    await clicks;
+    expect(two.setups).toEqual([t.id]);
+    expect(two.threads.get(t.id)).toMatchObject({ setup: "failed", queued: { text: "go" } });
+    // Another answer to what came of it counts, just as early.
+    let skip: Promise<boolean> | undefined;
+    atTheEnd(two, t.id, () => (skip = two.runner.start(t.id, "skip")));
+    await two.runner.start(t.id, "confirmed");
+    expect(await skip).toBe(true);
+    expect(two.setups).toEqual([t.id, t.id]);
+    expect(two.sent).toEqual(["go"]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("takes the user's answer while a message that cannot go yet is refused", async () => {
+    const { repo, root, setup, go } = slowSetup();
+    go(1);
+    const w = await windowOn(root, repo, 0, setup);
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    await w.runner.start(t.id);
+    const refused = w.runner.send(t.id, "resolve", "later").then(() => null, (err: Error) => err.message);
+    expect(await w.runner.start(t.id, "skip")).toBe(true);
+    expect(await refused).toEqual(expect.stringMatching(/not set up yet/));
+    expect(w.sent).toEqual(["go"]);
+    await w.runner.dispose();
+  });
+
+  it.each(["confirmed", "skip"] as const)("does not go against a Stop meanwhile (%s)", async (answer) => {
+    const { repo, root, setup } = slowSetup();
+    const w = await windowOn(root, repo, 5, setup);
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    w.runner.startQueued(5);
+    await expect.poll(() => w.activity.at(-1)).toBe("Setting up");
+    const click = w.runner.start(t.id, answer);
+    await w.runner.interrupt(t.id);
+    expect(await click).toBe(true);
+    expect(w.setups).toEqual([t.id]);
+    expect(w.sent).toEqual([]);
+    expect(w.threads.get(t.id)).toMatchObject({ setup: "failed", queued: { text: "go" } });
+    await w.runner.dispose();
+  });
+
+  it("starts what waits when the last turn is just being let go of", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    await w.runner.send(t.id, "first");
+    w.agents[0]!.event(started("1"));
+    await expect.poll(() => w.threads.get(t.id).status).toBe("running");
+    await w.threads.queue(t.id, queued("next"));
+    let click: Promise<boolean> | undefined;
+    atTheEnd(w, t.id, () => (click = w.runner.start(t.id)));
+    w.agents[0]!.event(ended("1"));
+    await expect.poll(() => click !== undefined).toBe(true);
+    expect(await click).toBe(true);
+    expect(w.sent).toEqual(["first", "next"]);
+    await w.runner.dispose();
+  });
+
+  it("starts nothing when the project closes meanwhile", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    const { go } = holdCopy(w.threads);
+    w.runner.startQueued(5);
+    const click = w.runner.start(t.id);
+    await w.runner.dispose();
+    go();
+    expect(await click).toBe(true);
+    expect(w.agents).toHaveLength(0);
+    expect(w.threads.get(t.id).queued?.text).toBe("go");
+  });
+});
+
 describe("taking back a message that waits", () => {
   const waiting = (text: string, by: "user" | "coordinator" = "coordinator"): Queued => ({ text, by, after: null });
 
@@ -749,6 +888,25 @@ describe("when the plan runs out", () => {
     await expect.poll(() => w.sent.at(-1)).toBe("C");
     expect(w.finished).toEqual([[a.id, "completed"]]);
     await w.runner.dispose();
+  });
+
+  it("says that it has to wait for the folder when the user goes on with it just as the queue does", async () => {
+    const [repo, root] = [tempRepo(), tempDir("ac-store-")];
+    const one = await windowOn(root, repo, 0);
+    const a = await one.threads.create({ name: "A", agent: "codex", place: "folder" });
+    await one.runner.send(a.id, "go");
+    one.agents[0]!.event(started("1"));
+    one.agents[0]!.event(ranOut("1", inAnHour()));
+    await paused(one, a);
+    const b = await one.threads.create({ name: "B", agent: "codex", place: "folder" });
+    const two = await windowOn(root, repo, 0);
+    later(HOUR + 60_000);
+    await one.runner.send(b.id, "edit");
+    two.runner.startQueued(5);
+    expect(two.runner.isBusy(a.id)).toBe(true);
+    expect(await two.runner.resume(a.id)).toBe(false);
+    expect(two.threads.get(a.id).limited).not.toBeNull();
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
   });
 
   it("goes on once, in one of the windows that are open", async () => {
