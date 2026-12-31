@@ -8,6 +8,7 @@
 - **An old Codex:** the sidebar says when your Codex is too old, and which command updates it. Codex 0.151.0 or newer is needed. With some older ones, a task or the coordinator could forget its conversation after a restart.
 - **A task that builds on one you discarded** no longer waits for good without a word. It moves to "Needs you" and says which task is gone, and you start it anyway or archive it. The same goes for one you archived before it was merged; restore that one and the wait goes on.
 - **Take back** a message that is still queued. It is not sent, and its text goes back into the message box, to change it or send it later.
+- **What the coordinator adds** to a queued message just as that task starts is no longer lost. The agent gets it with the message, or as the next one.
 
 ## 0.2.0
 
