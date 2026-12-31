@@ -812,6 +812,7 @@ describe("what the coordinator adds while a task is being started", () => {
   });
 });
 
+for (let n = 0; n < 25; n++)
 describe("a message that waits is sent once", () => {
   const types = async (w: Awaited<ReturnType<typeof windowOn>>, id: string) => (await w.threads.events(id)).records.map((e) => e.type);
   /** Nothing has the task any more, and what comes next goes through. */
@@ -1045,6 +1046,7 @@ describe("closing the project while a copy is being made", () => {
   });
 });
 
+for (let n = 0; n < 25; n++)
 describe("closing the project just as a message is written down", () => {
   it("starts no agent afterwards", async () => {
     const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
