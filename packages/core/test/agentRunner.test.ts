@@ -812,6 +812,182 @@ describe("what the coordinator adds while a task is being started", () => {
   });
 });
 
+describe("a message that waits is sent once", () => {
+  const types = async (w: Awaited<ReturnType<typeof windowOn>>, id: string) => (await w.threads.events(id)).records.map((e) => e.type);
+  /** Nothing has the task any more, and what comes next goes through. */
+  async function takesTheNext(w: Awaited<ReturnType<typeof windowOn>>, id: string) {
+    const agent = w.agents.at(-1)!;
+    agent.event(started("last"));
+    agent.event(ended("last"));
+    await expect.poll(() => w.runner.isBusy(id)).toBe(false);
+    expect(w.threads.leases.holds(id)).toBe(false);
+    const before = w.sent.length;
+    await w.runner.send(id, "one more");
+    expect(w.sent.slice(before)).toEqual(["one more"]);
+  }
+
+  it.each(["read-only", "folder", "auto"] as const)("when the agent is restarted during a turn (%s)", async (place) => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", place });
+    await w.runner.send(t.id, "first");
+    w.agents[0]!.event(started("1"));
+    await expect.poll(() => w.threads.get(t.id).status).toBe("running");
+    await w.threads.queue(t.id, queued("next"));
+    await w.runner.restart(t.id);
+    await expect.poll(() => w.sent).toEqual(["first", "next"]);
+    await settled();
+    expect(w.sent).toEqual(["first", "next"]);
+    // The lease is still this window's, so no other one starts the task as well.
+    expect(w.runner.isBusy(t.id)).toBe(true);
+    expect(w.threads.leases.holds(t.id)).toBe(true);
+    expect((await types(w, t.id)).filter((x) => x === "turn-complete")).toHaveLength(1);
+    await takesTheNext(w, t.id);
+    await w.runner.dispose();
+  });
+
+  it("when the agent is restarted while the message is on its way", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    const { reached, go } = holdCopy(w.threads);
+    const starting = w.runner.start(t.id);
+    await reached;
+    const restarting = w.runner.restart(t.id);
+    await settled();
+    expect(w.runner.isBusy(t.id)).toBe(true);
+    go();
+    await Promise.all([starting, restarting]);
+    await settled();
+    expect(w.sent).toEqual(["go"]);
+    expect(w.agents).toHaveLength(1);
+    await takesTheNext(w, t.id);
+    await w.runner.dispose();
+  });
+
+  it("when an agent that has nothing to do exits while the message is on its way", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    await w.runner.send(t.id, "first");
+    w.agents[0]!.event(started("1"));
+    w.agents[0]!.event(ended("1"));
+    await expect.poll(() => w.runner.isBusy(t.id)).toBe(false);
+    await w.threads.queue(t.id, queued("next"));
+    const { reached, go } = holdCopy(w.threads);
+    w.runner.startQueued(5);
+    await reached;
+    w.agents[0]!.closed();
+    await settled();
+    go();
+    await expect.poll(() => w.sent).toEqual(["first", "next"]);
+    await settled();
+    expect(w.sent).toEqual(["first", "next"]);
+    await takesTheNext(w, t.id);
+    await w.runner.dispose();
+  });
+
+  it("when an agent exits in the middle of its turn, as the turn is let go of", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "folder" });
+    await w.runner.send(t.id, "first");
+    w.agents[0]!.event(started("1"));
+    await expect.poll(() => w.threads.get(t.id).status).toBe("running");
+    await w.threads.queue(t.id, queued("next"));
+    // The first of the two ends takes longer to let go than the second one.
+    const release = w.threads.leases.release.bind(w.threads.leases);
+    let slow = true;
+    w.threads.leases.release = async (id) => {
+      const wait = slow;
+      slow = false;
+      if (wait) await settled();
+      return release(id);
+    };
+    w.agents[0]!.event({ type: "turn-complete", payload: { turnId: "1", status: "failed", error: "Codex stopped." } } as AgentEvent);
+    w.agents[0]!.closed();
+    await expect.poll(() => w.sent).toEqual(["first", "next"]);
+    await settled();
+    await settled();
+    expect(w.sent).toEqual(["first", "next"]);
+    expect(w.threads.leases.holds(t.id)).toBe(true);
+    await takesTheNext(w, t.id);
+    await w.runner.dispose();
+  });
+
+  it.each(["Start", "queue"])("when it is stopped while its copy is made, and then started again (%s)", async (by) => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    const { reached, go } = holdCopy(w.threads);
+    const starting = w.runner.start(t.id);
+    await reached;
+    await w.runner.interrupt(t.id);
+    const again = by === "Start" ? w.runner.start(t.id) : w.runner.startQueued(5);
+    await settled();
+    go();
+    await Promise.all([starting, again]);
+    await settled();
+    // Only the user's own click goes against their Stop.
+    expect(w.sent).toEqual(by === "Start" ? ["go"] : []);
+    if (by === "Start") return takesTheNext(w, t.id).then(() => w.runner.dispose());
+    // What was not sent is in the log, as with a task that is stopped while its agent starts.
+    expect((await types(w, t.id)).slice(-2)).toEqual(["user-message", "turn-complete"]);
+    expect(w.agents).toHaveLength(0);
+    expect(w.threads.get(t.id)).toMatchObject({ status: "idle", queued: null });
+    expect(w.activity.at(-1)).toBeNull();
+    expect(w.finished).toEqual([]);
+    expect(w.runner.isBusy(t.id)).toBe(false);
+    await w.runner.send(t.id, "go on");
+    expect(w.sent).toEqual(["go on"]);
+    await w.runner.dispose();
+  });
+
+  it("when a click on Start came before the Stop", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    const { reached, go } = holdCopy(w.threads);
+    w.runner.startQueued(5);
+    await reached;
+    const click = w.runner.start(t.id);
+    await w.runner.interrupt(t.id);
+    go();
+    expect(await click).toBe(true);
+    await settled();
+    expect(w.sent).toEqual([]);
+    await w.runner.dispose();
+  });
+
+  it("when it is stopped just before its setup begins, and waits for the user then", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 5, { command: "exit 0", files: [] });
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    const { reached, go } = holdCopy(w.threads);
+    const starting = w.runner.start(t.id);
+    await reached;
+    await w.runner.interrupt(t.id);
+    go();
+    await starting;
+    await settled();
+    expect(w.sent).toEqual([]);
+    expect(w.threads.get(t.id)).toMatchObject({ setup: "failed", note: "Setup was stopped.", queued: { text: "go" } });
+    await w.runner.start(t.id, "confirmed");
+    expect(w.sent).toEqual(["go"]);
+    await w.runner.dispose();
+  });
+
+  it("or taken back, when its agent exits meanwhile", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only", queued: queued("go") });
+    const takeBack = w.threads.takeBack.bind(w.threads);
+    w.threads.takeBack = async (...args) => {
+      await w.runner.stop(t.id);
+      w.runner.startQueued(5);
+      await settled();
+      return takeBack(...args);
+    };
+    expect((await w.runner.takeBack(t.id)).text).toBe("go");
+    await settled();
+    expect(w.sent).toEqual([]);
+    expect(w.runner.isBusy(t.id)).toBe(false);
+    await w.runner.dispose();
+  });
+});
+
 describe("closing the project while a copy is being made", () => {
   it.each([false, true])("starts no agent afterwards, and keeps the message (it waited: %s)", async (waited) => {
     const { threads, runner, agents } = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
