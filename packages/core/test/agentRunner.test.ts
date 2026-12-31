@@ -1009,6 +1009,33 @@ describe("a message that waits is sent once", () => {
     await w.runner.dispose();
   });
 
+  it("when the agent is restarted during a turn that it began by itself while the message is on its way", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    await w.runner.send(t.id, "first");
+    w.agents[0]!.event(started("1"));
+    w.agents[0]!.event(ended("1"));
+    await expect.poll(() => w.runner.isBusy(t.id)).toBe(false);
+    await w.threads.queue(t.id, queued("next"));
+    const sync = w.threads.sync.bind(w.threads);
+    let go = () => {};
+    const gate = new Promise<void>((r) => (go = r));
+    w.threads.sync = async (id) => {
+      await gate;
+      return sync(id);
+    };
+    const starting = w.runner.start(t.id);
+    w.agents[0]!.event(started("2"));
+    await expect.poll(() => w.threads.get(t.id).status).toBe("running");
+    const restarting = w.runner.restart(t.id);
+    await expect.poll(() => w.threads.get(t.id).status).toBe("idle");
+    go();
+    await Promise.all([starting, restarting]);
+    expect(w.sent).toEqual(["first", "next"]);
+    await takesTheNext(w, t.id);
+    await w.runner.dispose();
+  });
+
   it("or taken back, when its agent exits meanwhile", async () => {
     const w = await windowOn(tempDir("ac-store-"), tempRepo());
     const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only", queued: queued("go") });
@@ -1061,6 +1088,20 @@ describe("closing the project just as a message is written down", () => {
     expect(w.agents).toHaveLength(0);
     expect(w.threads.get(t.id)).toMatchObject({ status: "idle", queued: null });
     expect((await w.threads.events(t.id)).records.at(-1)?.type).toBe("turn-complete");
+  });
+});
+
+describe("closing the project while an agent is restarted", () => {
+  it("starts no agent afterwards", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await w.threads.create({ name: "A", agent: "codex" });
+    const { reached, go } = holdCopy(w.threads);
+    const restarting = w.runner.restart(t.id);
+    await reached;
+    await w.runner.dispose();
+    go();
+    await restarting;
+    expect(w.agents).toHaveLength(0);
   });
 });
 

@@ -601,7 +601,7 @@ export class AgentRunner {
     const ready = await this.threads.prepare(threadId);
     if (ready.events.length) this.hooks.changed(threadId, ready.events);
     // A new copy is set up with the next message, and the agent starts after that.
-    if (ready.thread.setup) return;
+    if (ready.thread.setup || this.disposed) return;
     try {
       const { sessionId } = await this.session(ready.thread, ready.cwd);
       // It says that the agent is back, which the log only gets by itself when the session is another one.
@@ -620,8 +620,11 @@ export class AgentRunner {
     const ours = this.busy.has(threadId) || this.threads.leases.holds(threadId);
     const holder = this.holders.get(threadId);
     const ends = !holder || holder.handed ? holder : undefined;
-    /** The thread is busy with a message that is not this one's to end, or came after that. */
-    const goesOn = () => this.holders.has(threadId) && this.holders.get(threadId) !== ends;
+    /** What the thread is busy with by now that is not this one's to end: it was still on its way, or came later. */
+    const next = () => {
+      const now = this.holders.get(threadId);
+      return now === ends ? undefined : now;
+    };
     const settingUp = this.settingUp.has(threadId);
     await this.endSetup(threadId);
     // Its message goes no further, and lets go of the thread itself.
@@ -635,10 +638,11 @@ export class AgentRunner {
     const t = this.threads.has(threadId) ? this.threads.get(threadId) : null;
     // A turn another window is running is that window's to end.
     const elsewhere = !ours && (await this.threads.leases.elsewhere(threadId).catch(() => null));
-    if (t && !elsewhere && !goesOn() && hasTurnInProgress(t)) {
+    // While the next message has no agent yet, a turn under way is one that the closed agent began by itself.
+    if (t && !elsewhere && !next()?.handed && hasTurnInProgress(t)) {
       await this.store(threadId, [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: reason } }]);
     }
-    if (!goesOn()) await this.free(threadId);
+    if (!next()) await this.free(threadId);
   }
 
   async dispose(reason: string | null = null): Promise<void> {
