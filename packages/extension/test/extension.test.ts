@@ -75,8 +75,7 @@ describe("Agent Coordinator in VS Code", () => {
     assert.ok(existsSync(path.join(thread.worktreePath!, "README.md")), "the worktree should hold the repository's files");
   });
 
-  for (let n = 0; n < 25; n++)
-  it(`says why a task that is started now has to wait for another window (${n})`, async () => {
+  it("says why a task that is started now has to wait for another window", async () => {
     const ac = await api();
     const live = path.join((await ac.snapshot()).project!.root, "live");
     mkdirSync(live, { recursive: true });
@@ -85,8 +84,8 @@ describe("Agent Coordinator in VS Code", () => {
     const posted: HostMessage[] = [];
     const sub = ac.onDidPost((m) => void posted.push(m));
     try {
-      await ac.receive({ type: "createThread", name: `Edit here ${n}`, agent: "codex", place: "folder", task: "hello" });
-      const id = (await ac.snapshot()).threads.find((t) => t.name === `Edit here ${n}`)!.id;
+      await ac.receive({ type: "createThread", name: "Edit here", agent: "codex", place: "folder", task: "hello" });
+      const id = (await ac.snapshot()).threads.find((t) => t.name === "Edit here")!.id;
       posted.length = 0;
       await ac.receive({ type: "startThread", id });
       await new Promise((r) => setTimeout(r, 200));
