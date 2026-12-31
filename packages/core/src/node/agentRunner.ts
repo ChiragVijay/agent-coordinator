@@ -51,7 +51,8 @@ type SetupChoice = "auto" | "confirmed" | "skip" | "later";
 
 /** A message being brought to a thread's agent, from the first look at whether it can go. */
 interface Delivery {
-  setup: SetupChoice;
+  /** It has the user's answer about the setup, and has yet to act on it or is doing that. */
+  answered: boolean;
   /** The agent has accepted it. */
   started: boolean;
   /** Settles once the thread is free again, or its turn is under way. Never fails. */
@@ -73,6 +74,8 @@ export class AgentRunner {
 
   /** What is on its way to each thread's agent. */
   private readonly delivering = new Map<string, Delivery>();
+  /** Threads that are being let go of, and when that is over. */
+  private readonly freeing = new Map<string, Promise<void>>();
   /** The setups under way: what stops each, and when it is over. */
   private readonly settingUp = new Map<string, { stop: AbortController; over: Promise<unknown> }>();
   private disposed = false;
@@ -164,20 +167,24 @@ export class AgentRunner {
 
   /**
    * For what the user clicked. The queue may be trying the same thread just then, and can find that it
-   * has to wait. Then this looks for itself, so that the user hears why, and their answer about the setup counts.
+   * has to wait, or a turn may just have ended. Then this looks for itself, so that the user hears why
+   * it has to wait, and their answer about the setup counts.
    */
   private async deliverNext(threadId: string, setup: "auto" | "confirmed" | "skip", resume: "user" | null): Promise<boolean> {
     while (this.busy.has(threadId)) {
       const other = this.delivering.get(threadId);
-      if (!other) return true;
-      await other.over;
-      if (other.started || this.disposed) {
+      const over = other?.over ?? this.freeing.get(threadId);
+      // A turn is under way.
+      if (!over) return true;
+      const answered = other?.answered;
+      await over;
+      if (other?.started || this.disposed) {
         // The click may have shown it as starting after the other one had cleared that.
         if (!this.busy.has(threadId)) this.hooks.activity(threadId, null);
         return true;
       }
-      // An answer counts once: a second click does not run a setup again that has just failed.
-      if (other.setup !== "auto") setup = "auto";
+      // That answer came first: a second click does not run a setup again that has just failed.
+      if (answered) setup = "auto";
     }
     return this.deliver(threadId, null, setup, resume);
   }
@@ -265,8 +272,8 @@ export class AgentRunner {
    * what waited has to wait longer, for the user's folder.
    */
   private deliver(threadId: string, text: string | null, setup: SetupChoice, resume: "app" | "user" | null = null): Promise<boolean> {
-    const delivery: Delivery = { setup, started: false, over: Promise.resolve() };
-    const done = this.attempt(threadId, text, delivery, resume);
+    const delivery: Delivery = { answered: setup === "confirmed" || setup === "skip", started: false, over: Promise.resolve() };
+    const done = this.attempt(threadId, text, setup, resume, delivery);
     const over = () => {
       if (this.delivering.get(threadId) === delivery) this.delivering.delete(threadId);
     };
@@ -275,8 +282,7 @@ export class AgentRunner {
     return done;
   }
 
-  private async attempt(threadId: string, text: string | null, delivery: Delivery, resume: "app" | "user" | null): Promise<boolean> {
-    const { setup } = delivery;
+  private async attempt(threadId: string, text: string | null, setup: SetupChoice, resume: "app" | "user" | null, delivery: Delivery): Promise<boolean> {
     const editing = this.editing(this.threads.get(threadId));
     if (editing) throw new ThreadError(`${editing.name} is working in your folder. Wait for it to finish, or stop it.`);
     // The turn's own events reach the log a moment after the agent accepts the message, so the
@@ -314,6 +320,8 @@ export class AgentRunner {
       delivery.started = await this.sendNow(threadId, text, queued?.by ?? (goesOn ? t.askedBy : "user"), setup, goesOn);
       return true;
     } finally {
+      // What the user clicks from here on answers what came of it.
+      delivery.answered = false;
       if (!delivery.started) {
         // It may have been shown as starting.
         this.hooks.activity(threadId, null);
@@ -327,7 +335,17 @@ export class AgentRunner {
    * The turn is over (or never started): let any window run the next one. Not when the agent
    * has already gone on to another turn by itself, as Codex does while working toward a goal.
    */
-  private async free(threadId: string, notify = true): Promise<void> {
+  private free(threadId: string, notify = true): Promise<void> {
+    const done = this.letGo(threadId, notify);
+    const over = () => {
+      if (this.freeing.get(threadId) === freed) this.freeing.delete(threadId);
+    };
+    const freed = done.then(over, over);
+    this.freeing.set(threadId, freed);
+    return done;
+  }
+
+  private async letGo(threadId: string, notify: boolean): Promise<void> {
     if (this.live.get(threadId)?.turn) return;
     if (this.folderOwner === threadId) {
       await this.folderLock.run(TurnLeases.folder, async () => {

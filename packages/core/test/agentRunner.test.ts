@@ -112,13 +112,15 @@ describe("tasks in the user's folder", () => {
 });
 
 describe("a click on Start while the queue looks at the same task", () => {
-  /** Calls `click` once, as the first try gives the task back: the last moment at which it still counts as busy. */
+  /** Calls `click` once, as the task is let go of: the last moment at which it still counts as busy. */
   function atTheEnd(w: Awaited<ReturnType<typeof windowOn>>, threadId: string, click: () => void) {
     const release = w.threads.leases.release.bind(w.threads.leases);
     let once = true;
     w.threads.leases.release = async (id) => {
       if (id === threadId && once) {
         once = false;
+        // A click comes from outside, never from within the call that lets go.
+        await Promise.resolve();
         click();
       }
       return release(id);
@@ -180,9 +182,43 @@ describe("a click on Start while the queue looks at the same task", () => {
     await clicks;
     expect(two.setups).toEqual([t.id]);
     expect(two.threads.get(t.id)).toMatchObject({ setup: "failed", queued: { text: "go" } });
-    expect(await two.runner.start(t.id, "skip")).toBe(true);
+    // Another answer to what came of it counts, just as early.
+    let skip: Promise<boolean> | undefined;
+    atTheEnd(two, t.id, () => (skip = two.runner.start(t.id, "skip")));
+    await two.runner.start(t.id, "confirmed");
+    expect(await skip).toBe(true);
+    expect(two.setups).toEqual([t.id, t.id]);
     expect(two.sent).toEqual(["go"]);
     await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("takes the user's answer while a message that cannot go yet is refused", async () => {
+    const { repo, root, setup, go } = slowSetup();
+    go(1);
+    const w = await windowOn(root, repo, 0, setup);
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    await w.runner.start(t.id);
+    const refused = w.runner.send(t.id, "resolve", "later").then(() => null, (err: Error) => err.message);
+    expect(await w.runner.start(t.id, "skip")).toBe(true);
+    expect(await refused).toEqual(expect.stringMatching(/not set up yet/));
+    expect(w.sent).toEqual(["go"]);
+    await w.runner.dispose();
+  });
+
+  it("starts what waits when the last turn is just being let go of", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    await w.runner.send(t.id, "first");
+    w.agents[0]!.event(started("1"));
+    await expect.poll(() => w.threads.get(t.id).status).toBe("running");
+    await w.threads.queue(t.id, queued("next"));
+    let click: Promise<boolean> | undefined;
+    atTheEnd(w, t.id, () => (click = w.runner.start(t.id)));
+    w.agents[0]!.event(ended("1"));
+    await expect.poll(() => click !== undefined).toBe(true);
+    expect(await click).toBe(true);
+    expect(w.sent).toEqual(["first", "next"]);
+    await w.runner.dispose();
   });
 
   it("starts nothing when the project closes meanwhile", async () => {
