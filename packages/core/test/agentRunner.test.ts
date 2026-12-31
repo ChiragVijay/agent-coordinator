@@ -37,7 +37,7 @@ async function windowOn(root: string, repo: string, limit = 5, setup: Setup = NO
       failed.errors.push(err as Error);
     },
   });
-  return { threads, runner, agents, activity, sent, setups, finished, settings, failed };
+  return { threads, runner, agents, activity, sent, setups, finished, settings, failed, adapter };
 }
 
 const started = (turnId: string) => ({ type: "turn-started", payload: { turnId } }) as AgentEvent;
@@ -512,6 +512,42 @@ describe("what the coordinator adds while a task is being started", () => {
     expect(failed.errors.map((err) => err.message)).toEqual(["The file is in use."]);
     expect(sent).toEqual(["build it\n\nand test it"]);
     await runner.dispose();
+  });
+
+  it.each(["copy", "agent"])("is still to be tried when the %s fails, so that is no news yet", async (fails) => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only", queued: queued("build it") });
+    if (fails === "copy") {
+      w.threads.prepare = async () => {
+        throw new Error("No.");
+      };
+      const say = w.threads.say.bind(w.threads);
+      w.threads.say = async (...args) => {
+        await say(...args);
+        return w.threads.queue(t.id, add("and test it"));
+      };
+    } else {
+      w.adapter.start = async () => {
+        await w.threads.queue(t.id, add("and test it"));
+        throw new Error("No.");
+      };
+    }
+    await w.runner.start(t.id);
+    expect(await messages(w, t.id)).toEqual(["build it"]);
+    expect(w.threads.get(t.id).queued?.text).toBe("and test it");
+    expect(w.finished).toEqual([]);
+    await w.runner.dispose();
+  });
+
+  it("is returned with what another window did before it", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const t = await one.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    const two = await windowOn(root, repo, 0);
+    await two.threads.rename(t.id, "B");
+    expect((await one.threads.queue(t.id, add("and test it"))).events.map((e) => e.type)).toEqual(["thread-renamed", "queued"]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
   });
 
   it("comes next when another window adds it just before the message is written down", async () => {

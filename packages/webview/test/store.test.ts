@@ -273,11 +273,11 @@ it("empties the box when what was sent waits together with something from the co
   hear({ type: "appendEvents", threadId: "t1", events: [waits(1, "Tests, then let's go")] });
   expect(store().sending[box]).toBe("go");
   hear({ type: "appendEvents", threadId: "t1", events: [waits(2, "Tests, then let's go\n\ngo")] });
-  expect(store()).toMatchObject({ sending: {}, drafts: {} });
+  expect([store().sending, store().drafts]).toEqual([{}, {}]);
   // The page was built again before it heard of that.
   useStore.setState({ drafts: { [box]: "go" }, unsure: { [box]: "go" } });
   hear({ type: "events", threadId: "t1", events: [waits(1, "Tests"), waits(2, "Tests\n\ngo")], skipped: 0 });
-  expect(store()).toMatchObject({ unsure: {}, drafts: {} });
+  expect([store().unsure, store().drafts]).toEqual([{}, {}]);
 });
 
 it("takes only what was sent out of a box that has text taken back in front of it", () => {

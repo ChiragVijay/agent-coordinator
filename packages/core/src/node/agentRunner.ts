@@ -335,6 +335,8 @@ export class AgentRunner {
         await this.store(threadId, then, () => this.threads.say(threadId, { typed, known, by, tell: (all) => (text = all) }, then));
       return text;
     };
+    /** Something was added too late to be in the message, and is tried next. */
+    const addedLate = () => this.threads.get(threadId).queued !== null;
     // Making the copy takes a moment, and so does the agent, and the thread is not running yet: say what is going on.
     const starts = () => {
       if (!this.live.get(threadId)?.session) this.hooks.activity(threadId, `Starting ${agentLabel(t.agent)}`);
@@ -347,8 +349,7 @@ export class AgentRunner {
       // The user still has what they typed. A message that waited has no other place to say why it stopped.
       if (typed !== null) throw err;
       await open(failedToStart(messageOf(err), resume !== null));
-      // What was added too late to be in that message is tried next.
-      if (!resume && !this.threads.get(threadId).queued) this.hooks.finished?.(threadId, "failed");
+      if (!resume && !addedLate()) this.hooks.finished?.(threadId, "failed");
       return false;
     }
     if (ready.events.length) this.hooks.changed(threadId, ready.events);
@@ -382,7 +383,7 @@ export class AgentRunner {
         stopped ? [{ type: "turn-complete", payload: { turnId: null, status: "interrupted", error: null } }] : failedToStart(messageOf(err), resume !== null),
       );
       // Its turn ended in the log, which has told of it.
-      if (!stopped && !resume) this.hooks.finished?.(threadId, "failed");
+      if (!stopped && !resume && !addedLate()) this.hooks.finished?.(threadId, "failed");
       return false;
     } finally {
       this.hooks.activity(threadId, null);
