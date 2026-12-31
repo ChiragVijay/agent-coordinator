@@ -1,10 +1,10 @@
 import * as path from "node:path";
-import { commitMessage, count, messageOf, slugify } from "../ids";
+import { commitMessage, count, joined, messageOf, slugify } from "../ids";
 import { applyEvent, hasTurnInProgress, replay } from "../reduce";
 import type { ModelChoice } from "../models";
 import type { MergeResult } from "../protocol";
 import { setupWaits, startsWithSetup } from "../queue";
-import { type AgentId, hasCopy, hasSetup, type MergeStrategy, NO_SETUP, type Place, type Queued, type Setup, type SetupState, TAKEN_BACK, type Thread, type ThreadEvent } from "../schema";
+import { type AgentId, type Editor, hasCopy, hasSetup, type MergeStrategy, NO_SETUP, type Place, type Queued, type Setup, type SetupState, TAKEN_BACK, type Thread, type ThreadEvent } from "../schema";
 import { exists, isAmongFolders, KeyedQueue } from "./fsutil";
 import { Git, GitError } from "./git";
 import { TurnLeases } from "./lease";
@@ -328,21 +328,47 @@ export class ThreadService {
   }
 
   /** Keeps a message until the thread can take it. One that waits already goes first. */
-  queue(id: string, message: Queued): Promise<{ thread: Thread; events: ThreadEvent[] }> {
+  queue(id: string, message: Pick<Queued, "text" | "by">): Promise<{ thread: Thread; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
-      await this.catchUp(id);
+      const missed = await this.catchUp(id);
       const t = this.get(id);
       if (t.status === "archived") throw new ThreadError(`${t.name} is archived. Restore it before sending it a message.`);
       if (t.merged) throw new ThreadError("This task was merged. Start a new task to keep going.");
-      const text = [t.queued?.text, message.text].filter(Boolean).join("\n\n");
-      const after = message.after ?? t.queued?.after ?? null;
-      const done = await this.commitAll(id, [{ type: "queued", payload: { ...message, text, after } }]);
-      // Another window sent the one that waited, or took it back, just before this was written: it must not come along again.
-      const ours = done.events.findLastIndex((e) => e.type === "queued" && e.payload.text === text);
-      const gone = done.events.slice(0, ours).some((e) => e.type === "user-message" || (e.type === "queued" && !e.payload.text));
-      if (!t.queued || !gone || done.thread.queued?.text !== text) return done;
-      const again = await this.commitAll(id, [{ type: "queued", payload: message }]);
-      return { thread: again.thread, events: [...done.events, ...again.events] };
+      const done = await this.commitAll(id, [this.adding(t, message)]);
+      return { thread: done.thread, events: [...missed, ...done.events] };
+    });
+  }
+
+  private adding(t: Thread, { text, by }: Pick<Queued, "text" | "by">): NewEvent {
+    return { type: "queued", payload: { text: joined(t.queued?.text, text), by, after: t.queued?.after ?? null, added: text } };
+  }
+
+  /**
+   * Writes down that the agent gets its next message now: all that waits by then, then what the user
+   * `typed`, or `known` when neither is there. `tell` hears that text before it is written, so the
+   * agent gets all of it even if writing it fails. `then` comes right after it in the log. The caller has
+   * the thread's lease, so nobody else sends it.
+   */
+  say(
+    id: string,
+    message: { typed: string | null; known: string; by: Editor; tell(text: string): void },
+    then: NewEvent[] = [],
+  ): Promise<{ thread: Thread; events: ThreadEvent[] }> {
+    return this.serial(id, async () => {
+      const missed = await this.catchUp(id);
+      const t = this.get(id);
+      const waited = t.queued?.text ?? "";
+      const text = joined(waited, message.typed) || message.known;
+      message.tell(text);
+      const done = await this.commitAll(id, [{ type: "user-message", payload: { text, by: t.queued?.by ?? message.by } }, ...then]);
+      const events = [...missed, ...done.events];
+      // Another window added to what waited just before this was written, so it is not in there. It comes next.
+      const ours = done.events.findLastIndex((e) => e.type === "user-message" && e.payload.text === text);
+      const all = foldInto(t, done.events.slice(0, ours)).queued;
+      if (!all || all.text === waited) return { thread: done.thread, events };
+      const late = waited && all.text.startsWith(`${waited}\n\n`) ? all.text.slice(waited.length + 2) : all.text;
+      const again = await this.commitAll(id, [this.adding(done.thread, { text: late, by: all.by })]);
+      return { thread: again.thread, events: [...events, ...again.events] };
     });
   }
 
@@ -363,8 +389,7 @@ export class ThreadService {
       const done = await this.commitAll(id, events);
       // Another window can have added to it just before. What it adds from here on waits on its own (see `queue`).
       const back = done.events.findLastIndex((e) => e.type === "queued" && !e.payload.text);
-      const last = done.events.slice(0, back).findLast((e) => e.type === "queued");
-      return { text: last?.type === "queued" && last.payload.text ? last.payload.text : text, events: [...missed, ...done.events] };
+      return { text: foldInto(t, done.events.slice(0, back)).queued?.text ?? text, events: [...missed, ...done.events] };
     });
   }
 
@@ -785,6 +810,9 @@ export class ThreadService {
     }
   }
 }
+
+/** The thread as it was after these events. */
+const foldInto = (thread: Thread, events: readonly ThreadEvent[]): Thread => events.reduce<Thread>((t, e) => applyEvent(t, e) ?? t, thread);
 
 const kept = (reason: string): NewEvent => ({ type: "worktree-kept", payload: { reason } });
 

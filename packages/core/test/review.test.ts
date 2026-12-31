@@ -232,7 +232,7 @@ describe("merge", () => {
     const [first, second] = await Promise.all([threads.merge(t.id, keep), threads.merge(t.id, keep)]);
     expect(first.result.ok).toBe(true);
     expect(second.result).toMatchObject({ ok: false, message: "This task was already merged." });
-    await expect(threads.queue(t.id, { text: "More", after: null, by: "coordinator" })).rejects.toThrow(/merged/);
+    await expect(threads.queue(t.id, { text: "More", by: "coordinator" })).rejects.toThrow(/merged/);
     expect(git(repo, "rev-list", "--count", "HEAD").trim()).toBe("2");
     expect(git(repo, "status", "--short")).toBe("");
   });

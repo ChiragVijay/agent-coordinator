@@ -92,7 +92,7 @@ describe("threads without a copy, and queued ones", () => {
   it("keep a second message with the one that waits", async () => {
     const { threads } = await setup();
     const made = await threads.create({ name: "Docs", agent: "codex", queued: queued("fix") });
-    const { thread } = await threads.queue(made.id, { text: "and this", by: "coordinator", after: null });
+    const { thread } = await threads.queue(made.id, { text: "and this", by: "coordinator" });
     expect(thread.queued).toEqual({ text: "go\n\nand this", by: "coordinator", after: "fix" });
   });
 });

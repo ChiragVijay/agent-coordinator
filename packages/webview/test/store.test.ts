@@ -264,6 +264,36 @@ it("puts a message that was taken back into the box, before what is there alread
   expect(store().drafts[box]).toBe("Write docs");
 });
 
+it("empties the box when what was sent waits together with something from the coordinator", () => {
+  hear(app([thread("t1")]));
+  const box = threadBox("t1");
+  const waits = (n: number, text: string) => ev(n, "queued", { text, by: "coordinator", after: null });
+  store().setDraft(box, "go");
+  store().submit(box, "go", { type: "sendMessage", id: "t1", text: "go" });
+  hear({ type: "appendEvents", threadId: "t1", events: [waits(1, "Tests, then let's go")] });
+  expect(store().sending[box]).toBe("go");
+  hear({ type: "appendEvents", threadId: "t1", events: [waits(2, "Tests, then let's go\n\ngo")] });
+  expect([store().sending, store().drafts]).toEqual([{}, {}]);
+  // The page was built again before it heard of that.
+  useStore.setState({ drafts: { [box]: "go" }, unsure: { [box]: "go" } });
+  hear({ type: "events", threadId: "t1", events: [waits(1, "Tests"), waits(2, "Tests\n\ngo")], skipped: 0 });
+  expect([store().unsure, store().drafts]).toEqual([{}, {}]);
+});
+
+it("shows once what was added to a queued message, also when the state that has it came first", () => {
+  const adds = ev(2, "queued", { text: "Fix\n\nTest", by: "coordinator", after: null, added: "Test" });
+  const queued = { text: "Fix", by: "user" as const, after: null };
+  hear(app([{ ...thread("t1"), queued }]));
+  hear({ type: "appendEvents", threadId: "t1", events: [adds] });
+  expect(store().app?.threads[0]?.queued?.text).toBe("Fix\n\nTest");
+  hear(app([{ ...thread("t1"), queued: { ...queued, text: "Fix\n\nTest" }, updatedAt: ts(2) }]));
+  hear({ type: "appendEvents", threadId: "t1", events: [adds] });
+  expect(store().app?.threads[0]?.queued?.text).toBe("Fix\n\nTest");
+  // Nor does the message sent before that take it away again.
+  hear({ type: "appendEvents", threadId: "t1", events: [ev(1, "user-message", { text: "Go", by: "user" }), adds] });
+  expect(store().app?.threads[0]?.queued?.text).toBe("Fix\n\nTest");
+});
+
 it("takes only what was sent out of a box that has text taken back in front of it", () => {
   hear(app([thread("t1")]));
   const box = threadBox("t1");

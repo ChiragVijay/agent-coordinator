@@ -83,6 +83,13 @@ export const Queued = z.object({
 export type Queued = z.infer<typeof Queued>;
 
 /**
+ * Puts a message in the queue. With `added` it goes after whatever waits at that place in the log, as
+ * another window can have added to that, sent it or taken it back just before. `text` is all of it as
+ * this window knew it, for 0.2.0, which does not read `added`.
+ */
+export const QueuedNow = Queued.extend({ added: z.string().optional() });
+
+/**
  * What the log gets when the user takes back the message that waits. Not an event of its own: 0.2.0
  * would skip that one as damaged, and still send the message. It reads this as an empty message that
  * waits for its own task, so there it never starts by itself either.
@@ -289,7 +296,7 @@ export const ThreadEvent = z.discriminatedUnion("type", [
     type: z.literal("setup"),
     payload: z.object({ result: z.enum([...SetupState.options, "done", "skipped"]), note: z.string().nullable() }),
   }),
-  z.object({ ...base, type: z.literal("queued"), payload: Queued }),
+  z.object({ ...base, type: z.literal("queued"), payload: QueuedNow }),
   z.object({ ...base, type: z.literal("marked-done"), payload: z.object({ done: z.boolean() }) }),
   z.object({ ...base, type: z.literal("user-message"), payload: z.object({ text: z.string(), by: Editor.default("user") }) }),
   /** A turn that the plan's limit had stopped goes on: at the reset, or because the user asked. */

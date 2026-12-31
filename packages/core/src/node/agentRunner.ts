@@ -1,5 +1,5 @@
 import { agentLabel } from "../agents";
-import { messageOf } from "../ids";
+import { joined, messageOf } from "../ids";
 import { hasReset, modelBack, resumesAt } from "../limits";
 import { layered, type ModelChoice, NO_CHOICE } from "../models";
 import { isWorking, setupWaits, waitsFor } from "../queue";
@@ -39,6 +39,8 @@ interface Live {
   starting: Promise<AgentSession> | null;
   /** A turn is under way, as last reported by the agent. */
   turn: boolean;
+  /** When the last turn began that this agent process knows of. */
+  knows: string | undefined;
 }
 
 /**
@@ -253,8 +255,11 @@ export class AgentRunner {
       }
       // Another window may have run a turn since this one last looked; this window's agent
       // process has not seen it, so start afresh from the agent's own record.
-      if ((await this.threads.sync(threadId)).length) await this.close(threadId);
+      // It may also have read of that turn before, with something else it did to the thread.
+      const missed = await this.threads.sync(threadId);
       const t = this.threads.get(threadId);
+      const live = this.live.get(threadId);
+      if (missed.length || (live && live.knows !== t.turnAt)) await this.close(threadId);
       const { queued } = t;
       // Another window was first, or the user has decided otherwise there.
       if (resume && (resume === "app" ? !this.due(t) : !t.limited)) return true;
@@ -264,8 +269,7 @@ export class AgentRunner {
       if (setup === "auto" && setupWaits(this.threads.get(threadId))) return true;
       // A message that waited says what comes next, and the agent knows what it was in the middle of.
       const goesOn = resume && !queued ? resume : null;
-      const message = goesOn ? GO_ON : [queued?.text, text].filter(Boolean).join("\n\n");
-      started = await this.sendNow(threadId, message, queued?.by ?? (goesOn ? t.askedBy : "user"), text === null, setup, goesOn);
+      started = await this.sendNow(threadId, text, queued?.by ?? (goesOn ? t.askedBy : "user"), setup, goesOn);
       return true;
     } finally {
       if (!started) {
@@ -314,14 +318,28 @@ export class AgentRunner {
     await session?.dispose().catch(() => undefined);
   }
 
-  /** True once the agent has accepted the message and a turn is under way. */
-  private async sendNow(threadId: string, text: string, by: Editor, wasQueued: boolean, setup: SetupChoice, resume: "app" | "user" | null = null): Promise<boolean> {
+  /**
+   * Sends what waits and what the user `typed`, or word to go on. True once the agent has accepted
+   * it and a turn is under way.
+   */
+  private async sendNow(threadId: string, typed: string | null, by: Editor, setup: SetupChoice, resume: "app" | "user" | null = null): Promise<boolean> {
     const t = this.threads.get(threadId);
     if (t.merged) throw new ThreadError("This task was merged. Start a new task to keep going.");
     if (t.status === "archived") throw new ThreadError("Restore the task before sending it a message.");
     if (t.status !== "idle") throw new ThreadError("The agent is still working on the last message.");
-    /** How the turn begins in the log. Going on is not something that anyone said. */
-    const opening = (): NewEvent => (resume ? { type: "resumed", payload: { by: resume } } : { type: "user-message", payload: { text, by } });
+    const known = resume ? GO_ON : joined(t.queued?.text, typed);
+    /**
+     * Writes how the turn begins in the log, and returns what to tell the agent. The coordinator can
+     * add to what waits until then, and what it adds later waits for the next turn.
+     */
+    const open = async (then: NewEvent[] = []): Promise<string> => {
+      let text = known;
+      // Going on is not something that anyone said.
+      if (resume) await this.store(threadId, [{ type: "resumed", payload: { by: resume } }, ...then]);
+      else
+        await this.store(threadId, then, () => this.threads.say(threadId, { typed, known, by, tell: (all) => (text = all) }, then));
+      return text;
+    };
     // Making the copy takes a moment, and so does the agent, and the thread is not running yet: say what is going on.
     const starts = () => {
       if (!this.live.get(threadId)?.session) this.hooks.activity(threadId, `Starting ${agentLabel(t.agent)}`);
@@ -332,26 +350,28 @@ export class AgentRunner {
       ready = await this.threads.prepare(threadId);
     } catch (err) {
       // The user still has what they typed. A message that waited has no other place to say why it stopped.
-      if (!wasQueued) throw err;
-      await this.store(threadId, [opening(), ...failedToStart(messageOf(err), resume !== null)]);
+      if (typed !== null) throw err;
+      await open(failedToStart(messageOf(err), resume !== null));
       if (!resume) this.hooks.finished?.(threadId, "failed");
       return false;
     }
     if (ready.events.length) this.hooks.changed(threadId, ready.events);
     // The project closed meanwhile. A message that waited goes on waiting.
     if (this.disposed) {
-      if (wasQueued) return false;
+      if (typed === null) return false;
       throw new ThreadError("The project was closed before your message was sent.");
     }
     if (ready.thread.setup && setup !== "later") {
       // The message waits in the log meanwhile, so it is not lost when VS Code closes or the setup fails.
-      if (!wasQueued || resume) await this.store(threadId, [{ type: "queued", payload: { text, by, after: null } }]);
+      // Whatever waits by now stays, and says what comes next when the thread was to go on.
+      const { queued } = this.threads.get(threadId);
+      const waits = resume ? (queued ? null : GO_ON) : typed;
+      if (waits !== null) await this.store(threadId, [], () => this.threads.queue(threadId, { text: waits, by: queued?.by ?? by }));
+      typed = null;
       if (!(await this.setUp(threadId, setup))) return false;
       resume = null;
-      // The coordinator may have added to it since.
-      ({ text, by } = this.threads.get(threadId).queued ?? { text, by });
     }
-    await this.store(threadId, [opening()]);
+    const text = await open();
 
     let session: AgentSession;
     starts();
@@ -516,7 +536,7 @@ export class AgentRunner {
     if (!adapter) return Promise.reject(new ThreadError(`${thread.agent} cannot run tasks yet.`));
 
     const id = thread.id;
-    const entry: Live = { session: null, starting: null, turn: false };
+    const entry: Live = { session: null, starting: null, turn: false, knows: thread.turnAt };
     const current = () => this.live.get(id) === entry;
     entry.starting = adapter
       .start({
@@ -573,14 +593,17 @@ export class AgentRunner {
   private readonly writing = new Set<Promise<void>>();
   private readonly order = new KeyedQueue();
 
-  /** Stores events in order; reports a failure to store instead of throwing from a callback. */
-  private store(threadId: string, events: NewEvent[]): Promise<void> {
-    const write = this.order.run(threadId, () => this.storeNow(threadId, events)).finally(() => this.writing.delete(write));
+  /**
+   * Stores events in order; reports a failure to store instead of throwing from a callback.
+   * `record` is for events that depend on what the log says by then.
+   */
+  private store(threadId: string, events: NewEvent[], record = () => this.threads.record(threadId, events)): Promise<void> {
+    const write = this.order.run(threadId, () => this.storeNow(threadId, events, record)).finally(() => this.writing.delete(write));
     this.writing.add(write);
     return write;
   }
 
-  private async storeNow(threadId: string, events: NewEvent[]): Promise<void> {
+  private async storeNow(threadId: string, events: NewEvent[], record: () => Promise<{ thread: Thread; events: ThreadEvent[] }>): Promise<void> {
     try {
       // Held already for a turn this window sent; a turn the agent started by itself takes it here.
       if (
@@ -591,7 +614,10 @@ export class AgentRunner {
         await this.close(threadId);
         return this.free(threadId, false);
       }
-      const done = await this.threads.record(threadId, events);
+      const done = await record();
+      const live = this.live.get(threadId);
+      // Not when another window ran a turn just before this one.
+      if (live && events.some((e) => e.type === "turn-started") && done.events.filter((e) => e.type === "turn-started").length === 1) live.knows = done.thread.turnAt;
       // Before the thread is free, as that starts what is queued.
       this.observe(threadId, done.events);
       // Free the thread before anyone hears the turn is over, so a reply to that news goes through.

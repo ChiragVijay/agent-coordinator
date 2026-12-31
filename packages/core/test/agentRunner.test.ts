@@ -16,6 +16,8 @@ async function windowOn(root: string, repo: string, limit = 5, setup: Setup = NO
   const setups: string[] = [];
   const finished: [string, string][] = [];
   const settings = { autoResume: true, limit };
+  /** What went wrong outside a turn, for a test that expects it. */
+  const failed = { expected: false, errors: [] as Error[] };
   const adapter = {
     start: async (o: { listener: SessionListener }) => {
       agents.push(o.listener);
@@ -31,10 +33,11 @@ async function windowOn(root: string, repo: string, limit = 5, setup: Setup = NO
     finished: (id, status) => void finished.push([id, status]),
     autoResume: () => settings.autoResume,
     failed: (_id, err) => {
-      throw err;
+      if (!failed.expected) throw err;
+      failed.errors.push(err as Error);
     },
   });
-  return { threads, runner, agents, activity, sent, setups, finished, settings };
+  return { threads, runner, agents, activity, sent, setups, finished, settings, failed, adapter };
 }
 
 const started = (turnId: string) => ({ type: "turn-started", payload: { turnId } }) as AgentEvent;
@@ -263,7 +266,7 @@ describe("setting up before the agent starts", () => {
     const other = await windowOn(root, repo, 0, setup);
     expect(await other.threads.runningElsewhere(t.id)).toBe(true);
     await expect(other.threads.archive(t.id)).rejects.toThrow(/another VS Code window/);
-    await w.threads.queue(t.id, { text: "and test it", by: "coordinator", after: null });
+    await w.threads.queue(t.id, { text: "and test it", by: "coordinator" });
     expect(w.sent).toEqual([]);
     go(0);
     await start;
@@ -409,17 +412,272 @@ describe("a task started although the one it builds on was discarded", () => {
   });
 });
 
+/** Making a copy waits, once it is `reached`, until the test says `go`. With `error`, it fails then. */
+function holdCopy(threads: Awaited<ReturnType<typeof windowOn>>["threads"], error?: string) {
+  const prepare = threads.prepare.bind(threads);
+  let go = () => {};
+  const gate = new Promise<void>((r) => (go = r));
+  let arrived = () => {};
+  const reached = new Promise<void>((r) => (arrived = r));
+  threads.prepare = async (id) => {
+    arrived();
+    await gate;
+    threads.prepare = prepare;
+    if (error) throw new Error(error);
+    return prepare(id);
+  };
+  return { reached, go };
+}
+
+describe("what the coordinator adds while a task is being started", () => {
+  const add = (text: string): Queued => ({ text, by: "coordinator", after: null });
+  type Window = Awaited<ReturnType<typeof windowOn>>;
+  /** The messages in the task's log, as its page shows them. */
+  const messages = async (w: Window, id: string) =>
+    (await w.threads.events(id)).records.flatMap((e) => (e.type === "user-message" ? [e.payload.text] : []));
+
+  it.each([
+    { waited: "build it", typed: null, setup: NO_SETUP, gets: "build it\n\nand test it" },
+    { waited: "build it", typed: null, setup: { command: "exit 0", files: [] }, gets: "build it\n\nand test it" },
+    { waited: null, typed: "go", setup: NO_SETUP, gets: "and test it\n\ngo" },
+    { waited: null, typed: "go", setup: { command: "exit 0", files: [] }, gets: "and test it\n\ngo" },
+    { waited: "build it", typed: "go", setup: NO_SETUP, gets: "build it\n\nand test it\n\ngo" },
+    { waited: "build it", typed: "go", setup: { command: "exit 0", files: [] }, gets: "build it\n\nand test it\n\ngo" },
+  ])("reaches the agent (waited: $waited, typed: $typed, setup: $setup.command)", async ({ waited, typed, setup, gets }) => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 5, setup);
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: waited ? queued(waited) : null });
+    const { reached, go } = holdCopy(w.threads);
+    const starting = typed ? w.runner.send(t.id, typed) : w.runner.start(t.id);
+    await reached;
+    await w.threads.queue(t.id, add("and test it"));
+    go();
+    await starting;
+    expect(w.sent).toEqual([gets]);
+    expect(await messages(w, t.id)).toEqual([gets]);
+    expect(w.threads.get(t.id)).toMatchObject({ queued: null, askedBy: "coordinator" });
+    await w.runner.dispose();
+  });
+
+  it("is in the message that could not be sent when making the copy fails", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("build it") });
+    const { reached, go } = holdCopy(w.threads, "The disk is full.");
+    const starting = w.runner.start(t.id);
+    await reached;
+    await w.threads.queue(t.id, add("and test it"));
+    go();
+    await starting;
+    expect(await messages(w, t.id)).toEqual(["build it\n\nand test it"]);
+    expect(w.threads.get(t.id)).toMatchObject({ queued: null, note: "The disk is full." });
+    expect(w.sent).toEqual([]);
+    await w.runner.dispose();
+  });
+
+  it("waits with what the user typed when the setup fails", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 5, { command: "exit 1", files: [] });
+    const t = await w.threads.create({ name: "A", agent: "codex" });
+    const { reached, go } = holdCopy(w.threads);
+    const starting = w.runner.send(t.id, "go");
+    await reached;
+    await w.threads.queue(t.id, add("and test it"));
+    go();
+    await starting;
+    expect(w.sent).toEqual([]);
+    expect(w.threads.get(t.id)).toMatchObject({ setup: "failed", queued: { text: "and test it\n\ngo" } });
+    await w.runner.dispose();
+  });
+
+  it("reaches the agent even when the task cannot be saved just then", async () => {
+    const { threads, runner, sent, failed } = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await threads.create({ name: "A", agent: "codex", queued: queued("build it") });
+    const { reached, go } = holdCopy(threads);
+    const starting = runner.start(t.id);
+    await reached;
+    await threads.queue(t.id, add("and test it"));
+    const { store } = threads as unknown as { store: { appendEvent(e: { type: string }): Promise<void>; saveThread(t: Thread): Promise<void> } };
+    const append = store.appendEvent.bind(store);
+    const save = store.saveThread.bind(store);
+    store.appendEvent = async (e) => {
+      if (e.type === "user-message") {
+        store.saveThread = async () => {
+          store.saveThread = save;
+          throw new Error("The file is in use.");
+        };
+      }
+      await append(e);
+    };
+    failed.expected = true;
+    go();
+    await starting;
+    expect(failed.errors.map((err) => err.message)).toEqual(["The file is in use."]);
+    expect(sent).toEqual(["build it\n\nand test it"]);
+    await runner.dispose();
+  });
+
+  it.each(["copy", "agent"])("waits when the %s fails, and the message that did not get through is still reported", async (fails) => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only", queued: queued("build it") });
+    if (fails === "copy") {
+      w.threads.prepare = async () => {
+        throw new Error("No.");
+      };
+      const say = w.threads.say.bind(w.threads);
+      w.threads.say = async (...args) => {
+        await say(...args);
+        return w.threads.queue(t.id, add("and test it"));
+      };
+    } else {
+      w.adapter.start = async () => {
+        await w.threads.queue(t.id, add("and test it"));
+        throw new Error("No.");
+      };
+    }
+    await w.runner.start(t.id);
+    expect(await messages(w, t.id)).toEqual(["build it"]);
+    expect(w.threads.get(t.id).queued?.text).toBe("and test it");
+    expect(w.finished).toEqual([[t.id, "failed"]]);
+    await w.runner.dispose();
+  });
+
+  it("is returned with what another window did before it", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const t = await one.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    const two = await windowOn(root, repo, 0);
+    await two.threads.rename(t.id, "B");
+    expect((await one.threads.queue(t.id, add("and test it"))).events.map((e) => e.type)).toEqual(["thread-renamed", "queued"]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("comes next when another window adds it just before the message is written down", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const t = await one.threads.create({ name: "A", agent: "codex", place: "read-only", queued: queued("build it") });
+    const two = await windowOn(root, repo, 0);
+    const { store } = one.threads as unknown as { store: { appendEvent(e: { type: string }): Promise<void> } };
+    const append = store.appendEvent.bind(store);
+    store.appendEvent = async (e) => {
+      if (e.type === "user-message") {
+        store.appendEvent = append;
+        await two.threads.queue(t.id, add("and test it"));
+      }
+      await append(e);
+    };
+    await one.runner.start(t.id);
+    expect(one.sent).toEqual(["build it"]);
+    expect(one.threads.get(t.id).queued).toEqual(add("and test it"));
+    one.agents[0]!.event(started("1"));
+    one.agents[0]!.event(ended("1"));
+    await expect.poll(() => one.runner.isBusy(t.id)).toBe(false);
+    await one.runner.start(t.id);
+    expect(one.sent).toEqual(["build it", "and test it"]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("is kept when two windows add at the same moment", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const t = await one.threads.create({ name: "A", agent: "codex", place: "read-only", queued: queued("build it") });
+    const two = await windowOn(root, repo, 0);
+    const { store } = one.threads as unknown as { store: { appendEvent(e: unknown): Promise<void> } };
+    const append = store.appendEvent.bind(store);
+    store.appendEvent = async (e) => {
+      store.appendEvent = append;
+      await two.threads.queue(t.id, add("and test it"));
+      await append(e);
+    };
+    await one.threads.queue(t.id, add("and document it"));
+    await two.runner.start(t.id);
+    expect(two.sent).toEqual(["build it\n\nand test it\n\nand document it"]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("reaches the agent once, whatever two windows add as the task starts", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++) ids.push((await one.threads.create({ name: `T${i}`, agent: "codex", place: "read-only", queued: queued(`${i} go`) })).id);
+    const two = await windowOn(root, repo, 0);
+    await Promise.all(
+      ids.map(async (id, i) => {
+        const pause = () => new Promise((r) => setTimeout(r, i * 2));
+        await Promise.all([
+          one.threads.queue(id, add(`${i} one`)),
+          two.threads.queue(id, add(`${i} two`)),
+          pause().then(() => one.runner.start(id)),
+          pause().then(() => two.threads.queue(id, add(`${i} three`))),
+        ]);
+        // What came too late is still in the queue.
+        await one.threads.sync(id);
+        const waits = one.threads.get(id).queued?.text;
+        const said = [...(await messages(one, id)), ...(waits ? [waits] : [])].join("\n\n").split("\n\n");
+        expect(said.sort()).toEqual([`${i} go`, `${i} one`, `${i} three`, `${i} two`]);
+      }),
+    );
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("goes to an agent that knows the turn another window ran", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const t = await one.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    const two = await windowOn(root, repo, 0);
+    const turn = async (w: Window, text: string) => {
+      await w.runner.send(t.id, text);
+      w.agents.at(-1)!.event(started(text));
+      w.agents.at(-1)!.event(ended(text));
+      await expect.poll(() => w.runner.isBusy(t.id)).toBe(false);
+    };
+    await turn(one, "first");
+    // Its own turns are no reason to start the agent again.
+    await turn(one, "second");
+    expect(one.agents).toHaveLength(1);
+    await turn(two, "third");
+    // This is where the first window reads of that turn.
+    await one.threads.queue(t.id, add("and test it"));
+    await one.runner.start(t.id);
+    expect(one.agents).toHaveLength(2);
+    expect(one.sent).toEqual(["first", "second", "and test it"]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it.each([NO_SETUP, { command: "exit 0", files: [] }])("is not lost when the task goes on after a limit (setup: $command)", async (setup) => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0, setup);
+    w.settings.autoResume = false;
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("build it") });
+    await w.runner.start(t.id);
+    w.agents[0]!.event(started("1"));
+    w.agents[0]!.event({ type: "turn-complete", payload: { turnId: "1", status: "failed", error: "Limit.", limit: { resetsAt: null } } } as AgentEvent);
+    await expect.poll(() => w.threads.get(t.id).limited !== null && !w.runner.isBusy(t.id)).toBe(true);
+    // Cleaned up meanwhile, so the copy is made again, and set up again.
+    await w.threads.removeWorktree(t.id, "cleanup");
+    const { reached, go } = holdCopy(w.threads);
+    const resuming = w.runner.resume(t.id);
+    await reached;
+    await w.threads.queue(t.id, add("and test it"));
+    go();
+    await resuming;
+    if (setup.command) {
+      expect(w.sent).toEqual(["build it", "and test it"]);
+      expect(w.threads.get(t.id).queued).toBeNull();
+    } else {
+      expect(w.sent).toEqual(["build it", GO_ON]);
+      expect(w.threads.get(t.id).queued?.text).toBe("and test it");
+    }
+    await w.runner.dispose();
+  });
+});
+
 describe("closing the project while a copy is being made", () => {
   it.each([false, true])("starts no agent afterwards, and keeps the message (it waited: %s)", async (waited) => {
     const { threads, runner, agents } = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
     const t = await threads.create({ name: "A", agent: "codex", queued: queued("go") });
-    const prepare = threads.prepare.bind(threads);
-    let go = () => {};
-    const gate = new Promise<void>((r) => (go = r));
-    threads.prepare = async (id) => {
-      await gate;
-      return prepare(id);
-    };
+    const { go } = holdCopy(threads);
     const sending = waited ? runner.start(t.id) : runner.send(t.id, "more");
     const outcome = sending.then(() => null, (err: Error) => err.message);
     await expect.poll(() => runner.isBusy(t.id)).toBe(true);

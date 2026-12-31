@@ -12,6 +12,7 @@ import {
   type Settings,
   type Setup,
   startsTurn,
+  type Thread,
   type ThreadDiff,
   type ThreadEvent,
   type WebviewMessage,
@@ -173,7 +174,7 @@ export const useStore = create<UiStore>((set, get) => ({
       case "events": {
         const events = catchUp(msg.events, s.events[msg.threadId]?.events ?? []);
         set({ events: { ...s.events, [msg.threadId]: { events, loaded: true, skipped: msg.skipped } } });
-        const said = events.findLast((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user"));
+        const said = events.findLast((e) => says(e, s.unsure[threadBox(msg.threadId)]));
         set(wentThrough(get(), threadBox(msg.threadId), said && "text" in said.payload ? said.payload.text : ""));
         return;
       }
@@ -185,14 +186,14 @@ export const useStore = create<UiStore>((set, get) => ({
             ...s.app,
             // The next state says the same, a moment later; until then the ring, the buttons and
             // the approval cards would lag behind the log.
-            threads: s.app.threads.map((t) => (t.id === id ? msg.events.reduce((x, e) => applyEvent(x, e) ?? x, t) : t)),
+            threads: s.app.threads.map((t) => (t.id === id ? msg.events.reduce((x, e) => (hasAlready(t, e) ? x : (applyEvent(x, e) ?? x)), t) : t)),
           },
           // A log nobody has opened is not collected: opening the thread reads all of it.
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
           live: { ...s.live, [id]: settle(s.live[id] ?? QUIET, msg.events) },
         });
         // One that waits for its copy to be set up is safe in the log too. An empty one was taken back.
-        const asked = msg.events.find((e) => e.type === "user-message" || (e.type === "queued" && e.payload.by === "user" && e.payload.text));
+        const asked = msg.events.find((e) => says(e, s.sending[threadBox(id)]) && !(e.type === "queued" && !e.payload.text));
         // Its first message is in the log from the start, and waits there for as long as the setup needs the user.
         if (s.firstTask?.id === id && msg.events.some((e) => e.type === "setup")) set({ firstTask: null });
         if (asked && "text" in asked.payload) {
@@ -337,6 +338,15 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
 /** More of a message. An agent that is speaking has finished what it was doing before. */
 function spoken(live: Live, more: { itemId: string; text: string }): Live {
   return { text: { ...live.text, [more.itemId]: (live.text[more.itemId] ?? "") + more.text }, activity: null };
+}
+
+/** The state came first and has this event already. Applied again, what was added to a queued message would stand there twice. */
+const hasAlready = (t: Thread, e: ThreadEvent): boolean => e.ts <= t.updatedAt;
+
+/** The event has what the user said. A queued message with something from the coordinator counts as the coordinator's, and ends with what the user `sent`. */
+function says(e: ThreadEvent, sent: string | undefined): boolean {
+  if (e.type !== "queued") return e.type === "user-message";
+  return e.payload.by === "user" || (sent !== undefined && (e.payload.text === sent || e.payload.text.endsWith(`\n\n${sent}`)));
 }
 
 /** A sent message showed up in its log, so it leaves its box. Anything typed after it stays. */
