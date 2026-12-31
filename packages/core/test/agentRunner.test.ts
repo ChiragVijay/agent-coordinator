@@ -514,7 +514,7 @@ describe("what the coordinator adds while a task is being started", () => {
     await runner.dispose();
   });
 
-  it.each(["copy", "agent"])("is still to be tried when the %s fails, so that is no news yet", async (fails) => {
+  it.each(["copy", "agent"])("waits when the %s fails, and the message that did not get through is still reported", async (fails) => {
     const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
     const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only", queued: queued("build it") });
     if (fails === "copy") {
@@ -535,7 +535,7 @@ describe("what the coordinator adds while a task is being started", () => {
     await w.runner.start(t.id);
     expect(await messages(w, t.id)).toEqual(["build it"]);
     expect(w.threads.get(t.id).queued?.text).toBe("and test it");
-    expect(w.finished).toEqual([]);
+    expect(w.finished).toEqual([[t.id, "failed"]]);
     await w.runner.dispose();
   });
 
