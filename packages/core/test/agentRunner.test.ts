@@ -863,6 +863,22 @@ describe("a message that waits is sent once", () => {
     await w.runner.dispose();
   });
 
+  it.each(["read-only", "folder"] as const)("when the agent is restarted just as its turn begins (%s)", async (place) => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", place });
+    await w.runner.send(t.id, "first");
+    w.agents[0]!.event(started("1"));
+    await w.runner.restart(t.id);
+    expect(w.threads.get(t.id).status).toBe("idle");
+    expect(w.runner.isBusy(t.id)).toBe(false);
+    expect(w.threads.leases.holds(t.id)).toBe(false);
+    await w.threads.queue(t.id, queued("next"));
+    w.runner.startQueued(5);
+    await expect.poll(() => w.sent).toEqual(["first", "next"]);
+    await takesTheNext(w, t.id);
+    await w.runner.dispose();
+  });
+
   it("when an agent that has nothing to do exits while the message is on its way", async () => {
     const w = await windowOn(tempDir("ac-store-"), tempRepo());
     const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only" });
@@ -970,6 +986,29 @@ describe("a message that waits is sent once", () => {
     await w.runner.dispose();
   });
 
+  it("and not taken back as well, when the agent begins a turn by itself while it is on its way", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo());
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    await w.runner.send(t.id, "first");
+    w.agents[0]!.event(started("1"));
+    w.agents[0]!.event(ended("1"));
+    await expect.poll(() => w.runner.isBusy(t.id)).toBe(false);
+    await w.threads.queue(t.id, queued("next"));
+    const { reached, go } = holdCopy(w.threads);
+    const starting = w.runner.start(t.id);
+    await reached;
+    w.agents[0]!.event(started("2"));
+    await expect.poll(() => w.threads.get(t.id).status).toBe("running");
+    expect((await w.runner.takeBack(t.id)).text).toBeNull();
+    w.agents[0]!.event(ended("2"));
+    await expect.poll(() => w.threads.get(t.id).status).toBe("idle");
+    go();
+    await starting;
+    expect(w.sent).toEqual(["first", "next"]);
+    await takesTheNext(w, t.id);
+    await w.runner.dispose();
+  });
+
   it("or taken back, when its agent exits meanwhile", async () => {
     const w = await windowOn(tempDir("ac-store-"), tempRepo());
     const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only", queued: queued("go") });
@@ -1003,6 +1042,25 @@ describe("closing the project while a copy is being made", () => {
     expect(await outcome).toEqual(waited ? null : expect.stringMatching(/closed before/));
     expect(agents).toHaveLength(0);
     expect(threads.get(t.id).queued?.text).toBe("go");
+  });
+});
+
+describe("closing the project just as a message is written down", () => {
+  it("starts no agent afterwards", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only", queued: queued("go") });
+    const say = w.threads.say.bind(w.threads);
+    let closing: Promise<void> | undefined;
+    w.threads.say = async (...args) => {
+      const said = await say(...args);
+      closing = w.runner.dispose();
+      return said;
+    };
+    await w.runner.start(t.id);
+    await closing;
+    expect(w.agents).toHaveLength(0);
+    expect(w.threads.get(t.id)).toMatchObject({ status: "idle", queued: null });
+    expect((await w.threads.events(t.id)).records.at(-1)?.type).toBe("turn-complete");
   });
 });
 

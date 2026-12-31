@@ -212,8 +212,10 @@ export class AgentRunner {
    */
   async takeBack(threadId: string): Promise<{ text: string | null; events: ThreadEvent[] }> {
     if (this.busy.has(threadId)) {
-      // During a turn this window has the lease, and nothing is sent before the turn is over.
-      return hasTurnInProgress(this.threads.get(threadId)) ? this.threads.takeBack(threadId, true) : { text: null, events: [] };
+      // During a turn this window has the lease, and nothing is sent before the turn is over. Unless the
+      // agent began that turn by itself while the message was on its way.
+      const onItsWay = this.holders.get(threadId)?.handed === false;
+      return !onItsWay && hasTurnInProgress(this.threads.get(threadId)) ? this.threads.takeBack(threadId, true) : { text: null, events: [] };
     }
     // Held like a turn, so that neither this window nor another one sends the message meanwhile.
     const holder: Holder = { handed: false };
@@ -475,8 +477,8 @@ export class AgentRunner {
     starts();
     try {
       delivery.handed = true;
-      // Stopped before there was an agent to stop.
-      if (delivery.stopped) throw new StoppedStarting("The task was stopped before its agent was started.");
+      // Stopped, or the project closed, before there was an agent to stop.
+      if (delivery.stopped || this.disposed) throw new StoppedStarting("The task was stopped before its agent was started.");
       session = await this.session(this.threads.get(threadId), ready.cwd);
     } catch (err) {
       const stopped = err instanceof StoppedStarting;
@@ -612,7 +614,7 @@ export class AgentRunner {
   /**
    * Ends the thread's agent process. A turn it was in the middle of is recorded as interrupted,
    * with `reason` as the note, so the thread never shows as working with no agent behind it.
-   * A message that is only on its way to an agent still goes, to the next one.
+   * A message that has not been handed to an agent yet still goes, to the next one.
    */
   async stop(threadId: string, reason: string | null = null): Promise<void> {
     const ours = this.busy.has(threadId) || this.threads.leases.holds(threadId);
@@ -628,6 +630,8 @@ export class AgentRunner {
       await this.close(threadId);
       this.hooks.activity(threadId, null);
     }
+    // What the agent reported last can still be on its way to the log, such as that its turn began.
+    await this.order.run(threadId, async () => undefined);
     const t = this.threads.has(threadId) ? this.threads.get(threadId) : null;
     // A turn another window is running is that window's to end.
     const elsewhere = !ours && (await this.threads.leases.elsewhere(threadId).catch(() => null));
