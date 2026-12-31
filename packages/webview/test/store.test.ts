@@ -289,6 +289,9 @@ it("shows once what was added to a queued message, also when the state that has 
   hear(app([{ ...thread("t1"), queued: { ...queued, text: "Fix\n\nTest" }, updatedAt: ts(2) }]));
   hear({ type: "appendEvents", threadId: "t1", events: [adds] });
   expect(store().app?.threads[0]?.queued?.text).toBe("Fix\n\nTest");
+  // Nor does the message sent before that take it away again.
+  hear({ type: "appendEvents", threadId: "t1", events: [ev(1, "user-message", { text: "Go", by: "user" }), adds] });
+  expect(store().app?.threads[0]?.queued?.text).toBe("Fix\n\nTest");
 });
 
 it("takes only what was sent out of a box that has text taken back in front of it", () => {

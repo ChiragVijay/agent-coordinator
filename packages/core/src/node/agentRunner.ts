@@ -616,7 +616,8 @@ export class AgentRunner {
       }
       const done = await record();
       const live = this.live.get(threadId);
-      if (live && events.some((e) => e.type === "turn-started")) live.knows = done.thread.turnAt;
+      // Not when another window ran a turn just before this one.
+      if (live && events.some((e) => e.type === "turn-started") && done.events.filter((e) => e.type === "turn-started").length === 1) live.knows = done.thread.turnAt;
       // Before the thread is free, as that starts what is queued.
       this.observe(threadId, done.events);
       // Free the thread before anyone hears the turn is over, so a reply to that news goes through.

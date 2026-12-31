@@ -340,8 +340,8 @@ function spoken(live: Live, more: { itemId: string; text: string }): Live {
   return { text: { ...live.text, [more.itemId]: (live.text[more.itemId] ?? "") + more.text }, activity: null };
 }
 
-/** The state came first, and has what this adds to the queued message: added again, it would stand there twice. */
-const hasAlready = (t: Thread, e: ThreadEvent): boolean => e.type === "queued" && e.payload.added !== undefined && e.ts <= t.updatedAt;
+/** The state came first and has this event already. Applied again, what was added to a queued message would stand there twice. */
+const hasAlready = (t: Thread, e: ThreadEvent): boolean => e.ts <= t.updatedAt;
 
 /** The event has what the user said. A queued message with something from the coordinator counts as the coordinator's, and ends with what the user `sent`. */
 function says(e: ThreadEvent, sent: string | undefined): boolean {
