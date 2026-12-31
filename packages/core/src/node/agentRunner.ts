@@ -332,11 +332,7 @@ export class AgentRunner {
       // Going on is not something that anyone said.
       if (resume) await this.store(threadId, [{ type: "resumed", payload: { by: resume } }, ...then]);
       else
-        await this.store(threadId, then, async () => {
-          const said = await this.threads.say(threadId, { typed, known, by }, then);
-          text = said.text;
-          return said;
-        });
+        await this.store(threadId, then, () => this.threads.say(threadId, { typed, known, by, tell: (all) => (text = all) }, then));
       return text;
     };
     // Making the copy takes a moment, and so does the agent, and the thread is not running yet: say what is going on.
@@ -351,7 +347,8 @@ export class AgentRunner {
       // The user still has what they typed. A message that waited has no other place to say why it stopped.
       if (typed !== null) throw err;
       await open(failedToStart(messageOf(err), resume !== null));
-      if (!resume) this.hooks.finished?.(threadId, "failed");
+      // What was added too late to be in that message is tried next.
+      if (!resume && !this.threads.get(threadId).queued) this.hooks.finished?.(threadId, "failed");
       return false;
     }
     if (ready.events.length) this.hooks.changed(threadId, ready.events);

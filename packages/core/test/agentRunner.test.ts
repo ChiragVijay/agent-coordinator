@@ -16,6 +16,8 @@ async function windowOn(root: string, repo: string, limit = 5, setup: Setup = NO
   const setups: string[] = [];
   const finished: [string, string][] = [];
   const settings = { autoResume: true, limit };
+  /** What went wrong outside a turn, for a test that expects it. */
+  const failed = { expected: false, errors: [] as Error[] };
   const adapter = {
     start: async (o: { listener: SessionListener }) => {
       agents.push(o.listener);
@@ -31,10 +33,11 @@ async function windowOn(root: string, repo: string, limit = 5, setup: Setup = NO
     finished: (id, status) => void finished.push([id, status]),
     autoResume: () => settings.autoResume,
     failed: (_id, err) => {
-      throw err;
+      if (!failed.expected) throw err;
+      failed.errors.push(err as Error);
     },
   });
-  return { threads, runner, agents, activity, sent, setups, finished, settings };
+  return { threads, runner, agents, activity, sent, setups, finished, settings, failed };
 }
 
 const started = (turnId: string) => ({ type: "turn-started", payload: { turnId } }) as AgentEvent;
@@ -468,6 +471,47 @@ describe("what the coordinator adds while a task is being started", () => {
     expect(w.threads.get(t.id)).toMatchObject({ queued: null, note: "The disk is full." });
     expect(w.sent).toEqual([]);
     await w.runner.dispose();
+  });
+
+  it("waits with what the user typed when the setup fails", async () => {
+    const w = await windowOn(tempDir("ac-store-"), tempRepo(), 5, { command: "exit 1", files: [] });
+    const t = await w.threads.create({ name: "A", agent: "codex" });
+    const { reached, go } = holdCopy(w.threads);
+    const starting = w.runner.send(t.id, "go");
+    await reached;
+    await w.threads.queue(t.id, add("and test it"));
+    go();
+    await starting;
+    expect(w.sent).toEqual([]);
+    expect(w.threads.get(t.id)).toMatchObject({ setup: "failed", queued: { text: "and test it\n\ngo" } });
+    await w.runner.dispose();
+  });
+
+  it("reaches the agent even when the task cannot be saved just then", async () => {
+    const { threads, runner, sent, failed } = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
+    const t = await threads.create({ name: "A", agent: "codex", queued: queued("build it") });
+    const { reached, go } = holdCopy(threads);
+    const starting = runner.start(t.id);
+    await reached;
+    await threads.queue(t.id, add("and test it"));
+    const { store } = threads as unknown as { store: { appendEvent(e: { type: string }): Promise<void>; saveThread(t: Thread): Promise<void> } };
+    const append = store.appendEvent.bind(store);
+    const save = store.saveThread.bind(store);
+    store.appendEvent = async (e) => {
+      if (e.type === "user-message") {
+        store.saveThread = async () => {
+          store.saveThread = save;
+          throw new Error("The file is in use.");
+        };
+      }
+      await append(e);
+    };
+    failed.expected = true;
+    go();
+    await starting;
+    expect(failed.errors.map((err) => err.message)).toEqual(["The file is in use."]);
+    expect(sent).toEqual(["build it\n\nand test it"]);
+    await runner.dispose();
   });
 
   it("comes next when another window adds it just before the message is written down", async () => {

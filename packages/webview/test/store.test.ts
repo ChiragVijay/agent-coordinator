@@ -264,6 +264,22 @@ it("puts a message that was taken back into the box, before what is there alread
   expect(store().drafts[box]).toBe("Write docs");
 });
 
+it("empties the box when what was sent waits together with something from the coordinator", () => {
+  hear(app([thread("t1")]));
+  const box = threadBox("t1");
+  const waits = (n: number, text: string) => ev(n, "queued", { text, by: "coordinator", after: null });
+  store().setDraft(box, "go");
+  store().submit(box, "go", { type: "sendMessage", id: "t1", text: "go" });
+  hear({ type: "appendEvents", threadId: "t1", events: [waits(1, "Tests, then let's go")] });
+  expect(store().sending[box]).toBe("go");
+  hear({ type: "appendEvents", threadId: "t1", events: [waits(2, "Tests, then let's go\n\ngo")] });
+  expect(store()).toMatchObject({ sending: {}, drafts: {} });
+  // The page was built again before it heard of that.
+  useStore.setState({ drafts: { [box]: "go" }, unsure: { [box]: "go" } });
+  hear({ type: "events", threadId: "t1", events: [waits(1, "Tests"), waits(2, "Tests\n\ngo")], skipped: 0 });
+  expect(store()).toMatchObject({ unsure: {}, drafts: {} });
+});
+
 it("takes only what was sent out of a box that has text taken back in front of it", () => {
   hear(app([thread("t1")]));
   const box = threadBox("t1");

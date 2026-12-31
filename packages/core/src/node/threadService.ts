@@ -330,7 +330,7 @@ export class ThreadService {
   /** Keeps a message until the thread can take it. One that waits already goes first. */
   queue(id: string, message: Queued): Promise<{ thread: Thread; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
-      await this.catchUp(id);
+      const missed = await this.catchUp(id);
       const t = this.get(id);
       if (t.status === "archived") throw new ThreadError(`${t.name} is archived. Restore it before sending it a message.`);
       if (t.merged) throw new ThreadError("This task was merged. Start a new task to keep going.");
@@ -342,32 +342,38 @@ export class ThreadService {
       const ours = done.events.findLastIndex((e) => e.type === "queued" && e.payload.text === text);
       const last = done.events.slice(0, ours).findLast((e) => e.type === "user-message" || e.type === "queued");
       const waits = last?.type === "queued" && last.payload.text ? last.payload : null;
-      if (!last || waits?.text === t.queued?.text || done.thread.queued?.text !== text) return done;
+      if (!last || waits?.text === t.queued?.text || done.thread.queued?.text !== text) return { thread: done.thread, events: [...missed, ...done.events] };
       const again = await this.commitAll(id, [{ type: "queued", payload: { ...message, text: joined(waits?.text, message.text), after: message.after ?? waits?.after ?? null } }]);
-      return { thread: again.thread, events: [...done.events, ...again.events] };
+      return { thread: again.thread, events: [...missed, ...done.events, ...again.events] };
     });
   }
 
   /**
    * Writes down that the agent gets its next message now: all that waits by then, then what the user
-   * `typed`. Returns its text, or `known` when neither is there. `then` comes right after it. The caller
-   * has the thread's lease, so nobody else sends it.
+   * `typed`, or `known` when neither is there. `tell` hears that text before it is written, so the
+   * agent gets all of it even if writing it fails. `then` comes right after it in the log. The caller has
+   * the thread's lease, so nobody else sends it.
    */
-  say(id: string, message: { typed: string | null; known: string; by: Editor }, then: NewEvent[] = []): Promise<{ text: string; thread: Thread; events: ThreadEvent[] }> {
+  say(
+    id: string,
+    message: { typed: string | null; known: string; by: Editor; tell(text: string): void },
+    then: NewEvent[] = [],
+  ): Promise<{ thread: Thread; events: ThreadEvent[] }> {
     return this.serial(id, async () => {
       const missed = await this.catchUp(id);
       const { queued } = this.get(id);
       const text = joined(queued?.text, message.typed) || message.known;
+      message.tell(text);
       const done = await this.commitAll(id, [{ type: "user-message", payload: { text, by: queued?.by ?? message.by } }, ...then]);
       const events = [...missed, ...done.events];
       // Another window added to what waited just before this was written, so it is not in there. It comes next.
       const ours = done.events.findLastIndex((e) => e.type === "user-message" && e.payload.text === text);
       const late = done.events.slice(0, ours).findLast((e) => e.type === "queued");
-      if (late?.type !== "queued" || !late.payload.text) return { text, thread: done.thread, events };
+      if (late?.type !== "queued" || !late.payload.text) return { thread: done.thread, events };
       const before = queued ? `${queued.text}\n\n` : "";
       const added = late.payload.text.startsWith(before) ? late.payload.text.slice(before.length) : late.payload.text;
       const again = await this.commitAll(id, [{ type: "queued", payload: { text: joined(added, done.thread.queued?.text), by: late.payload.by, after: null } }]);
-      return { text, thread: again.thread, events: [...events, ...again.events] };
+      return { thread: again.thread, events: [...events, ...again.events] };
     });
   }
 
