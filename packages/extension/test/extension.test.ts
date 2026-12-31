@@ -89,8 +89,15 @@ describe("Agent Coordinator in VS Code", () => {
       posted.length = 0;
       await ac.receive({ type: "startThread", id });
       await new Promise((r) => setTimeout(r, 200));
-      const errors = posted.flatMap((m) => (m.type === "error" ? [m.message] : []));
-      assert.deepEqual(errors, ["A task in another VS Code window is working in your folder. This one starts when that is done."]);
+      const errors = () => posted.flatMap((m) => (m.type === "error" ? [m.message] : []));
+      const taken = "A task in another VS Code window is working in your folder. This one starts when that is done.";
+      assert.deepEqual(errors(), [taken]);
+      // Also when the task is being tried already, as the queue does by itself.
+      posted.length = 0;
+      await Promise.all([ac.receive({ type: "startThread", id }), ac.receive({ type: "startThread", id })]);
+      assert.deepEqual(errors(), [taken, taken]);
+      // What it is doing is told a moment later.
+      await new Promise((r) => setTimeout(r, 200));
       assert.equal(posted.flatMap((m) => (m.type === "activity" && m.threadId === id ? [m.text] : [])).at(-1), null);
       assert.ok((await ac.snapshot()).threads.find((t) => t.id === id)!.queued, "it should still be waiting");
       await ac.receive({ type: "takeBack", id });
