@@ -174,17 +174,18 @@ export class AgentRunner {
     while (this.busy.has(threadId)) {
       const other = this.delivering.get(threadId);
       const over = other?.over ?? this.freeing.get(threadId);
-      // A turn is under way.
+      // A turn is under way, or the message is being taken back.
       if (!over) return true;
-      const answered = other?.answered;
+      const used = other?.answered || !setupWaits(this.threads.get(threadId));
       await over;
       if (other?.started || this.disposed) {
         // The click may have shown it as starting after the other one had cleared that.
         if (!this.busy.has(threadId)) this.hooks.activity(threadId, null);
         return true;
       }
-      // That answer came first: a second click does not run a setup again that has just failed.
-      if (answered) setup = "auto";
+      // An answer is only to what the user was asked at the click, and only the first one counts. So a second
+      // click does not run a setup again that has just failed, and none goes against a Stop meanwhile.
+      if (used) setup = "auto";
     }
     return this.deliver(threadId, null, setup, resume);
   }

@@ -205,6 +205,21 @@ describe("a click on Start while the queue looks at the same task", () => {
     await w.runner.dispose();
   });
 
+  it.each(["confirmed", "skip"] as const)("does not go against a Stop meanwhile (%s)", async (answer) => {
+    const { repo, root, setup } = slowSetup();
+    const w = await windowOn(root, repo, 5, setup);
+    const t = await w.threads.create({ name: "A", agent: "codex", queued: queued("go") });
+    w.runner.startQueued(5);
+    await expect.poll(() => w.activity.at(-1)).toBe("Setting up");
+    const click = w.runner.start(t.id, answer);
+    await w.runner.interrupt(t.id);
+    expect(await click).toBe(true);
+    expect(w.setups).toEqual([t.id]);
+    expect(w.sent).toEqual([]);
+    expect(w.threads.get(t.id)).toMatchObject({ setup: "failed", queued: { text: "go" } });
+    await w.runner.dispose();
+  });
+
   it("starts what waits when the last turn is just being let go of", async () => {
     const w = await windowOn(tempDir("ac-store-"), tempRepo(), 0);
     const t = await w.threads.create({ name: "A", agent: "codex", place: "read-only" });
