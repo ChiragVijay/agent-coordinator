@@ -19,6 +19,9 @@ export function slugify(name: string): string {
   return WINDOWS_RESERVED.test(slug) ? `${slug}-task` : slug;
 }
 
+/** Several messages as one, without those that are not there. */
+export const joined = (...texts: (string | null | undefined)[]): string => texts.filter(Boolean).join("\n\n");
+
 /** What a line can end with that a name does without. */
 const ENDING = /[.:;,\s]+$/;
 

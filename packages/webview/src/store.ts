@@ -12,6 +12,7 @@ import {
   type Settings,
   type Setup,
   startsTurn,
+  type Thread,
   type ThreadDiff,
   type ThreadEvent,
   type WebviewMessage,
@@ -185,7 +186,7 @@ export const useStore = create<UiStore>((set, get) => ({
             ...s.app,
             // The next state says the same, a moment later; until then the ring, the buttons and
             // the approval cards would lag behind the log.
-            threads: s.app.threads.map((t) => (t.id === id ? msg.events.reduce((x, e) => applyEvent(x, e) ?? x, t) : t)),
+            threads: s.app.threads.map((t) => (t.id === id ? msg.events.reduce((x, e) => (hasAlready(t, e) ? x : (applyEvent(x, e) ?? x)), t) : t)),
           },
           // A log nobody has opened is not collected: opening the thread reads all of it.
           ...(log && { events: { ...s.events, [id]: { ...log, events: withNew(log.events, msg.events) } } }),
@@ -338,6 +339,9 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
 function spoken(live: Live, more: { itemId: string; text: string }): Live {
   return { text: { ...live.text, [more.itemId]: (live.text[more.itemId] ?? "") + more.text }, activity: null };
 }
+
+/** The state came first, and has what this adds to the queued message: added again, it would stand there twice. */
+const hasAlready = (t: Thread, e: ThreadEvent): boolean => e.type === "queued" && e.payload.added !== undefined && e.ts <= t.updatedAt;
 
 /** The event has what the user said. A queued message with something from the coordinator counts as the coordinator's, and ends with what the user `sent`. */
 function says(e: ThreadEvent, sent: string | undefined): boolean {

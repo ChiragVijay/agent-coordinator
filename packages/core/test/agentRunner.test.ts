@@ -266,7 +266,7 @@ describe("setting up before the agent starts", () => {
     const other = await windowOn(root, repo, 0, setup);
     expect(await other.threads.runningElsewhere(t.id)).toBe(true);
     await expect(other.threads.archive(t.id)).rejects.toThrow(/another VS Code window/);
-    await w.threads.queue(t.id, { text: "and test it", by: "coordinator", after: null });
+    await w.threads.queue(t.id, { text: "and test it", by: "coordinator" });
     expect(w.sent).toEqual([]);
     go(0);
     await start;
@@ -592,6 +592,57 @@ describe("what the coordinator adds while a task is being started", () => {
     await one.threads.queue(t.id, add("and document it"));
     await two.runner.start(t.id);
     expect(two.sent).toEqual(["build it\n\nand test it\n\nand document it"]);
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("reaches the agent once, whatever two windows add as the task starts", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++) ids.push((await one.threads.create({ name: `T${i}`, agent: "codex", place: "read-only", queued: queued(`${i} go`) })).id);
+    const two = await windowOn(root, repo, 0);
+    await Promise.all(
+      ids.map(async (id, i) => {
+        const pause = () => new Promise((r) => setTimeout(r, i * 2));
+        await Promise.all([
+          one.threads.queue(id, add(`${i} one`)),
+          two.threads.queue(id, add(`${i} two`)),
+          pause().then(() => one.runner.start(id)),
+          pause().then(() => two.threads.queue(id, add(`${i} three`))),
+        ]);
+        // What came too late is still in the queue.
+        await one.threads.sync(id);
+        const waits = one.threads.get(id).queued?.text;
+        const said = [...(await messages(one, id)), ...(waits ? [waits] : [])].join("\n\n").split("\n\n");
+        expect(said.sort()).toEqual([`${i} go`, `${i} one`, `${i} three`, `${i} two`]);
+      }),
+    );
+    await Promise.all([one.runner.dispose(), two.runner.dispose()]);
+  });
+
+  it("goes to an agent that knows the turn another window ran", async () => {
+    const repo = tempRepo();
+    const root = tempDir("ac-store-");
+    const one = await windowOn(root, repo, 0);
+    const t = await one.threads.create({ name: "A", agent: "codex", place: "read-only" });
+    const two = await windowOn(root, repo, 0);
+    const turn = async (w: Window, text: string) => {
+      await w.runner.send(t.id, text);
+      w.agents.at(-1)!.event(started(text));
+      w.agents.at(-1)!.event(ended(text));
+      await expect.poll(() => w.runner.isBusy(t.id)).toBe(false);
+    };
+    await turn(one, "first");
+    // Its own turns are no reason to start the agent again.
+    await turn(one, "second");
+    expect(one.agents).toHaveLength(1);
+    await turn(two, "third");
+    // This is where the first window reads of that turn.
+    await one.threads.queue(t.id, add("and test it"));
+    await one.runner.start(t.id);
+    expect(one.agents).toHaveLength(2);
+    expect(one.sent).toEqual(["first", "second", "and test it"]);
     await Promise.all([one.runner.dispose(), two.runner.dispose()]);
   });
 

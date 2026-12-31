@@ -1,5 +1,5 @@
 import { agentLabel } from "../agents";
-import { messageOf } from "../ids";
+import { joined, messageOf } from "../ids";
 import { hasReset, modelBack, resumesAt } from "../limits";
 import { layered, type ModelChoice, NO_CHOICE } from "../models";
 import { isWorking, setupWaits, waitsFor } from "../queue";
@@ -8,7 +8,7 @@ import type { AgentEvent, AgentId, ApprovalDecision, Editor, Thread, ThreadEvent
 import type { AgentAdapter, AgentSession } from "./agent";
 import { KeyedQueue } from "./fsutil";
 import { TurnLeases } from "./lease";
-import { CLOSING, joined, type NewEvent, ThreadError, type ThreadService } from "./threadService";
+import { CLOSING, type NewEvent, ThreadError, type ThreadService } from "./threadService";
 
 export interface RunnerHooks {
   /** New events were stored for a thread. */
@@ -39,6 +39,8 @@ interface Live {
   starting: Promise<AgentSession> | null;
   /** A turn is under way, as last reported by the agent. */
   turn: boolean;
+  /** When the last turn began that this agent process knows of. */
+  knows: string | undefined;
 }
 
 /**
@@ -253,8 +255,11 @@ export class AgentRunner {
       }
       // Another window may have run a turn since this one last looked; this window's agent
       // process has not seen it, so start afresh from the agent's own record.
-      if ((await this.threads.sync(threadId)).length) await this.close(threadId);
+      // It may also have read of that turn before, with something else it did to the thread.
+      const missed = await this.threads.sync(threadId);
       const t = this.threads.get(threadId);
+      const live = this.live.get(threadId);
+      if (missed.length || (live && live.knows !== t.turnAt)) await this.close(threadId);
       const { queued } = t;
       // Another window was first, or the user has decided otherwise there.
       if (resume && (resume === "app" ? !this.due(t) : !t.limited)) return true;
@@ -361,7 +366,7 @@ export class AgentRunner {
       // Whatever waits by now stays, and says what comes next when the thread was to go on.
       const { queued } = this.threads.get(threadId);
       const waits = resume ? (queued ? null : GO_ON) : typed;
-      if (waits !== null) await this.store(threadId, [], () => this.threads.queue(threadId, { text: waits, by: queued?.by ?? by, after: null }));
+      if (waits !== null) await this.store(threadId, [], () => this.threads.queue(threadId, { text: waits, by: queued?.by ?? by }));
       typed = null;
       if (!(await this.setUp(threadId, setup))) return false;
       resume = null;
@@ -531,7 +536,7 @@ export class AgentRunner {
     if (!adapter) return Promise.reject(new ThreadError(`${thread.agent} cannot run tasks yet.`));
 
     const id = thread.id;
-    const entry: Live = { session: null, starting: null, turn: false };
+    const entry: Live = { session: null, starting: null, turn: false, knows: thread.turnAt };
     const current = () => this.live.get(id) === entry;
     entry.starting = adapter
       .start({
@@ -610,6 +615,8 @@ export class AgentRunner {
         return this.free(threadId, false);
       }
       const done = await record();
+      const live = this.live.get(threadId);
+      if (live && events.some((e) => e.type === "turn-started")) live.knows = done.thread.turnAt;
       // Before the thread is free, as that starts what is queued.
       this.observe(threadId, done.events);
       // Free the thread before anyone hears the turn is over, so a reply to that news goes through.

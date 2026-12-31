@@ -280,6 +280,17 @@ it("empties the box when what was sent waits together with something from the co
   expect([store().unsure, store().drafts]).toEqual([{}, {}]);
 });
 
+it("shows once what was added to a queued message, also when the state that has it came first", () => {
+  const adds = ev(2, "queued", { text: "Fix\n\nTest", by: "coordinator", after: null, added: "Test" });
+  const queued = { text: "Fix", by: "user" as const, after: null };
+  hear(app([{ ...thread("t1"), queued }]));
+  hear({ type: "appendEvents", threadId: "t1", events: [adds] });
+  expect(store().app?.threads[0]?.queued?.text).toBe("Fix\n\nTest");
+  hear(app([{ ...thread("t1"), queued: { ...queued, text: "Fix\n\nTest" }, updatedAt: ts(2) }]));
+  hear({ type: "appendEvents", threadId: "t1", events: [adds] });
+  expect(store().app?.threads[0]?.queued?.text).toBe("Fix\n\nTest");
+});
+
 it("takes only what was sent out of a box that has text taken back in front of it", () => {
   hear(app([thread("t1")]));
   const box = threadBox("t1");

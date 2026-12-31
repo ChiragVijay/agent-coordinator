@@ -1116,7 +1116,9 @@ export class Controller implements vscode.Disposable {
   /** Hands a thread a message from the coordinator, which it gets once it can take it. */
   private async queueMessage(id: string, text: string): Promise<void> {
     const threads = requireThreads(await this.workspace());
-    const { events } = await threads.queue(id, { text, by: "coordinator", after: null });
+    const { events } = await threads.queue(id, { text, by: "coordinator" });
+    // It can have read what another window's turn came to, such as a limit.
+    this.runner?.observe(id, events);
     this.post({ type: "appendEvents", threadId: id, events });
     this.schedulePush();
     this.runQueue();
