@@ -10,6 +10,7 @@
 - **Take back** a message that is still queued. It is not sent, and its text goes back into the message box, to change it or send it later.
 - **What the coordinator adds** to a queued message just as that task starts is no longer lost. The agent gets it with the message, or as the next one.
 - **Several windows:** a task that last ran in another window goes on with an agent that knows that turn, also when the coordinator sends the next message.
+- **A queued message** is no longer sent twice when you restart Codex, or stop the task, just as that message is on its way.
 
 ## 0.2.0
 
