@@ -527,7 +527,8 @@ describe("Agent Coordinator in VS Code", () => {
       const ac = await api();
       const find = (s: AppState) => s.threads.find((t) => t.name === "Runs out");
       await ac.receive({ type: "createThread", name: "Runs out", agent: "codex", place: "read-only", task: "limit 3" });
-      const paused = await waitFor(ac, (s) => !!find(s)?.limited, (s) => find(s));
+      // The queue is held a moment after the task shows as paused.
+      const paused = await waitFor(ac, (s) => !!find(s)?.limited && s.hold !== null, (s) => ({ task: find(s), hold: s.hold }));
       const { id, limited } = find(paused)!;
       assert.ok(limited!.until);
       assert.deepEqual(paused.hold, { until: limited!.until });
