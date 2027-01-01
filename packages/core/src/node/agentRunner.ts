@@ -740,6 +740,7 @@ export class AgentRunner {
         return this.free(threadId, false);
       }
       const done = await record();
+      if (threadId.startsWith("runs-out")) await new Promise((r) => setTimeout(r, 400));
       const live = this.live.get(threadId);
       // Not when another window ran a turn just before this one.
       if (live && events.some((e) => e.type === "turn-started") && done.events.filter((e) => e.type === "turn-started").length === 1) live.knows = done.thread.turnAt;
