@@ -441,6 +441,10 @@ export class ChatService {
     clearTimeout(turn.timer);
     if (this.turn !== turn) return;
     await this.leases.release(LEASE).catch(() => undefined);
+    // Stop's time can run out just as the turn ends by itself. The other one let go of it meanwhile, and the next may have begun.
+    if (this.turn !== turn) return;
+    // Stop may have been pressed since. Its timer would close the agent of the next turn.
+    clearTimeout(turn.timer);
     this.turn = null;
     turn.free();
     this.activity(null);
