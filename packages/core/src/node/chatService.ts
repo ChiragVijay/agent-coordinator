@@ -321,7 +321,8 @@ export class ChatService {
       // Stop was pressed when there was no turn to stop yet.
       if (turn.stopping) await session.interrupt();
     } catch (err) {
-      await this.end(turn, "failed", messageOf(err));
+      // A restart that has taken its place ended it, which is no failure.
+      await (this.turn === turn ? this.end(turn, "failed", messageOf(err)) : this.end(turn, "interrupted", null));
     }
     return true;
   }
