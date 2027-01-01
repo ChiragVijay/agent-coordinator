@@ -523,12 +523,10 @@ describe("Agent Coordinator in VS Code", () => {
       }
     });
 
-    for (const n of Array.from({ length: 25 }, (_, i) => i + 1)) {
-    const old: boolean = false;
-    it("pauses a task when the plan runs out, and goes on by itself after the reset " + n + (old ? " (old wait)" : ""), async () => {
+    it("pauses a task when the plan runs out, and goes on by itself after the reset", async () => {
       const ac = await api();
-      const find = (s: AppState) => s.threads.find((t) => t.name === `Runs out ${n}`);
-      await ac.receive({ type: "createThread", name: `Runs out ${n}`, agent: "codex", place: "read-only", task: "limit 3" });
+      const find = (s: AppState) => s.threads.find((t) => t.name === "Runs out");
+      await ac.receive({ type: "createThread", name: "Runs out", agent: "codex", place: "read-only", task: "limit 3" });
       // The queue is held a moment after the task shows as paused.
       const paused = await waitFor(ac, (s) => !!find(s)?.limited && s.hold !== null, (s) => ({ task: find(s), hold: s.hold }));
       const { id, limited } = find(paused)!;
@@ -544,7 +542,6 @@ describe("Agent Coordinator in VS Code", () => {
       assert.equal(events.findLast((e) => e.type === "turn-complete")?.payload.status, "completed");
       await ac.receive({ type: "archiveThread", id });
     });
-    }
 
     it("keeps a working agent through a refresh, and refuses to archive it mid-turn", async () => {
       const ac = await api();
