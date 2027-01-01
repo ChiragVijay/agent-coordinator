@@ -126,10 +126,9 @@ describe("TurnLeases", () => {
     ["a closed window had", true],
   ])("gives a window a lease that %s, however many of its calls take it at once", async (_who, closed) => {
     const dir = tempDir("ac-live-");
-    const pid = deadPid();
     const b = new TurnLeases(dir, { window: "b" });
     for (let round = 0; round < 20; round++) {
-      if (closed) writeFileSync(path.join(dir, "t1.json"), JSON.stringify({ pid, host: machineKey(), window: "gone", at: new Date().toISOString() }));
+      if (closed) writeFileSync(path.join(dir, "t1.json"), JSON.stringify({ pid: 1, host: "some-other-host", window: "gone", at: new Date(0).toISOString() }));
       const a = new TurnLeases(dir, { window: "a" });
       expect(await Promise.all([a.acquire("t1"), a.acquire("t1"), a.acquire("t1")])).toEqual([null, null, null]);
       expect(a.holds("t1")).toBe(true);
