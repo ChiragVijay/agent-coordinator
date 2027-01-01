@@ -578,6 +578,108 @@ describe("the chat after a restart", () => {
     await w.idle();
   });
 
+  /** A window whose first message is being answered while its second one waits. Closing that agent waits for `close`. */
+  const waiting = async (root = tempDir("ac-store-")) => {
+    const w = await windowOn(root, null, new FakeAgent(), "one", 20);
+    w.agent.onSend = (s) => s.listener.delta("m1", "I was going to s");
+    await w.chat.ask("one");
+    const first = w.agent.last;
+    let close!: () => void;
+    const closing = new Promise<void>((r) => (close = r));
+    w.agent.onDispose = () => closing;
+    w.agent.onSend = (s) => {
+      s.say("Hello.");
+      s.end();
+    };
+    const second = w.chat.ask("two").then(() => null, (err: Error) => err.message);
+    return { ...w, root, first, close, second };
+  };
+  /** The second message was answered once, by a new session, and the chat is free in every window. */
+  const answered = async (w: Awaited<ReturnType<typeof waiting>>) => {
+    expect(await w.second).toBeNull();
+    await w.idle();
+    expect(w.types()).toEqual([
+      ...["user-message", "session-started", "agent-message", "turn-complete", "restarted"],
+      ...["user-message", "session-started", "agent-message", "turn-complete"],
+    ]);
+    expect(w.heard.flatMap((e) => (e.type === "turn-complete" ? [e.payload] : []))).toEqual([
+      { status: "interrupted", error: null },
+      { status: "completed", error: null },
+    ]);
+    expect(w.first.disposed).toBe(true);
+    expect(w.agent.sessions).toHaveLength(2);
+    expect(w.agent.last.options.resumeSessionId).toBeNull();
+    expect(w.agent.last.sent).toHaveLength(1);
+    expect(w.agent.last.sent[0]).toMatch(/two$/);
+    expect(w.seen.failed).toEqual([]);
+    const other = await windowOn(w.root, null, new FakeAgent(), "two");
+    await other.chat.ask("three");
+    await other.idle();
+  };
+
+  it("answers the message that waited, once, in the new session", async () => {
+    const w = await waiting();
+    const restarted = w.chat.restart();
+    w.close();
+    await restarted;
+    await answered(w);
+  });
+
+  it("answers it too when the user presses Restart twice, or Stop while it restarts", async () => {
+    const w = await waiting();
+    const restarted = [w.chat.restart(), w.chat.restart()];
+    await w.until(() => w.types().includes("turn-complete"));
+    await w.chat.stop();
+    restarted.push(w.chat.restart());
+    // Longer than Stop waits for a turn.
+    await new Promise((r) => setTimeout(r, 60));
+    await expect(w.chat.ask("three")).rejects.toThrow(/still waiting/);
+    w.close();
+    await Promise.all(restarted);
+    await answered(w);
+  });
+
+  it("keeps other windows out until it is done", async () => {
+    const w = await waiting();
+    const two = await windowOn(w.root, null, new FakeAgent(), "two");
+    const restarted = w.chat.restart();
+    await w.until(() => w.types().includes("turn-complete"));
+    await two.chat.sync();
+    await expect(two.chat.ask("mine")).rejects.toThrow(/another VS Code window/);
+    await expect(two.chat.restart()).rejects.toThrow(/another VS Code window/);
+    w.close();
+    await restarted;
+    await answered(w);
+  });
+
+  it("hands the message that waited back when the project closes before it is done", async () => {
+    const w = await waiting();
+    const restarted = w.chat.restart();
+    const closed = w.chat.dispose("The project was reloaded.");
+    w.close();
+    await Promise.all([restarted, closed]);
+    expect(await w.second).toBe("The project was closed before your message was sent.");
+    expect(w.types().filter((t) => t === "user-message")).toHaveLength(1);
+    expect(w.agent.sessions).toHaveLength(1);
+    expect(existsSync(path.join(w.root, "live", "chat", "turn.json"))).toBe(false);
+  });
+
+  it("ends a question that was just being written down before it answers the one that waited", async () => {
+    const w = await open();
+    const append = w.ws.store.appendChat.bind(w.ws.store);
+    let restarted: Promise<void> | undefined;
+    const spy = vi.spyOn(w.ws.store, "appendChat").mockImplementation((e) => {
+      if (e.type === "user-message") restarted ??= w.chat.restart();
+      return append(e);
+    });
+    await Promise.all([w.chat.ask("one"), w.chat.ask("two")]);
+    await restarted;
+    await w.idle();
+    spy.mockRestore();
+    expect(w.types()).toEqual(["user-message", "turn-complete", "user-message", "session-started", "agent-message", "turn-complete"]);
+    expect(w.agent.last.sent[0]).toMatch(/two$/);
+  });
+
   it("ends the answer with a reason when the project closes, and goes on when it is only opened again", async () => {
     const root = tempDir("ac-store-");
     const w = await windowOn(root, null);
