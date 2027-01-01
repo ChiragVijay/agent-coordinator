@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { KeyedQueue } from "./fsutil";
 
 /** Who is running a thread's turn: one VS Code window, by its extension host process. */
 export interface LeaseOwner {
@@ -50,6 +51,11 @@ export class TurnLeases {
   /** This window's id, unique per extension host. */
   readonly window: string;
   private readonly held = new Set<string>();
+  /**
+   * What this window does to one lease goes one at a time, in the order asked. So two takes at once
+   * both get it, and one that comes while the lease is let go of ends up with a lease of its own.
+   */
+  private readonly order = new KeyedQueue();
   private timer: NodeJS.Timeout | undefined;
   private readonly now: () => Date;
 
@@ -61,8 +67,15 @@ export class TurnLeases {
     this.now = opts.now ?? (() => new Date());
   }
 
-  /** Takes the thread's lease. Returns null when it is now ours, or the window that has it. */
-  async acquire(threadId: string): Promise<LeaseOwner | null> {
+  /**
+   * Takes the thread's lease. Returns null when it is now ours, or the window that has it. It is the
+   * window's, however often it takes it: one release lets go of it.
+   */
+  acquire(threadId: string): Promise<LeaseOwner | null> {
+    return this.order.run(threadId, () => this.take(threadId));
+  }
+
+  private async take(threadId: string): Promise<LeaseOwner | null> {
     if (this.held.has(threadId)) return null;
     await this.ensureDir();
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -74,6 +87,7 @@ export class TurnLeases {
       const owner = await this.read(threadId);
       if (owner && owner.window === this.window) {
         this.held.add(threadId);
+        this.startHeartbeat();
         return null;
       }
       if (owner && this.alive(owner)) return owner;
@@ -93,7 +107,11 @@ export class TurnLeases {
     return (await this.read(threadId)) ?? { pid: 0, host: "", window: "", at: "" };
   }
 
-  async release(threadId: string): Promise<void> {
+  release(threadId: string): Promise<void> {
+    return this.order.run(threadId, () => this.letGo(threadId));
+  }
+
+  private async letGo(threadId: string): Promise<void> {
     if (!this.held.delete(threadId)) return;
     const owner = await this.read(threadId);
     if (!owner || owner.window === this.window) await fs.rm(this.file(threadId), { force: true }).catch(() => undefined);
@@ -168,7 +186,7 @@ export class TurnLeases {
    */
   private async create(threadId: string): Promise<boolean> {
     const file = this.file(threadId);
-    const temp = `${file}.${this.window}.tmp`;
+    const temp = `${file}.${randomUUID()}.tmp`;
     await fs.writeFile(temp, JSON.stringify(this.me()));
     try {
       await fs.link(temp, file);
@@ -215,7 +233,7 @@ export class TurnLeases {
   /** Exposed for tests: one heartbeat now. */
   async beat(): Promise<void> {
     for (const id of Array.from(this.held)) {
-      await this.locked(id, async () => {
+      await this.order.run(id, () => this.locked(id, async () => {
         const owner = await this.read(id);
         // Another window took it over (this one looked dead to it): it is theirs now.
         if (owner && owner.window !== this.window) {
@@ -223,7 +241,7 @@ export class TurnLeases {
           return;
         }
         if (this.held.has(id)) await fs.writeFile(this.file(id), JSON.stringify(this.me()));
-      }).catch(() => undefined);
+      })).catch(() => undefined);
     }
   }
 }

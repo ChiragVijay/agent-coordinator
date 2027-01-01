@@ -385,6 +385,8 @@ export class AgentRunner {
         await this.threads.leases.release(TurnLeases.folder);
         this.folderOwner = null;
       });
+      // It went on by itself meanwhile, and counts on the lease that it still has.
+      if (this.live.get(threadId)?.turn) return;
     }
     await this.threads.leases.release(threadId).catch(() => undefined);
     // It went on by itself just now. It takes the leases again before that turn is stored, and is still busy.
