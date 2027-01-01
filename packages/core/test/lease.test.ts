@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, promises as fs, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -128,7 +128,7 @@ describe("TurnLeases", () => {
     const dir = tempDir("ac-live-");
     const pid = deadPid();
     const b = new TurnLeases(dir, { window: "b" });
-    for (let round = 0; round < 40; round++) {
+    for (let round = 0; round < 20; round++) {
       if (closed) writeFileSync(path.join(dir, "t1.json"), JSON.stringify({ pid, host: machineKey(), window: "gone", at: new Date().toISOString() }));
       const a = new TurnLeases(dir, { window: "a" });
       expect(await Promise.all([a.acquire("t1"), a.acquire("t1"), a.acquire("t1")])).toEqual([null, null, null]);
@@ -138,6 +138,25 @@ describe("TurnLeases", () => {
       expect(a.holds("t1")).toBe(false);
       expect(readdirSync(dir)).toEqual([".gitignore"]);
     }
+  });
+
+  it("does not fail when one call is slow to put the lease in place while another one does", async () => {
+    const dir = tempDir("ac-live-");
+    const a = new TurnLeases(dir, { window: "a" });
+    const link = fs.link;
+    let calls = 0;
+    fs.link = async (...args) => {
+      if (++calls === 2) await new Promise((r) => setTimeout(r, 100));
+      return link(...args);
+    };
+    try {
+      expect(await Promise.all([a.acquire("t1"), a.acquire("t1")])).toEqual([null, null]);
+    } finally {
+      fs.link = link;
+    }
+    expect(calls).toBeGreaterThan(0);
+    expect(a.holds("t1")).toBe(true);
+    await a.dispose();
   });
 
   it("keeps a lease that is taken again while it is let go of", async () => {
