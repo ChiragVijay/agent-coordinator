@@ -1,0 +1,23 @@
+import { spawn, spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+const run = () => spawnSync("pnpm exec vitest run test/chatService.test.ts", { shell: true, encoding: "utf8" });
+let bad = 0;
+let left = 25;
+const once = () => new Promise((done) => {
+  let out = "";
+  const c = spawn("pnpm exec vitest run test/chatService.test.ts", { shell: true });
+  c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (out += d));
+  c.on("close", (code) => { if (code !== 0) { bad++; console.log(out); } done(); });
+});
+const lane = async () => { while (left-- > 0) await once(); };
+await Promise.all([lane(), lane()]);
+console.log(`REPEAT with the fix: ${25 - bad}/25 passed`);
+const file = "src/node/chatService.ts";
+const fixed = readFileSync(file, "utf8");
+const old = fixed.replace(/( +\/\/ Stop's time can run out[^\n]*\r?\n[^\n]*\n[^\n]*\n[^\n]*\n)/, "");
+if (old === fixed) throw new Error("nothing taken out");
+writeFileSync(file, old);
+const r = run();
+writeFileSync(file, fixed);
+console.log(r.stdout.split("\n").filter((l) => /Tests |FAIL/.test(l)).map((l) => `CONTROL without the fix: ${l}`).join("\n"));
+if (bad || r.status === 0) process.exit(1);
