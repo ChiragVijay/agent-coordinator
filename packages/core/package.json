@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "vitest run"
+    "test": "vitest run && node repeat.mjs"
   },
   "dependencies": {
     "zod": "^4.6.7"
