@@ -443,6 +443,20 @@ describe("stopping", () => {
     await w.idle();
     expect(w.types().filter((t) => t === "user-message")).toHaveLength(3);
   });
+
+  it("lets it through when the restart comes just as the end of the turn is written down", async () => {
+    const w = await open();
+    w.agent.onSend = () => undefined;
+    await w.chat.ask("one");
+    const second = w.chat.ask("two");
+    w.agent.last.end();
+    await Promise.resolve();
+    await w.chat.restart();
+    await second;
+    w.agent.last.end();
+    await w.idle();
+    expect(w.types().filter((t) => t === "user-message")).toHaveLength(2);
+  });
 });
 
 describe("the agent's process", () => {
