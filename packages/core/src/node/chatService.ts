@@ -104,6 +104,8 @@ export class ChatService {
   /** The user's message waits for the turn under way. It goes before any news of finished threads. */
   private waiting = false;
   private disposed = false;
+  /** The restart under way. It holds the turn until it is done, so nothing is asked in between. */
+  private restarting: Promise<void> | null = null;
   private readonly reports = new KeyedQueue();
 
   constructor(
@@ -319,7 +321,8 @@ export class ChatService {
       // Stop was pressed when there was no turn to stop yet.
       if (turn.stopping) await session.interrupt();
     } catch (err) {
-      await this.end(turn, "failed", messageOf(err));
+      // A restart that has taken its place ended it, which is no failure.
+      await (this.turn === turn ? this.end(turn, "failed", messageOf(err)) : this.end(turn, "interrupted", null));
     }
     return true;
   }
@@ -332,7 +335,8 @@ export class ChatService {
       if (this.state().elsewhere) throw new ChatError(`${ELSEWHERE} Stop it there.`);
       return;
     }
-    if (turn.stopping) return;
+    // A restart has stopped the answer already, and is over once the agent is gone.
+    if (turn.stopping || this.restarting) return;
     turn.stopping = true;
     turn.timer = setTimeout(() => void this.abandon(turn, null), this.opts.stopGraceMs ?? STOP_GRACE_MS);
     await this.live?.session.interrupt().catch((err: unknown) => this.hooks.log(`could not stop the coordinator: ${messageOf(err)}`));
@@ -340,12 +344,22 @@ export class ChatService {
 
   /**
    * Gives the coordinator a fresh start: a new session that knows the end of the conversation,
-   * the memory and the threads. The conversation itself stays.
+   * the memory and the threads. The conversation itself stays. A message that waits is answered
+   * by the new session.
    */
-  async restart(): Promise<void> {
-    if (this.turn) await this.abandon(this.turn, null);
+  restart(): Promise<void> {
+    return (this.restarting ??= this.startAfresh().finally(() => (this.restarting = null)));
+  }
+
+  private async startAfresh(): Promise<void> {
+    const before = this.turn;
+    // Takes the place of the turn it ends at once. Otherwise the message that waits for that turn
+    // would begin one of its own, which this would then take the place of.
     const turn = this.begin(false);
     try {
+      // What the old agent was doing is over now, though it can take a moment to close.
+      this.activity(null);
+      if (before) await this.abandon(before, null);
       if (await this.leases.acquire(LEASE)) throw new ChatError(`${ELSEWHERE} Restart it once it finishes.`);
       await this.closeAgent();
       await this.log.sync();
@@ -425,6 +439,7 @@ export class ChatService {
   /** Closes the agent. An answer under way ends in the log with `reason`. */
   async dispose(reason: string): Promise<void> {
     this.disposed = true;
+    await this.restarting?.catch(() => undefined);
     if (this.turn) await this.abandon(this.turn, reason);
     await this.closeAgent();
     await this.leases.dispose();
@@ -477,6 +492,8 @@ export class ChatService {
   private async abandon(turn: Turn, reason: string | null): Promise<void> {
     turn.stopping = true;
     const closing = this.closeAgent();
+    // Its question may be on its way into the log, and then has to end there.
+    if (!turn.logged) await this.log.sync().catch(() => undefined);
     await (turn.logged ? this.end(turn, "interrupted", reason) : this.free(turn));
     await closing;
   }
