@@ -358,6 +358,105 @@ describe("stopping", () => {
     expect(w.types().filter((t) => t === "agent-message")).toHaveLength(0);
     expect(w.agent.sessions).toHaveLength(2);
   });
+
+  /** Runs `then` at the moment the chat first lets go of its turn, before the lease's file is gone. */
+  const onRelease = (then: () => unknown) => {
+    const release = TurnLeases.prototype.release;
+    let first = true;
+    return vi.spyOn(TurnLeases.prototype, "release").mockImplementation(function (this: TurnLeases, id) {
+      const released = release.call(this, id);
+      if (first) then();
+      first = false;
+      return released;
+    });
+  };
+
+  it("answers the message that waits when the turn ends by itself just as Stop gives up on it", async () => {
+    const root = tempDir("ac-store-");
+    const w = await windowOn(root, null, new FakeAgent(), "one", 20);
+    let found!: (status: AgentStatus) => void;
+    w.agent.detect = () => new Promise((r) => (found = r));
+    const first = w.chat.ask("one").catch((err: Error) => err.message);
+    await w.until(() => found !== undefined);
+    const second = w.chat.ask("two");
+    // Stop's time is up, which lets go of the turn. While it does, the first message gives up too.
+    const spy = onRelease(() => {
+      w.agent.detect = async () => READY;
+      found(READY);
+    });
+    try {
+      await w.chat.stop();
+      expect(await first).toBe("Stopped before your message was sent.");
+      await second;
+      await w.idle();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(w.types()).toEqual(["user-message", "session-started", "agent-message", "turn-complete"]);
+    expect(w.agent.last.sent[0]).toMatch(/two$/);
+    // Every other window can ask as well.
+    const other = await windowOn(root, null, new FakeAgent(), "two");
+    expect(other.chat.state()).toEqual({ running: false, elsewhere: false });
+    await other.chat.ask("three");
+    await other.idle();
+  });
+
+  it("leaves the next turn alone when it is pressed just as the turn ends", async () => {
+    const w = await windowOn(tempDir("ac-store-"), null, new FakeAgent(), "one", 20);
+    w.agent.listens = false;
+    w.agent.onSend = () => undefined;
+    await w.chat.ask("one");
+    const second = w.chat.ask("two");
+    const spy = onRelease(() => void w.chat.stop());
+    try {
+      w.agent.last.end();
+      await second;
+    } finally {
+      spy.mockRestore();
+    }
+    // Longer than Stop waits for a turn.
+    await new Promise((r) => setTimeout(r, 60));
+    expect(w.agent.last.disposed).toBe(false);
+    w.agent.last.end();
+    await w.idle();
+    expect(w.types().filter((t) => t === "turn-complete")).toHaveLength(2);
+  });
+
+  it("lets the message that waits through when the user restarts the coordinator just as the turn ends", async () => {
+    const w = await open();
+    w.agent.onSend = () => undefined;
+    await w.chat.ask("one");
+    const second = w.chat.ask("two");
+    let restarted: Promise<void> | undefined;
+    const spy = onRelease(() => (restarted = w.chat.restart()));
+    try {
+      w.agent.last.end();
+      await second;
+      await restarted;
+    } finally {
+      spy.mockRestore();
+    }
+    w.agent.last.end();
+    await w.idle();
+    w.agent.onSend = (s) => s.end();
+    await w.chat.ask("three");
+    await w.idle();
+    expect(w.types().filter((t) => t === "user-message")).toHaveLength(3);
+  });
+
+  it("lets it through when the restart comes just as the end of the turn is written down", async () => {
+    const w = await open();
+    w.agent.onSend = () => undefined;
+    await w.chat.ask("one");
+    const second = w.chat.ask("two");
+    w.agent.last.end();
+    await Promise.resolve();
+    await w.chat.restart();
+    await second;
+    w.agent.last.end();
+    await w.idle();
+    expect(w.types().filter((t) => t === "user-message")).toHaveLength(2);
+  });
 });
 
 describe("the agent's process", () => {

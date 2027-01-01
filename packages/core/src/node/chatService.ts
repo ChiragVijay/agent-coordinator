@@ -439,8 +439,13 @@ export class ChatService {
   /** The turn is over, or never began: lets the next one in, here and in every other window. */
   private async free(turn: Turn): Promise<void> {
     clearTimeout(turn.timer);
-    if (this.turn !== turn) return;
+    // Whoever waits for this turn is told even when a restart has put its own in this one's place.
+    if (this.turn !== turn) return turn.free();
     await this.leases.release(LEASE).catch(() => undefined);
+    // Stop may have been pressed since. Its timer would close the agent of the next turn.
+    clearTimeout(turn.timer);
+    // Stop's time can run out just as the turn ends by itself, and a restart can come in between. Then this is another turn by now.
+    if (this.turn !== turn) return turn.free();
     this.turn = null;
     turn.free();
     this.activity(null);
