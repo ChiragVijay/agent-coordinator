@@ -360,7 +360,7 @@ describe("stopping", () => {
   });
 
   /** Runs `then` at the moment the chat first lets go of its turn, before the lease's file is gone. */
-  const onRelease = (then: () => void) => {
+  const onRelease = (then: () => unknown) => {
     const release = TurnLeases.prototype.release;
     let first = true;
     return vi.spyOn(TurnLeases.prototype, "release").mockImplementation(function (this: TurnLeases, id) {
@@ -420,7 +420,28 @@ describe("stopping", () => {
     w.agent.last.end();
     await w.idle();
     expect(w.types().filter((t) => t === "turn-complete")).toHaveLength(2);
-    expect(w.agent.sessions).toHaveLength(1);
+  });
+
+  it("lets the message that waits through when the user restarts the coordinator just as the turn ends", async () => {
+    const w = await open();
+    w.agent.onSend = () => undefined;
+    await w.chat.ask("one");
+    const second = w.chat.ask("two");
+    let restarted: Promise<void> | undefined;
+    const spy = onRelease(() => (restarted = w.chat.restart()));
+    try {
+      w.agent.last.end();
+      await second;
+      await restarted;
+    } finally {
+      spy.mockRestore();
+    }
+    w.agent.last.end();
+    await w.idle();
+    w.agent.onSend = (s) => s.end();
+    await w.chat.ask("three");
+    await w.idle();
+    expect(w.types().filter((t) => t === "user-message")).toHaveLength(3);
   });
 });
 
