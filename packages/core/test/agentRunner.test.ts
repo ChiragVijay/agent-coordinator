@@ -91,6 +91,38 @@ describe("tasks in the user's folder", () => {
     await runner.dispose();
   });
 
+  it("keeps the lease of one that goes on by itself while the folder is being let go", async () => {
+    const { threads, runner, agents } = await windowOn(tempDir("ac-store-"), tempRepo());
+    const a = await threads.create({ name: "A", agent: "codex", place: "folder" });
+    await runner.send(a.id, "go");
+    agents[0]!.event(started("1"));
+    agents[0]!.event(ended("1"));
+    await expect.poll(() => runner.isBusy(a.id)).toBe(false);
+
+    const release = threads.leases.release.bind(threads.leases);
+    let once = true;
+    threads.leases.release = async (id) => {
+      if (once) {
+        once = false;
+        agents[0]!.event(started("2"));
+        // By then that turn has looked at the task's lease, and waits for the folder.
+        await settled();
+      }
+      await release(id);
+    };
+    // No limit stopped it, so there is nothing to go on with, and it lets go of what it took to look.
+    await runner.resume(a.id);
+    expect(once).toBe(false);
+    await expect.poll(() => threads.get(a.id).status).toBe("running");
+    expect(threads.leases.holds(a.id)).toBe(true);
+    expect(runner.isBusy(a.id)).toBe(true);
+
+    agents[0]!.event(ended("2"));
+    await expect.poll(() => runner.isBusy(a.id)).toBe(false);
+    expect(threads.leases.holds(a.id)).toBe(false);
+    await runner.dispose();
+  });
+
   it("says when one has to wait for another window, and does not leave it shown as starting", async () => {
     const repo = tempRepo();
     const root = tempDir("ac-store-");
