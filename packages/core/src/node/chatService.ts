@@ -357,6 +357,8 @@ export class ChatService {
     // would begin one of its own, which this would then take the place of.
     const turn = this.begin(false);
     try {
+      // What the old agent was doing is over now, though it can take a moment to close.
+      this.activity(null);
       if (before) await this.abandon(before, null);
       if (await this.leases.acquire(LEASE)) throw new ChatError(`${ELSEWHERE} Restart it once it finishes.`);
       await this.closeAgent();
